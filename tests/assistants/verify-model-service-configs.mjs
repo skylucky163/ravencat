@@ -148,6 +148,9 @@ const input = { capabilityKind: 'summary', name: '摘要', baseUrl: 'https://mod
   await app.services.saveModelService(service.id, { name: '重命名服务' });
   assert.equal((await app.assets.getModelConfigById(vision.id)).apiKey, 'rotated', '名称增量不覆盖最新凭据');
   assert.equal((await app.assets.getModelConfigById(summary.id)).temperature, 0);
+  await app.assets.updateModelConfig(summary.id, { maxTokens: 400, maxTokensField: 'max_completion_tokens' });
+  assert.equal((await app.assets.getModelConfigById(summary.id)).maxTokensField, 'max_completion_tokens');
+  assert.equal((await app.assets.getModelConfigById(vision.id)).maxTokensField, null, '同连接的另一个模型保持自动字段');
   await app.assets.updateModelConfig(summary.id, { apiKey: 'private' });
   assert.notEqual((await app.assets.getModelConfigById(summary.id)).serviceConfigId, service.id, '用途改凭据只重新绑定自身');
   assert.equal((await app.assets.getModelConfigById(vision.id)).apiKey, 'rotated');
@@ -206,6 +209,12 @@ const input = { capabilityKind: 'summary', name: '摘要', baseUrl: 'https://mod
   db.exec("INSERT INTO chat_conversations(id,kind) VALUES('group','group'); INSERT INTO group_chats(id,name,created_at,updated_at) VALUES('group','群','old','old'); INSERT INTO group_chat_admin_configs(group_id,name,model,created_at,updated_at) VALUES('group','管理员','admin','old','old');");
   await app.groups.updateAdminConfig('group', { apiBaseUrl: input.baseUrl, apiKey: 'rotated' });
   assert.equal(db.prepare("SELECT service_config_id FROM group_chat_admin_configs WHERE group_id='group'").get().service_config_id, service.id);
+  await app.assistants.updateModelSettings('role', { maxTokensField: 'max_completion_tokens' });
+  await app.groups.updateAdminConfig('group', { maxTokensField: 'max_tokens' });
+  assert.equal((await app.assistants.getById('role')).maxTokensField, 'max_completion_tokens');
+  assert.equal((await app.groups.getAdminConfig('group')).maxTokensField, 'max_tokens');
+  await app.groups.updateAdminConfig('group', { maxTokensField: null });
+  assert.equal((await app.groups.getAdminConfig('group')).maxTokensField, null);
   db.exec("INSERT INTO chat_conversations(id,kind) VALUES('role-conversation','direct'); INSERT INTO sessions(id,ai_assistant_id,name,created_at,updated_at) VALUES('role-conversation','role','会话','old','old'); INSERT INTO chat_summary_state(conversation_id,processed_cursor,generation,revision,claim_id) VALUES('role-conversation','kept',2,0,'role-claim'),('group','kept-group',3,0,'group-claim');");
   await app.services.saveModelService(service.id, { ...service, apiKey: 'shared-next' });
   for (const [id, generation] of [['role-conversation', 3], ['group', 4]]) {

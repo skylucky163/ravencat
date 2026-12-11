@@ -139,6 +139,7 @@ function createSpeechPlanDatabase() {
   db.exec('PRAGMA foreign_keys=OFF');
   // 领取任务会检查角色删除状态；成员行必须对应当前结构的角色事实。
   db.exec(SCHEMAS.aiAssistants);
+  db.exec(SCHEMAS.sessions);
   db.exec(SCHEMAS.groupChatMembers);
   for (const id of [...'123456789ABCDEFGH'.split('').map(letter => `ai-${letter}`)]) {
     db.prepare(`INSERT INTO ai_assistants (id, agent_id, name, model, created_at, updated_at)
@@ -290,6 +291,7 @@ async function buildGroupTurnCommitUrl(groupRuntimeUrl) {
     .replace(/from ['"]\.\/ChatGroupRuntime['"]/g, `from '${groupRuntimeUrl}'`);
   const appendUrl = transpileToModuleUrl(appendSource);
   const source = read('src/features/chat/group/application/GroupAssistantTurnCommit.ts')
+    .replace("from '../../reply/application/AutonomousReplyContract'", `from '${transpileToModuleUrl(read('src/features/chat/reply/application/AutonomousReplyContract.ts'))}'`)
     .replace(/from ['"]\.\.\/\.\.\/messages\/domain\/chatMessageMetadata['"]/g,
       `from '${transpileToModuleUrl(`export function buildSessionPreviewTextFromMessage(message) { return message.text; }`)}'`)
     .replace(/from ['"]\.\.\/\.\.\/reply\/application\/CommittedAssistantSegmentDelivery['"]/g,
@@ -346,6 +348,7 @@ async function loadGroupTaskExecution(groupRuntimeUrl, turnCommitUrl) {
           return;
         }
         const result = await persistence.commitAgentTimeline({
+          response: { success: true, text: script.text ?? '' },
           items: [
             ...(script.reasoningText ? [{ message: { sessionId: _sessionId, text: script.reasoningText,
               senderType: 'reasoning', metadataJson: JSON.stringify({ groupChat: {} }) } }] : []),
@@ -375,6 +378,9 @@ async function loadGroupTaskExecution(groupRuntimeUrl, turnCommitUrl) {
     }
   `);
   const source = read('src/features/chat/group/application/GroupSpeechTaskExecution.ts')
+    .replace("from '../../reply/application/AutonomousReplyContract'", `from '${transpileToModuleUrl(read('src/features/chat/reply/application/AutonomousReplyContract.ts'))}'`)
+    .replace("from '../../conversation/application/DirectChatBlocking'", `from '${transpileToModuleUrl('export const getDirectChatBlock = async () => ({ userAt: null, assistantAt: null });')}'`)
+    .replace("from '../../conversation/domain/DirectChatBlock'", `from '${transpileToModuleUrl(read('src/features/chat/conversation/domain/DirectChatBlock.ts'))}'`)
     .replace("from '../../reply/domain/UserSummonIntent'", `from '${transpileToModuleUrl(read('src/features/chat/reply/domain/UserSummonIntent.ts'))}'`)
     .replace(
       /from ['"]\.\.\/\.\.\/messages\/domain\/chatMessageMetadata['"]/g,
@@ -611,6 +617,7 @@ function buildGroupTestBed(db, GroupChatRepository) {
       markSpeechTaskReplyCommittedInTransaction: (...args) => (
         repository.markSpeechTaskReplyCommittedInTransaction(...args)
       ),
+      markSpeechTaskDeclinedInTransaction: (...args) => repository.markSpeechTaskDeclinedInTransaction(...args),
       updateSpeechTaskStatus: (...args) => repository.updateSpeechTaskStatus(...args),
       updatePreviewInTransaction: (...args) => repository.updatePreviewInTransaction(...args),
     },
@@ -760,6 +767,7 @@ async function verifyDynamicQueueExecution(GroupChatRepository, executeGroupSpee
 async function verifyReplyOutputStates(GroupChatRepository, executeGroupSpeechTasks) {
   const cases = [
     { script: { text: '完整回复' }, status: 'completed', detail: null },
+    { script: { text: '[[NO_MESSAGE]]', segments: [] }, status: 'declined', detail: null },
     { script: { text: '已收到的正文', finishReason: 'length' }, status: 'partial', detail: '输出长度上限' },
     { script: { text: '过滤前的正文', finishReason: 'content_filter' }, status: 'partial', detail: '内容过滤' },
     { script: { reasoningText: '只有思考' }, status: 'partial', detail: '未发出正文' },
@@ -791,7 +799,7 @@ async function verifyReplyOutputStates(GroupChatRepository, executeGroupSpeechTa
     assert.equal(first.status, testCase.status, JSON.stringify(testCase.script));
     assert.ok(first.completedAt, '所有输出终态都记录完成时间');
     assert.equal(first.visibleReplyCommitted,
-      Boolean(testCase.script.text || testCase.script.segments), '只有正文实际提交才算已发言');
+      testCase.status !== 'declined' && Boolean(testCase.script.text || testCase.script.segments), '只有正文实际提交才算已发言');
     if (testCase.detail) assert.ok(first.errorMessage.includes(testCase.detail), first.errorMessage);
     else assert.equal(first.errorMessage, null);
     assert.equal(next.status, 'completed', '部分回复（含仅思考）与无输出均不阻塞后续成员');

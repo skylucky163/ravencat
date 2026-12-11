@@ -21,14 +21,9 @@ const runLoopModule = loadTypeScriptModule('src/platform/agentRuntime/AgentRunLo
   './AgentRunState': runStateModule,
   './AgentToolExecutor': toolExecutorModule,
 });
-const runtimeControlModule = loadTypeScriptModule(
-  'src/platform/agentRuntime/AgentRuntimeControl.ts',
-  { './AgentRunState': runStateModule },
-);
 const runtimeModule = loadTypeScriptModule('src/platform/agentRuntime/AgentRuntime.ts', {
   './AgentRuntimeGuards': guardsModule,
   './AgentRunState': runStateModule,
-  './AgentRuntimeControl': runtimeControlModule,
   './AgentRunLoop': runLoopModule,
   './AgentToolExecutor': toolExecutorModule,
 });
@@ -156,9 +151,8 @@ async function runCase({
   clock = createClock(),
   signal,
   collectEvents = true,
-  beforeComplete,
+  observeEvent,
   resolveVisibleToolNames,
-  onRuntimeCreated,
 }) {
   const registry = new AgentToolRegistry();
   const executions = [];
@@ -184,14 +178,15 @@ async function runCase({
     registry,
     clock: clock.clock,
   });
-  onRuntimeCreated?.(runtime);
   const result = await runtime.run({
     runId: 'run-1',
     task: createTask({ ...task, allowedToolNames: task.allowedToolNames ?? tools.map((tool) => tool.descriptor.name) }),
     initialHistory: [],
     signal,
-    eventSink: collectEvents ? (event) => events.push(event) : undefined,
-    beforeComplete,
+    eventSink: collectEvents ? (event) => {
+      events.push(event);
+      return observeEvent?.(event);
+    } : undefined,
     resolveVisibleToolNames,
   });
   return { result, gateway, executions, events, clock };
@@ -222,93 +217,16 @@ for (const modelTransport of ['complete', 'stream']) {
 
 for (const modelTransport of ['complete', 'stream']) {
   for (const text of ['', '部分正文']) {
-    let completionChecks = 0;
     const truncated = await runCase({
       task: { modelTransport },
       turns: [{ ...createTurn({ text, reasoningText: '部分思考' }), finishReason: 'length' }],
-      beforeComplete: async () => {
-        completionChecks++;
-        return { action: 'continue', instruction: '补充生成', allowedToolNames: [] };
-      },
     });
     assert.equal(truncated.result.terminalCode, 'COMPLETED');
     assert.equal(truncated.gateway.requests.length, 1, '输出额度耗尽后不能追加补充请求');
-    assert.equal(completionChecks, 0, '截断不是正常回答完成，不能触发完成后的派生决策');
     assert.equal(truncated.result.steps[0].modelTurn.reasoningText, '部分思考');
     assert.equal(truncated.result.finalText, text);
   }
 }
-
-const continuationDecisions = [];
-const completionContinuation = await runCase({
-  task: { allowedToolNames: ['schedule_self_wake'] },
-  tools: [createTool('schedule_self_wake', async () => ({
-    status: 'success',
-    data: {},
-    modelContent: 'scheduled',
-  }))],
-  turns: [
-    createTurn({ text: '主阶段完成' }),
-    createTurn({ text: '决定不安排' }),
-  ],
-  beforeComplete: async (context) => {
-    continuationDecisions.push(context);
-    return context.completionContinuationUsed
-      ? { action: 'complete' }
-      : {
-          action: 'continue',
-          instruction: '只考虑下一次 Self Wake。',
-          allowedToolNames: ['schedule_self_wake'],
-        };
-  },
-});
-assert.equal(completionContinuation.result.terminalCode, 'COMPLETED');
-assert.equal(completionContinuation.result.runId, 'run-1');
-assert.equal(continuationDecisions.length, 2, '正常完成前后应各读取一次调用方 completion policy');
-assert.deepEqual(
-  completionContinuation.gateway.requests[1].tools.map((tool) => tool.name),
-  ['schedule_self_wake'],
-  'completion continuation 只能看到调用方给定的受限工具',
-);
-assert.equal(
-  completionContinuation.gateway.requests[1].completionContinuationInstruction,
-  '只考虑下一次 Self Wake。',
-);
-
-const exhaustedBudgetContinuation = await runCase({
-  task: {
-    maxToolCalls: 1,
-    allowedToolNames: ['ordinary_action', 'schedule_self_wake'],
-  },
-  tools: [
-    createTool('ordinary_action', async () => ({
-      status: 'success', data: {}, modelContent: 'ordinary done',
-    })),
-    createTool('schedule_self_wake', async () => ({
-      status: 'success', data: {}, modelContent: 'scheduled',
-    })),
-  ],
-  turns: [
-    createTurn({ toolCalls: [createToolCall('ordinary-1', 'ordinary_action')] }),
-    createTurn({ text: '普通预算已关闭' }),
-    createTurn({ toolCalls: [createToolCall('schedule-1', 'schedule_self_wake')] }),
-    createTurn({ text: '补充阶段完成' }),
-  ],
-  beforeComplete: async (context) => context.completionContinuationUsed
-    ? { action: 'complete' }
-    : {
-        action: 'continue',
-        instruction: '只考虑下一次 Self Wake。',
-        allowedToolNames: ['schedule_self_wake'],
-      },
-});
-assert.deepEqual(
-  exhaustedBudgetContinuation.executions.map((execution) => execution.name),
-  ['ordinary_action', 'schedule_self_wake'],
-  '普通工具预算耗尽后仍应保留一次独立的 completion continuation 工具额度',
-);
-assert.equal(exhaustedBudgetContinuation.gateway.requests[2].toolBudget.remainingToolCalls, 1);
-assert.equal(exhaustedBudgetContinuation.gateway.requests[3].tools.length, 0);
 
 const streamedEvents = await runCase({
   task: { modelTransport: 'stream' },
@@ -766,73 +684,50 @@ assert.deepEqual(
 );
 
 const cancelledController = new AbortController();
-let cancelledBeforeCompleteCalls = 0;
 const cancelled = await runCase({
   signal: cancelledController.signal,
   turns: () => {
     cancelledController.abort();
     return new Promise(() => {});
   },
-  beforeComplete: async () => {
-    cancelledBeforeCompleteCalls += 1;
-    return { action: 'complete' };
-  },
 });
 assert.equal(cancelled.result.terminalCode, 'CANCELLED_BY_USER', 'AR-12 模型请求中取消必须主动停止');
 assert.equal(cancelled.gateway.requests.length, 1);
 assert.equal(cancelled.gateway.requests[0].signal.aborted, true, '模型必须收到派生取消信号');
-assert.equal(cancelledBeforeCompleteCalls, 0, '取消终态不得进入 completion continuation policy');
 
-let completionRaceRuntime;
-let markCompletionHookStarted;
-const completionHookStarted = new Promise((resolve) => {
-  markCompletionHookStarted = resolve;
+const completionRaceController = new AbortController();
+let markStepProjectionStarted;
+const stepProjectionStarted = new Promise((resolve) => {
+  markStepProjectionStarted = resolve;
 });
-let releaseCompletionHook;
-const completionHookReleased = new Promise((resolve) => {
-  releaseCompletionHook = resolve;
+let releaseStepProjection;
+const stepProjectionReleased = new Promise((resolve) => {
+  releaseStepProjection = resolve;
 });
 const completionRaceExecution = runCase({
-  turns: [
-    createTurn({ text: '模型已经自然完成' }),
-    createTurn({ text: '不应启动 completion continuation' }),
-  ],
-  onRuntimeCreated: (runtime) => {
-    completionRaceRuntime = runtime;
-  },
-  beforeComplete: async () => {
-    markCompletionHookStarted();
-    await completionHookReleased;
-    return { action: 'complete' };
+  turns: [createTurn({ text: '模型已经自然完成' })],
+  signal: completionRaceController.signal,
+  observeEvent: async event => {
+    if (event.type === 'step_completed') {
+      markStepProjectionStarted();
+      await stepProjectionReleased;
+    }
   },
 });
-await completionHookStarted;
-const completionRaceCancellation = completionRaceRuntime.cancel({ runId: 'run-1' });
-releaseCompletionHook();
+await stepProjectionStarted;
+completionRaceController.abort('CANCELLED_BY_USER');
+releaseStepProjection();
 const completionRace = await completionRaceExecution;
-const completionRaceCancellationResult = await completionRaceCancellation;
 assert.equal(
   completionRace.result.terminalCode,
   'CANCELLED_BY_USER',
-  'AR-12b completion hook 执行期间取消必须优先于 COMPLETED',
+  'AR-12b 等待最后一个 step 的投影时取消必须优先于 COMPLETED',
 );
-assert.equal(completionRaceCancellationResult.terminalCode, 'CANCELLED_BY_USER');
 assert.equal(
   completionRace.gateway.requests.length,
   1,
-  'completion hook 执行期间取消不得启动 completion continuation model turn',
+  '结束前取消不得启动下一次模型请求',
 );
-
-let failedBeforeCompleteCalls = 0;
-const modelFailed = await runCase({
-  turns: () => { throw new Error('synthetic model failure'); },
-  beforeComplete: async () => {
-    failedBeforeCompleteCalls += 1;
-    return { action: 'complete' };
-  },
-});
-assert.equal(modelFailed.result.terminalCode, 'MODEL_REQUEST_FAILED');
-assert.equal(failedBeforeCompleteCalls, 0, '模型失败不得进入 completion continuation policy');
 
 const toolCancellationController = new AbortController();
 const toolCancelled = await runCase({
@@ -847,21 +742,19 @@ assert.equal(toolCancelled.result.terminalCode, 'CANCELLED_BY_USER', 'AR-13 挂�
 assert.equal(toolCancelled.gateway.requests.length, 1);
 assert.equal(toolCancelled.executions[0].context.abortSignal.aborted, true, '工具必须收到派生取消信号');
 
-let cancellableRuntime;
+const legacyUserCancelController = new AbortController();
 let legacyUserCancelSignal;
 const legacyUserCancelled = await runCase({
   turns: [
     createTurn({ toolCalls: [createToolCall('call-legacy-cancel', 'legacy_cancel')] }),
     createTurn({ text: '不应开始' }),
   ],
-  onRuntimeCreated: (runtime) => {
-    cancellableRuntime = runtime;
-  },
+  signal: legacyUserCancelController.signal,
   tools: [createLegacyTool(
     'legacy_cancel',
     async (_input, context) => {
       legacyUserCancelSignal = context.abortSignal;
-      void cancellableRuntime.cancel({ runId: 'run-1' });
+      legacyUserCancelController.abort('CANCELLED_BY_USER');
       return new Promise(() => {});
     },
     (context) => ({ abortSignal: context.abortSignal }),
@@ -871,7 +764,7 @@ assert.equal(legacyUserCancelled.result.terminalCode, 'CANCELLED_BY_USER');
 assert.equal(
   legacyUserCancelSignal.aborted,
   true,
-  'AgentRuntime.cancel 必须中止 Legacy ToolContext 上的同一条 execution signal',
+  '取消必须送达 Legacy ToolContext 的执行信号',
 );
 
 const legacySupersedeController = new AbortController();
@@ -1088,11 +981,12 @@ for (const modelTransport of ['complete', 'stream']) {
 
   const batchOutput = await runCase({
     task: { modelTransport }, tools: [outputTool],
-    turns: [createTurn({ toolCalls: [finishCall('first'), finishCall('last')] })],
+    turns: [createTurn({ text: '语音前言', toolCalls: [finishCall('first'), finishCall('last')] })],
   });
   assert.equal(batchOutput.result.terminalCode, 'COMPLETED');
   assert.equal(batchOutput.executions.length, 2, '前一个 finish 不得截断已提出的批次');
   assert.equal(batchOutput.gateway.requests.length, 1);
+  assert.equal(batchOutput.result.finalText, '语音前言', '结束意图保留模型已输出的正文');
 }
 
 const unfinishedBatch = await runCase({
@@ -1133,25 +1027,6 @@ for (const input of [{}, { on_success: 'unknown' }]) {
   assert.equal(invalidIntent.executions.length, 1, '缺失或非法意图在 schema 边界拒绝，不执行发送');
   assert.equal(invalidIntent.gateway.requests.length, 2);
 }
-
-const finishDecisions = [];
-const finishContinuation = await runCase({
-  tools: [outputTool],
-  turns: [
-    createTurn({ text: '语音前言', toolCalls: [finishCall('main')] }),
-    createTurn({ toolCalls: [finishCall('supplement')] }),
-  ],
-  beforeComplete: async (context) => {
-    finishDecisions.push(context);
-    return context.completionContinuationUsed ? { action: 'complete' } : {
-      action: 'continue', instruction: '补充一个可见输出', allowedToolNames: ['visible_output'],
-    };
-  },
-});
-assert.equal(finishContinuation.result.terminalCode, 'COMPLETED');
-assert.equal(finishContinuation.gateway.requests.length, 2, '工具 finish 仍经过既有完成前检查');
-assert.deepEqual(finishDecisions.map(({ completionContinuationUsed }) => completionContinuationUsed), [false, true]);
-assert.equal(finishDecisions[0].finalText, '语音前言', '模型已有正文不因工具结束而丢失');
 
 const { SelectStickerTool } = loadTypeScriptModule('src/features/stickers/aiTools/StickerAgentTools.ts', {
   '@features/media': { mediaImageFailure: () => null },

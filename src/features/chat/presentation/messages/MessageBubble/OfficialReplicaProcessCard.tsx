@@ -26,6 +26,7 @@ interface OfficialReplicaProcessCardProps {
   collapsible?: boolean;
   expanded?: boolean;
   onToggle?: () => void;
+  onHeaderLongPress?: (event: GestureResponderEvent) => void;
   scrollable?: boolean;
   showsVerticalScrollIndicator?: boolean;
   onBodyLayout?: React.ComponentProps<typeof ScrollView>['onLayout'];
@@ -45,6 +46,7 @@ function OfficialReplicaProcessCard({
   collapsible = false,
   expanded = false,
   onToggle,
+  onHeaderLongPress,
   scrollable = false,
   showsVerticalScrollIndicator = false,
   onBodyLayout,
@@ -178,6 +180,7 @@ function OfficialReplicaProcessCard({
           accessibilityLabel={title}
           accessibilityState={{ expanded }}
           onPress={onToggle}
+          onLongPress={onHeaderLongPress}
           activeOpacity={0.8}
         >
           {headerContent}

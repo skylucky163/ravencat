@@ -1,12 +1,19 @@
 import type { ChatAttachment } from './ChatAttachment';
 
 /** 原文搜索独立于摘要进度，只返回仍可见的历史资料。 */
-export interface ChatMessageSearchInput {
+export interface ChatMessageSearchQuery {
   conversationId: string;
   keywords: string[];
   from?: string;
   to?: string;
+}
+
+export interface ChatMessageSearchInput extends ChatMessageSearchQuery {
   offset?: number;
+}
+
+export interface ChatConversationSearchInput extends ChatMessageSearchQuery {
+  after?: ChatConversationSearchCursor;
 }
 
 export interface ChatMessageRecord {
@@ -35,8 +42,12 @@ export interface ChatCallTranscriptMatch {
 
 export type ChatSearchRecord = ChatMessageRecord | ChatCallTranscriptMatch;
 
+export type ChatConversationSearchCursor =
+  | Pick<ChatMessageRecord, 'createdAt' | 'messageId'>
+  | Pick<ChatCallTranscriptMatch, 'createdAt' | 'entryId'>;
+
 /** Host 装配 Calls 的只读搜索来源，按统一页序查询，不在 Chat 保存通话副本。 */
-export type CallTranscriptSearch = (input: ChatMessageSearchInput, assistantId?: string) => {
+export type CallTranscriptSearch = (input: ChatMessageSearchQuery, assistantId?: string) => {
   sql: string;
   params: (string | number)[];
 };
@@ -44,6 +55,11 @@ export type CallTranscriptSearch = (input: ChatMessageSearchInput, assistantId?:
 export interface ChatMessageSearchPage {
   entries: ChatSearchRecord[];
   nextOffset: number | null;
+}
+
+export interface ChatConversationSearchPage {
+  entries: ChatSearchRecord[];
+  nextCursor: ChatConversationSearchCursor | null;
 }
 
 export class ChatMessageSearchInputError extends Error {}

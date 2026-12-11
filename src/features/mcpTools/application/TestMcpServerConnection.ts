@@ -2,12 +2,17 @@
 
 import {
   assertNoMcpInternalNameCollision,
-  findMcpNamespaceConflict,
+  beginMcpConnectionObservation,
+  getMcpConnectionFailure,
+  getMcpConnectionKey,
+  getMcpConnectionObservation,
   isMcpClientError,
+  isSupportedMcpProtocolCombination,
+  NegotiatingMcpClient,
   standardizeMcpTool,
-  type StandardizedMcpTool,
   type McpClientPort,
   type McpProtocolEra,
+  type McpVerifiedEndpoint,
 } from '@platform/mcp';
 import type { McpServerConfig } from '../domain/McpServerConfig';
 import { getMcpToolsRuntimeDependencies } from './McpToolsRuntimeDependencies';
@@ -17,26 +22,66 @@ import { resolveMcpBearerToken } from './ResolveMcpBearerToken';
 
 /** 一次连接测试的总预算（毫秒）：覆盖所选协议连接与 tools/list 全部分页。 */
 export const MCP_CONNECTION_TEST_TOTAL_BUDGET_MS = 30_000;
+const CONNECTION_CHECK_BUDGET_MS = 5_000;
+const CONNECTION_CHECK_INTERVAL_MS = 30_000;
+const pendingChecks = new Map<string, AbortSignal>();
 
-export interface McpDiscoveredToolView {
-  remoteName: string;
-  localName: string;
-  description: string;
-  schemaFingerprint: string;
+export function getVerifiedMcpEndpoint(server: McpServerConfig): McpVerifiedEndpoint | null {
+  const { url, credentialRef, lastProtocolEra: protocolEra, lastNegotiatedProtocolVersion: protocolVersion } = server;
+  if (server.connectionStatus !== 'available' || protocolVersion === null
+    || (protocolEra !== 'legacy' && protocolEra !== 'modern')
+    || !isSupportedMcpProtocolCombination(protocolVersion, protocolEra)) return null;
+  return { url, credentialRef, protocolEra, protocolVersion };
 }
 
-export interface McpConnectionTestResult {
-  server: McpServerConfig;
-  serverInfo: { name: string; version: string } | null;
-  tools: McpDiscoveredToolView[];
-  durationMs: number;
-  protocolVersion: string;
+/** 管理页短时探测只更新连通观测，不重新发现和保存授权。 */
+export async function checkMcpServerConnections(servers: readonly McpServerConfig[], signal: AbortSignal): Promise<void> {
+  for (const server of servers) {
+    if (signal.aborted) return;
+    if (!server.enabled) continue;
+    const endpoint = getVerifiedMcpEndpoint(server);
+    if (endpoint === null) continue;
+    const key = getMcpConnectionKey(endpoint);
+    const recent = getMcpConnectionObservation(key);
+    const pending = pendingChecks.get(key);
+    if ((recent && Date.now() - recent.checkedAt < CONNECTION_CHECK_INTERVAL_MS)
+      || (pending && !pending.aborted)) continue;
+
+    const record = beginMcpConnectionObservation();
+    pendingChecks.set(key, signal);
+    let client: NegotiatingMcpClient | undefined;
+    try {
+      const deadlineAt = Date.now() + CONNECTION_CHECK_BUDGET_MS;
+      // 备份可能恢复旧地址；主动发请求前沿用连接测试的网络边界。
+      const { normalizedUrl } = validateMcpServerEndpoint(endpoint.url);
+      const bearerToken = await resolveMcpBearerToken(endpoint.credentialRef);
+      if (signal.aborted) return;
+      client = new NegotiatingMcpClient({ url: normalizedUrl, bearerToken, knownProtocol: endpoint, deadlineAt });
+      await client.checkConnection(signal);
+      if (!signal.aborted) record(endpoint, 'reachable');
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof McpConfigError) {
+        record(endpoint, 'failed');
+      } else if (isMcpClientError(error)) {
+        if (error.code !== 'CANCELLED') record(endpoint, getMcpConnectionFailure(error, signal) ?? 'failed');
+      } else {
+        throw error;
+      }
+    } finally {
+      try {
+        await client?.close();
+      } finally {
+        if (pendingChecks.get(key) === signal) pendingChecks.delete(key);
+      }
+    }
+  }
 }
 
 export async function testMcpServerConnection(
   serverId: string,
   protocolEra: McpProtocolEra
-): Promise<McpConnectionTestResult> {
+): Promise<McpServerConfig> {
   const runtime = getMcpToolsRuntimeDependencies();
   const server = await runtime.serverConfigRepository.getById(serverId);
   if (!server) {
@@ -46,6 +91,7 @@ export async function testMcpServerConnection(
 
   const startedAt = Date.now();
   const nowIso = new Date(startedAt).toISOString();
+  const record = beginMcpConnectionObservation();
   // 整个连接测试使用绝对 deadline，Adapter 内每个请求 timer 只取剩余时间。
   let client: McpClientPort | null = null;
   const controller = new AbortController();
@@ -63,16 +109,7 @@ export async function testMcpServerConnection(
 
     const standardized = discovered.tools.map((tool) => standardizeMcpTool(server.id, tool));
     assertNoMcpInternalNameCollision(standardized);
-    const existingLocalNames = await collectOtherServerLocalNames(runtime, serverId);
-    const conflict = findMcpNamespaceConflict(standardized, existingLocalNames);
-    if (conflict) {
-      throw new McpConfigError(
-        'TOOL_NAMESPACE_CONFLICT',
-        `工具 ${conflict.localName} 已由其他 MCP Server 占用`
-      );
-    }
 
-    const toolViews = standardized.map(toToolView);
     const snapshot = {
       discoveredAt: nowIso,
       serverInfo: connectionInfo.serverInfo,
@@ -103,14 +140,17 @@ export async function testMcpServerConnection(
       throw new McpConfigError('CONFIG_CHANGED', '连接测试期间配置已改变，请重新测试连接');
     }
 
-    return {
-      server: updated,
-      serverInfo: connectionInfo.serverInfo,
-      tools: toolViews,
-      durationMs: Date.now() - startedAt,
-      protocolVersion: connectionInfo.protocolVersion,
-    };
+    record({
+      url: server.url, credentialRef: server.credentialRef,
+      protocolEra: connectionInfo.protocolEra, protocolVersion: connectionInfo.protocolVersion,
+    }, 'reachable');
+    return updated;
   } catch (error) {
+    const verified = getVerifiedMcpEndpoint(server);
+    if (verified && verified.protocolEra === protocolEra) {
+      const status = getMcpConnectionFailure(error, controller.signal);
+      if (status !== null) record(verified, status);
+    }
     const { connectionStatus, errorCode, message } = mapConnectionFailure(error);
     await runtime.serverConfigRepository.recordConnectionFailure({
       id: server.id,
@@ -125,28 +165,6 @@ export async function testMcpServerConnection(
     // close 结果不得覆盖更重要的连接测试错误；这里明确不吞错误。
     if (client !== null) await client.close();
   }
-}
-
-function toToolView(tool: StandardizedMcpTool): McpDiscoveredToolView {
-  return {
-    remoteName: tool.remoteName,
-    localName: tool.localName,
-    description: tool.description,
-    schemaFingerprint: tool.schemaFingerprint,
-  };
-}
-
-async function collectOtherServerLocalNames(
-  runtime: ReturnType<typeof getMcpToolsRuntimeDependencies>,
-  excludeServerId: string
-): Promise<Set<string>> {
-  const servers = await runtime.serverConfigRepository.list();
-  const otherServers = servers.filter((item) => item.id !== excludeServerId);
-  const grants = [];
-  for (const item of otherServers) {
-    grants.push(await runtime.toolGrantRepository.listByServer(item.id));
-  }
-  return new Set(grants.flat().map((grant) => grant.localToolName));
 }
 
 function mapConnectionFailure(error: unknown): {

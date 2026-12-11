@@ -8,15 +8,35 @@ export const REASONING_EFFORT_LABELS: Record<ReasoningEffort, string> = {
   auto: '自动', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高',
 };
 
+const DIRECT_THINKING_HOSTS = new Set([
+  'api.openai.com', 'api.deepseek.com', 'api.moonshot.cn', 'api.moonshot.ai',
+  'open.bigmodel.cn', 'api.z.ai', 'dashscope.aliyuncs.com', 'dashscope-intl.aliyuncs.com',
+  'generativelanguage.googleapis.com', 'api.anthropic.com', 'api.mistral.ai', 'api.x.ai',
+]);
+
 function modelName(model: string): string { return model.toLowerCase().split('/').pop()!; }
 function isOpenRouter(baseURL: string): boolean { return /^https?:\/\/openrouter\.ai(?:[/:]|$)/i.test(baseURL); }
+function isOfficialMoonshot(baseURL: string): boolean {
+  return /^https:\/\/api\.moonshot\.(?:cn|ai)(?::443)?(?:\/v1)?\/*$/i.test(baseURL.trim());
+}
 
-/** OpenRouter 拥有跨厂商强度换算；直连只返回有文档契约的实际档位。 */
+/** 月之暗面官方 K3 系列始终思考，允许独立调节强度。 */
+export function isThinkingAlwaysOn(baseURL: string, model: string): boolean {
+  return isOfficialMoonshot(baseURL) && /^kimi-k3(?:\.1-pro(?:-highspeed)?)?$/i.test(model);
+}
+
+/** 已知协议映射到服务商档位，其他兼容模型按用户选择直传，由接口决定是否采用。 */
 export function getReasoningEffortOptions(baseURL: string, model: string): readonly ReasoningEffort[] {
+  if (!model) return ['auto'];
   if (isOpenRouter(baseURL)) return REASONING_EFFORTS;
+  if (isThinkingAlwaysOn(baseURL, model)) return ['auto', 'low', 'high', 'max'];
   const name = modelName(model);
-  if (name.includes('chat-latest') || (/-pro(?:-|$)/.test(name) && name.startsWith('gpt-'))
-    || /^o1-(?:mini|preview)(?:-|$)/.test(name)) return ['auto'];
+  if (/^gpt-4o(?:-|$)/.test(name) || name.includes('chat-latest') || (/-pro(?:-|$)/.test(name) && name.startsWith('gpt-'))
+    || /^o1-(?:mini|preview)(?:-|$)/.test(name)) {
+    return /^https:\/\/api\.openai\.com(?::443)?(?:\/v1)?\/*$/i.test(baseURL.trim()) ? ['auto'] : REASONING_EFFORTS;
+  }
+  if (isOfficialMoonshot(baseURL) && /^kimi-k2\.(?:5|6|7-code)(?:-|$)/.test(name)) return ['auto'];
+  if (/^https:\/\/dashscope(?:-intl)?\.aliyuncs\.com(?::443)?(?:\/|$)/i.test(baseURL.trim()) && /^qwen-plus(?:-|$)/.test(name)) return ['auto'];
   let efforts: readonly ReasoningEffort[] = [];
   if (/^gpt-(?:6(?:\.1)?|5\.6)(?:-|$)/.test(name)) efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
   else if (/^gpt-5\.[2-5](?:-|$)/.test(name)) efforts = ['low', 'medium', 'high', 'xhigh'];
@@ -32,7 +52,8 @@ export function getReasoningEffortOptions(baseURL: string, model: string): reado
   else if (/^gemini-3(?:\.1)?-flash(?:-|$)/.test(name)) efforts = ['minimal', 'low', 'medium', 'high'];
   else if (/^gemini-3(?:\.1)?-pro(?:-|$)/.test(name)) efforts = ['low', 'high'];
   else if (/^gemini-2\.5(?:-|$)/.test(name)) efforts = ['low', 'medium', 'high'];
-  return ['auto', ...efforts];
+  if (efforts.length) return ['auto', ...efforts];
+  return REASONING_EFFORTS;
 }
 
 /** 统一偏好映射到模型的真实枚举，不把同一实际档位伪装成不同计算预算。 */
@@ -61,20 +82,30 @@ export function buildThinkingParameters(config: AIClientConfig): Record<string, 
   const { baseURL, model, disableThinking, reasoningEffort = 'auto' } = config;
   const effectiveEffort = resolveReasoningEffort(baseURL, model, reasoningEffort);
   const name = modelName(model);
+  if (isThinkingAlwaysOn(baseURL, model)) {
+    return effectiveEffort === 'auto' ? {} : { reasoning_effort: effectiveEffort };
+  }
   if (isOpenRouter(baseURL)) {
     if (disableThinking) return { reasoning: { enabled: false } };
-    if (effectiveEffort !== 'auto') return { reasoning: { effort: effectiveEffort } };
-    return disableThinking === false && supportsThinkingToggle(model) ? { reasoning: { enabled: true } } : {};
+    const visibleReasoning = disableThinking === false ? { exclude: false } : {};
+    if (effectiveEffort !== 'auto') return { reasoning: { effort: effectiveEffort, ...visibleReasoning } };
+    if (disableThinking !== false) return {};
+    return { reasoning: supportsThinkingToggle(model) ? { enabled: true, ...visibleReasoning } : visibleReasoning };
   }
+  // 对未知兼容连接，手动档才明确请求站方思考；自动档保留服务商默认请求。
+  const relayReasoning = disableThinking === false && effectiveEffort !== 'auto'
+    && !DIRECT_THINKING_HOSTS.has(new URL(baseURL).hostname)
+    ? { reasoning: { exclude: false } }
+    : {};
   if (/^(?:gpt-[56]|gpt-oss|o[134](?:-|$)|gemini-)/.test(name)) {
     if (disableThinking) {
       const canDisable = /^gpt-5\.[1-6](?:-|$)/.test(name) && !/(?:codex|pro|chat)/.test(name)
         || /^gemini-2\.5-flash(?:-|$)/.test(name);
       return canDisable ? { reasoning_effort: 'none' } : {};
     }
-    return effectiveEffort !== 'auto' ? { reasoning_effort: effectiveEffort } : {};
+    return effectiveEffort !== 'auto' ? { reasoning_effort: effectiveEffort, ...relayReasoning } : {};
   }
-  const parameters: Record<string, unknown> = {};
+  const parameters: Record<string, unknown> = relayReasoning;
   if (disableThinking !== undefined && (disableThinking || supportsThinkingToggle(model))) {
     // GLM-5.3 固定思考，不能发送会被服务端拒绝的关闭参数。
     if (!/^glm-5\.3(?:-|$)/.test(name)) {

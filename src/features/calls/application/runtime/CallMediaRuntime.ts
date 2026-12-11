@@ -338,6 +338,7 @@ export function createCallMediaRuntime(callId: string) {
             disableThinking: aiProfile.disableThinking,
             reasoningEffort: aiProfile.reasoningEffort,
             maxTokens: aiProfile.maxTokens,
+            maxTokensField: aiProfile.maxTokensField,
             privateContextPrimaryLimit: aiProfile.privateContextPrimaryLimit,
             privateContextSecondaryLimit: aiProfile.privateContextSecondaryLimit,
             groupContextPrimaryLimit: aiProfile.groupContextPrimaryLimit,

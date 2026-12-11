@@ -1,7 +1,9 @@
 /** 按角色的图片识别选择决定直接传图或先由视觉模型转述。 */
 
 import { createAIClient, getErrorDisplayInfo } from '@platform/ai';
+import type { LocalImageInspection } from '@platform/device';
 import { throwIfAbortSignalAborted } from '@shared/runtime/abortSignal';
+import type { VisionImageSourceMetadata } from '@shared/aiTools';
 import {
   getChatReplyRuntimeDependencies,
   type ChatMediaReadInput,
@@ -10,7 +12,7 @@ import { buildVisionOCRPromptBlocks } from './ReplyTaskPromptBlocks';
 
 export type ChatImageModelInputPart =
   | { type: 'text'; text: string }
-  | { type: 'image_url'; image_url: { url: string } };
+  | { type: 'image_url'; image_url: { url: string }; sourceMetadata?: VisionImageSourceMetadata };
 
 /**
  * 未选择视觉模型时直接传图；选择后先转述。
@@ -28,6 +30,8 @@ interface ResolveChatImageModelInputBaseParams {
   assistantId: string;
   contextText: string;
   signal?: AbortSignal;
+  /** 调用方已在文件边界完成的检查；提供后不再重复读取同一文件。 */
+  inspection?: LocalImageInspection;
 }
 
 export type ResolveChatImageModelInputParams = ResolveChatImageModelInputBaseParams & (
@@ -93,12 +97,14 @@ export async function resolveChatImageModelInput(
   throwIfAbortSignalAborted(params.signal);
   const mediaInput: ChatMediaReadInput = 'mediaAssetId' in params
     ? { kind: 'media_asset', assetId: params.mediaAssetId }
-    : { kind: 'legacy_uri', uri: params.imageUri };
+    : { kind: 'legacy_uri', uri: params.imageUri, ...(params.inspection ? { inspection: params.inspection } : {}) };
   const image = await getChatReplyRuntimeDependencies().media.readVisionImage(mediaInput);
   throwIfAbortSignalAborted(params.signal);
   const imagePart: ChatImageModelInputPart = {
     type: 'image_url',
     image_url: { url: toDataUrl(image.base64, image.mimeType) },
+    // 元数据对应实际待发送图片（动图已转 PNG 单帧），请求组装处据此裁决尺寸。
+    sourceMetadata: { mimeType: image.mimeType, width: image.width, height: image.height, byteSize: image.byteSize },
   };
   const selection = await getChatReplyRuntimeDependencies().vision.resolveOCRModel(params.assistantId);
   throwIfAbortSignalAborted(params.signal);
@@ -150,6 +156,7 @@ export async function resolveChatImageModelInput(
     temperature: ocrModel.temperature,
     topP: ocrModel.topP,
     maxTokens: ocrModel.maxTokens,
+    maxTokensField: ocrModel.maxTokensField,
     systemPrompt: promptPack.systemPrompt,
   });
 

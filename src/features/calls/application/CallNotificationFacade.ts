@@ -8,7 +8,6 @@
 
 import {
   getNotificationDiagnostics,
-  openFullScreenIntentSettings as openNativeFullScreenIntentSettings,
   openIncomingCallNotificationSettings as openNativeIncomingCallNotificationSettings,
 } from '@platform/device';
 import type { NativeNotificationDiagnostics } from '@platform/device';
@@ -21,12 +20,11 @@ export interface IncomingCallDiagnostics {
   incomingCallChannelImportance: number;
   /** 实际 Channel 锁屏可见性：1=PUBLIC / 0=PRIVATE / -1=SECRET；null 表示系统未返回。 */
   incomingCallChannelLockscreenVisibility: number | null;
-  fullScreenIntentAllowed: boolean;
+  incomingCallBannerEnabled: boolean;
   /** 上次来电发布时刻（epoch ms）；0 表示尚未发布过来电。 */
   lastPostAttemptAtEpochMs: number;
   lastPostShown: boolean;
   lastPostError?: string | null;
-  lastPostFullScreenIntentAllowed?: boolean | null;
   lastPostChannelImportance?: number | null;
   lastPostChannelLockscreenVisibility?: number | null;
   lastPostNotificationsEnabled?: boolean | null;
@@ -38,14 +36,9 @@ export async function getIncomingCallDiagnostics(): Promise<IncomingCallDiagnost
   return mapIncomingCallDiagnostics(diagnostics);
 }
 
-/** 显式用户操作：Android 14+ 打开 FSI 系统授权页；不得自动调用。 */
-export function openFullScreenIntentSettings(): Promise<boolean> {
-  return openNativeFullScreenIntentSettings();
-}
-
 /** 显式用户操作：打开来电 Channel 系统通知设置页；不得自动调用。 */
-export function openIncomingCallNotificationSettings(): Promise<boolean> {
-  return openNativeIncomingCallNotificationSettings();
+export function openIncomingCallNotificationSettings(banner = false): Promise<boolean> {
+  return openNativeIncomingCallNotificationSettings(banner);
 }
 
 function mapIncomingCallDiagnostics(
@@ -55,11 +48,10 @@ function mapIncomingCallDiagnostics(
     notificationsEnabled: diagnostics.notificationsEnabled,
     incomingCallChannelImportance: diagnostics.incomingCallChannelImportance,
     incomingCallChannelLockscreenVisibility: diagnostics.incomingCallChannelLockscreenVisibility,
-    fullScreenIntentAllowed: diagnostics.fullScreenIntentAllowed,
+    incomingCallBannerEnabled: diagnostics.incomingCallBannerEnabled,
     lastPostAttemptAtEpochMs: diagnostics.lastNotificationAttemptAtEpochMs,
     lastPostShown: diagnostics.lastNotificationShown,
     lastPostError: diagnostics.lastNotificationError,
-    lastPostFullScreenIntentAllowed: diagnostics.lastNotificationFullScreenIntentAllowed,
     lastPostChannelImportance: diagnostics.lastNotificationIncomingCallChannelImportance,
     lastPostChannelLockscreenVisibility:
       diagnostics.lastNotificationIncomingCallChannelLockscreenVisibility,

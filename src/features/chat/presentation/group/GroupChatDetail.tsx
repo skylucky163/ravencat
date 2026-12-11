@@ -55,9 +55,10 @@ import { copyChatMessageText } from '../messages/components/copyChatMessageText'
 import { readChatCodeBlock } from '../../messages/domain/ChatCodeBlock';
 import { useAttachmentDraft } from '../messages/ChatDetail/useAttachmentDraft';
 import { translateMessageText } from '@features/integrations';
-import { deleteChatMessage } from '../../messages/application/DeleteChatMessage';
+import { confirmChatMessageDeletion, confirmChatReplyTurnDeletion } from '../messages/components/confirmChatMessageDeletion';
 import { voiceMessagePlaybackCoordinator } from '../../messages/application/VoiceMessagePlaybackCoordinator';
 import type { MessageTranslationBlock } from '../messages/components/chatMessageRenderUtils';
+import { useChatReplyTurnActions } from '../messages/components/useChatReplyTurnActions';
 import { useChatComposerSurface } from '../messages/components/useChatComposerSurface';
 import { useChatTextDraft } from '../shell/ChatTextDraftProvider';
 
@@ -231,6 +232,7 @@ export default function GroupChatDetail({
   } = useChatComposerSurface();
   const [actionMenuVisible, setActionMenuVisible] = useState(false);
   const [selectedMessage, setSelectedMessage] = useState<ChatMessage | null>(null);
+  const [selectedTurnRunId, setSelectedTurnRunId] = useState<string | null>(null);
   const [textSelectionText, setTextSelectionText] = useState<string | null>(null);
   useEffect(() => { setTextSelectionText(null); }, [sessionId, isActive]);
   const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null);
@@ -247,10 +249,9 @@ export default function GroupChatDetail({
     capturePhotoAttachment,
     selectDocumentAttachment,
     attachPastedText,
-    clearAttachment,
     removeAttachment,
-  } = useAttachmentDraft();
-  const attachmentSessionIdRef = useRef(sessionId);
+  } = useAttachmentDraft(sessionId);
+  const previousSessionIdRef = useRef(sessionId);
   const participantDirectoryRevision = useMemo(() => JSON.stringify({
     currentUser,
     assistants: aiAssistants.map((assistant) => ({
@@ -284,7 +285,9 @@ export default function GroupChatDetail({
   const { open: openShare } = share;
   const favoriteMessage = useChatFavoriteAction(selectedMessage, group.name);
   const stickerAction = useChatStickerAction(selectedMessage);
-  const saveImages = useChatSaveImagesAction(selectedMessage, isActive);
+  const turnActions = useChatReplyTurnActions(sessionId, selectedTurnRunId, group.name);
+  const turnSelectionAnchor = turnActions.speech.find(message => selection.availableKeys.has(getChatSelectionKey(message)));
+  const saveImages = useChatSaveImagesAction(selectedMessage, isActive, selectedTurnRunId ? turnActions.speech : undefined);
   const messageActions = selectedMessage ? getChatMessageActions(selectedMessage) : null;
   const handleShareMessage = useCallback((messageId: number) => {
     dismissInputSurface();
@@ -304,18 +307,17 @@ export default function GroupChatDetail({
   }, [messages]);
 
   useEffect(() => {
-    if (attachmentSessionIdRef.current === sessionId) {
+    if (previousSessionIdRef.current === sessionId) {
       return;
     }
-    attachmentSessionIdRef.current = sessionId;
+    previousSessionIdRef.current = sessionId;
     setEditingMessage(null);
     setActionMenuVisible(false);
     setSelectedMessage(null);
     setMenuPosition(null);
-    clearAttachment();
     setSelectedMentions([]);
     dismissInputSurface();
-  }, [clearAttachment, dismissInputSurface, sessionId]);
+  }, [dismissInputSurface, sessionId]);
 
   useChatTimelineSync({
     sessionId,
@@ -565,9 +567,20 @@ export default function GroupChatDetail({
   }, [setInputText]);
 
   const handleMessageLongPress = useCallback((msg: ChatMessage, position: { x: number; y: number }) => {
+    if (msg.senderType === 'system' && msg.id > 0) {
+      confirmChatMessageDeletion(msg.id, handleSelectionDeleted);
+      return;
+    }
     if (msg.senderType !== 'user' && msg.senderType !== 'assistant') return;
 
     setSelectedMessage(msg);
+    setMenuPosition(position);
+    setActionMenuVisible(true);
+  }, [handleSelectionDeleted]);
+
+  const handleTurnLongPress = useCallback((runId: string, position: { x: number; y: number }) => {
+    setSelectedMessage(null);
+    setSelectedTurnRunId(runId);
     setMenuPosition(position);
     setActionMenuVisible(true);
   }, []);
@@ -575,6 +588,7 @@ export default function GroupChatDetail({
   const handleCloseActionMenu = useCallback(() => {
     setActionMenuVisible(false);
     setSelectedMessage(null);
+    setSelectedTurnRunId(null);
     setMenuPosition(null);
   }, []);
 
@@ -598,61 +612,28 @@ export default function GroupChatDetail({
     setReplyTo((previous) => previous?.id === edited.id ? createChatReplyTarget(edited, aiAssistants, currentUser.name) : previous);
   }, [aiAssistants, currentUser.name, setMessages]);
 
-  const handleDeleteMessage = useCallback(() => {
-    if (!selectedMessage) return;
-
-    showAppDialog({
-      title: '删除消息',
-      message: '确定要删除这条消息吗？删除后无法恢复。',
-      buttons: [
-        { text: '取消', style: 'cancel' },
-        {
-          text: '删除',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              const deletedIds = await deleteChatMessage(selectedMessage.id);
-              handleSelectionDeleted(deletedIds);
-            } catch (error) {
-              showAppDialog({ title: '删除失败', message: error instanceof Error ? error.message : '删除消息失败', tone: 'error' });
-            }
-          },
-        },
-      ],
-    });
-  }, [selectedMessage, handleSelectionDeleted]);
-
   const handleQuoteMessage = useCallback(() => {
     if (!selectedMessage) return;
     setReplyTo(createChatReplyTarget(selectedMessage, aiAssistants, currentUser.name));
   }, [aiAssistants, currentUser.name, selectedMessage]);
 
-  const handleTranslateMessage = useCallback(async () => {
-    if (!selectedMessage || isTranslatingMessage) return;
-
-    const text = String(selectedMessage.text || '').trim();
-    if (!text) {
-      showAppDialog({ title: '翻译', message: '这条消息没有可翻译的文本' });
-      return;
-    }
-
+  const handleTranslateMessages = useCallback(async (targets: readonly ChatMessage[]) => {
+    if (isTranslatingMessage) return;
     setIsTranslatingMessage(true);
     try {
-      const result = await translateMessageText({ text });
-      setMessageTranslations((prev) => ({
-        ...prev,
-        [selectedMessage.id]: {
-          text: result.translatedText,
-          sourceLabel: result.sourceLabel,
-        },
-      }));
+      for (const target of targets) {
+        const result = await translateMessageText({ text: target.text });
+        setMessageTranslations(prev => ({ ...prev, [target.id]: {
+          text: result.translatedText, sourceLabel: result.sourceLabel, originalText: target.text,
+        } }));
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : '翻译失败';
       showAppDialog({ title: '翻译失败', message: message, tone: 'error' });
     } finally {
       setIsTranslatingMessage(false);
     }
-  }, [isTranslatingMessage, selectedMessage]);
+  }, [isTranslatingMessage]);
 
   const handleHideTranslation = useCallback((messageId: number) => {
     setMessageTranslations((prev) => {
@@ -782,6 +763,7 @@ export default function GroupChatDetail({
             onTogetherListeningDecline={(id) => listeningAction(declineChatTogetherListeningInvitation, id)}
             onTogetherListeningLeave={(id) => listeningAction(leaveChatTogetherListening, id)}
             onMessageLongPress={handleMessageLongPress}
+            onTurnLongPress={handleTurnLongPress}
             onShareMessage={handleShareMessage}
             shareableMessageKeys={selection.availableKeys}
             translations={messageTranslations}
@@ -818,7 +800,22 @@ export default function GroupChatDetail({
         <ChatMessageTextSelectionSheet text={textSelectionText} onClose={() => setTextSelectionText(null)} />
       )}
 
-      <ChatMessageActionMenu
+      {selectedTurnRunId ? <ChatMessageActionMenu
+        scope="turn"
+        visible={actionMenuVisible}
+        onClose={handleCloseActionMenu}
+        position={menuPosition}
+        onDelete={() => confirmChatReplyTurnDeletion(sessionId, selectedTurnRunId, handleSelectionDeleted)}
+        onCopy={turnActions.copy}
+        onSaveImages={saveImages}
+        onTranslate={!isTranslatingMessage && turnActions.translationTargets.length ? () => handleTranslateMessages(turnActions.translationTargets) : undefined}
+        onFavorite={turnActions.toggleFavorite}
+        isFavorited={turnActions.isFavorited}
+        onMultiSelect={turnSelectionAnchor ? () => {
+          dismissInputSurface(); void voiceMessagePlaybackCoordinator.stop(); selection.enter(turnSelectionAnchor);
+        } : undefined}
+        onForward={turnActions.speech[0] ? () => handleShareMessage(turnActions.speech[0].id) : undefined}
+      /> : <ChatMessageActionMenu
         visible={actionMenuVisible}
         onClose={handleCloseActionMenu}
         position={menuPosition}
@@ -826,16 +823,16 @@ export default function GroupChatDetail({
         onCopy={selectedMessage?.text.trim() ? () => copyChatMessageText(selectedMessage.text) : undefined}
         onSelectText={selectedMessage?.text.trim() ? handleSelectMessageText : undefined}
         onRewrite={selectedMessage && canEditChatMessage(selectedMessage) ? handleRewriteMessage : undefined}
-        onDelete={handleDeleteMessage}
+        onDelete={selectedMessage ? () => confirmChatMessageDeletion(selectedMessage.id, handleSelectionDeleted) : undefined}
         onMultiSelect={selectedMessage && selection.availableKeys.has(getChatSelectionKey(selectedMessage)) ? handleEnterSelection : undefined}
         onForward={selectedMessage && selection.availableKeys.has(getChatSelectionKey(selectedMessage))
           ? () => handleShareMessage(selectedMessage.id) : undefined}
         onQuote={messageActions?.quote ? handleQuoteMessage : undefined}
-        onTranslate={messageActions?.translate ? handleTranslateMessage : undefined}
+        onTranslate={selectedMessage && messageActions?.translate && !isTranslatingMessage ? () => handleTranslateMessages([selectedMessage]) : undefined}
         onFavorite={messageActions?.favorite ? favoriteMessage.toggle : undefined}
         isFavorited={favoriteMessage.isFavorited}
         stickerAction={stickerAction}
-      />
+      />}
       <ChatContentShareSheet share={share} onPreviewFile={(params) => { share.close(); onOpenFilePreview(params); }} />
 
       <GroupSpeechQueueOverlay

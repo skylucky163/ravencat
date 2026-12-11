@@ -9,7 +9,7 @@
 
 ## 1. 产品语义
 
-当前主理可在单聊与群成员回复中使用已授权的一起听工具，仍复用同一轮冻结快照与 Activity owner。群邀请卡使用目标群身份与公开参与者名称，首张投影受群任务持久资格约束；终止后的失败首投影不会复活卡片。群页的接受、拒绝、退出沿用 Chat 网关，后续消息与群列表预览由共同消息命令在同一事务交接。一起听仍表达用户与主理的活动，不把其他群成员自动加入，不新增后台唤醒。
+一起听表达用户与当前主理 AI 的活动。主理 AI 在群聊回合调用发起邀请工具时，工具返回「暂不支持在群聊内发起一起听」，在读取播放或创建 Activity 之前结束。失败结果供本轮模型续轮与行动记录使用，后续模型历史省略这个调用。已有群邀请卡仍由 Chat 网关处理接受、拒绝和退出。
 
 Together Listening 表达用户与当前主理 AI 已经通过显式邀请和接受，共同进入一次一起听 Activity。
 
@@ -94,7 +94,7 @@ AI 发起
 → 用户接受进入 active；拒绝进入 declined_by_user
 ```
 
-用户拒绝 AI 邀请后，post-commit follow-up 使用独立场景 `together_listening.post_user_decline`，以严格 JSON 在 `send_message | stay_silent` 中选择。它不暴露工具；失败不会回滚已提交的拒绝事实。只有 `send_message` 才通过 Chat 的外部 assistant message 入口落库。
+用户在单聊拒绝 AI 邀请后，只有 Activity 转换成功且卡片已更新，才向共享应用执行宿主提交一次跟进。宿主读取邀请与发出时的主理身份，向 Chat 申请空闲会话回合；正在进行的回复、日程和待回复用户输入优先。拒绝事实作为本轮应用资料，沿用单聊人设、相关历史、记忆检索与已授权工具。AI 可以行动、回复或安静结束。输出事务重新裁决主理身份和当前回合资格，失败不回滚拒绝，也不重跑。群聊拒绝跟进仍使用 `together_listening.post_user_decline` 的严格 JSON 决策，只投递到原目标群。
 
 ## 6. Host AI Tools
 
@@ -108,7 +108,7 @@ leave_listening_together
 
 Tool Registry / Catalog 永久注册这三只工具。合法 Host 模型场景下，schema 表达持久产品能力，不随 Activity phase 或瞬时 MediaSession 状态切换。
 
-具体操作是否合法由 handler 在执行时读取最新 Host authority、Activity 与网易云 observation 后裁决，并返回 typed state error。Schema exposure 不构成可提交状态的证明。三只工具服从持久工具权限，只进入 Host 私聊回复与 `raven_cat.ai_schedule_trigger`；`post_user_decline` 不暴露工具。
+三只工具服从持久工具权限，沿用主理单聊、群聊和 `raven_cat.ai_schedule_trigger` 的工具暴露。发起邀请的群聊限制在工具执行入口裁决；其他业务资格继续由各工具读取当前 Host authority、Activity 与网易云 observation 后裁决。已有群邀请被拒后的独立决策不开放工具。
 
 ## 7. Prompt awareness
 

@@ -20,6 +20,7 @@ import {
   encodeMcpHeaderValue,
   listAllMcpTools,
   parseJsonRpcResponseBody,
+  readMcpToolsPage,
   readMatchingJsonRpcError,
   requireMcpResultType,
   requireResultObject,
@@ -258,14 +259,20 @@ export class ModernMcpClientAdapter implements McpClientPort {
       validateTool: (tool) => {
         buildMcpParameterHeaders(tool.inputSchema, undefined);
       },
-      requestPage: (cursor, requestSignal) => this.post(
-        'tools/list',
-        cursor === null
-          ? { _meta: this.requestMeta() }
-          : { cursor, _meta: this.requestMeta() },
-        requestSignal
-      ),
+      requestPage: (cursor, requestSignal) => this.requestToolsPage(cursor, requestSignal),
     });
+  }
+
+  async checkConnection(signal: AbortSignal): Promise<void> {
+    this.assertOpen();
+    this.assertConnected();
+    const response = await this.requestToolsPage(null, signal);
+    readMcpToolsPage(response, true);
+  }
+
+  private requestToolsPage(cursor: string | null, signal: AbortSignal): Promise<McpJsonRpcResponse> {
+    const _meta = this.requestMeta();
+    return this.post('tools/list', cursor === null ? { _meta } : { cursor, _meta }, signal);
   }
 
   /** resultType=input_required 属于多轮请求（MRTR）中间结果；本客户端不支持交互式输入。 */

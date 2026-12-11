@@ -252,7 +252,7 @@ runtime.configureTogetherListeningRuntimeDependencies({
   resolveSystemPresentationAIIdentity: async () => ({ name: 'Host', avatar: null }),
 });
 
-const gateway = createChatTogetherListeningGateway();
+const gateway = createChatTogetherListeningGateway(runPostUserDeclineFollowUp);
 const hostContext = { chatSessionId: 'chat-1', aiConfig: { id: 'host-1', isHostAI: true } };
 
 function pendingAiInvitation(id = 'activity-1') {

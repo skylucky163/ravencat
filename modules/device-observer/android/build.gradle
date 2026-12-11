@@ -19,6 +19,10 @@ android {
 
 dependencies {
   implementation "androidx.core:core-ktx:1.13.1"
+  // 无障碍助手 AIDL 契约：窗口事实、语义读屏与截屏经 Binder 跨进程完成
+  implementation project(':assistant-contract')
+  // 无障碍共享实现：内置服务与独立助手复用同一套窗口事实/语义/截屏逻辑
+  implementation project(':assistant-core')
   // 本地 bundled 中文识别器：模型在构建期静态链接，运行时不依赖 Google Play 服务下载模型，
   // 因此第一次 OCR 不会因为模型尚未下载而产生特殊空结果。它同时覆盖 Latin，不需要第二个识别器。
   implementation "com.google.mlkit:text-recognition-chinese:16.0.1"

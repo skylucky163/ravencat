@@ -8,10 +8,7 @@ export {
 export { getCompanionNotificationDiagnostics } from './application/CompanionNotificationFacade';
 export { runCompanionWake } from './application/ExecuteCompanionWake';
 export { cancelCompanionWakeExecution } from './application/ExecuteCompanionWake';
-export {
-  addCompanionExecutionCancelListener,
-  addCompanionWakeListener,
-} from './application/CompanionNativeFacade';
+export { addCompanionExecutionCancelListener } from './application/CompanionNativeFacade';
 export {
   drainAndCancelAIScheduleProjectionRepair,
   invalidateAISchedulesForRevokedOwner,
@@ -37,4 +34,3 @@ export { default as CompanionSettingsScreen } from './presentation/CompanionSett
 export { default as CompanionSystemAccessScreen } from './presentation/CompanionSystemAccessScreen';
 export { default as CompanionBlacklistScreen } from './presentation/CompanionBlacklistScreen';
 export { default as ProactiveLifeScreen } from './presentation/ProactiveLifeScreen';
-export { useCompanionFloatingBridge } from './presentation/useCompanionFloatingBridge';

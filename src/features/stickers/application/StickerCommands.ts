@@ -230,19 +230,7 @@ export async function editStickerMetadata(
   patch: StickerMetadataPatch,
 ): Promise<Sticker> {
   const runtime = getStickersRuntimeDependencies();
-  const normalized: StickerMetadataPatch = {};
-  if (patch.name !== undefined) {
-    normalized.name = normalizeBoundedName(patch.name, 'Sticker 名称', 120);
-  }
-  if (patch.description !== undefined) {
-    normalized.description = normalizeStickerOptionalText(patch.description);
-  }
-  if (patch.tags !== undefined) {
-    normalized.tags = normalizeStickerTags(patch.tags);
-  }
-  if (patch.emotion !== undefined) {
-    normalized.emotion = normalizeStickerOptionalText(patch.emotion);
-  }
+  const normalized = normalizeStickerMetadata(patch);
   // canonical 语义字段变化会递增 semanticRevision 并使当前向量 stale。
   const updated = await runtime.repository.updateStickerMetadata(
     requireId(stickerId, 'Sticker'),
@@ -330,7 +318,7 @@ export async function completeStickerAnnotation(
   const completed = await runtime.repository.completeAnnotation(
     requireId(input.stickerId, 'Sticker'),
     requireId(input.claimId, '标注 claim'),
-    normalizeAnnotationMetadata(input.metadata),
+    normalizeStickerMetadata(input.metadata),
     runtime.now(),
   );
   emitStickerAnnotationChanged();
@@ -345,7 +333,7 @@ export async function completeStickerAnnotationManually(
   metadata: StickerAnnotationMetadata,
 ): Promise<Sticker> {
   const runtime = getStickersRuntimeDependencies();
-  const normalized = normalizeAnnotationMetadata(metadata);
+  const normalized = normalizeStickerMetadata(metadata);
   if (!normalized.description) {
     throw new Error('手动完成 Sticker 标注必须提供非空描述');
   }
@@ -401,7 +389,7 @@ export async function recoverInterruptedStickerAnnotations(): Promise<number> {
   return recovered;
 }
 
-function normalizeAnnotationMetadata(metadata: StickerAnnotationMetadata): StickerAnnotationMetadata {
+function normalizeStickerMetadata(metadata: StickerAnnotationMetadata): StickerAnnotationMetadata {
   const normalized: StickerAnnotationMetadata = {};
   if (metadata.name !== undefined) {
     normalized.name = normalizeBoundedName(metadata.name, 'Sticker 名称', 120);

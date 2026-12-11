@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS chat_summary_settings (
   enabled INTEGER NOT NULL DEFAULT 1,
   inject_enabled INTEGER NOT NULL DEFAULT 1,
   fixed_message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+  fixed_turn_id TEXT,
   secondary_enabled INTEGER NOT NULL DEFAULT 1,
   secondary_token_threshold INTEGER NOT NULL DEFAULT 8000
 );
@@ -79,6 +80,10 @@ CREATE TABLE IF NOT EXISTS chat_summary_processed_calls (
 );
 CREATE TABLE IF NOT EXISTS chat_summary_call_boundary (
   conversation_id TEXT PRIMARY KEY REFERENCES chat_conversations(id) ON DELETE CASCADE,
+  cleared_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_tool_history_cutoffs (
+  assistant_id TEXT PRIMARY KEY NOT NULL REFERENCES ai_assistants(id) ON DELETE CASCADE,
   cleared_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS chat_summary_work_queue (
@@ -173,6 +178,17 @@ export async function migrateFixedChatContext(db: DatabaseWriteExecutor): Promis
   // 只在本次真的新增列时迁移旧开关，避免重复执行覆盖用户已保存的选择。
   if (!hadInjectEnabled) await db.execAsync('UPDATE chat_summary_settings SET inject_enabled = enabled;');
 }
+/** AI 回复固定到源回合：重写与版本切换只换 current_run_id，源 run id 不变；用户消息仍按行固定。 */
+export async function migrateFixedChatContextTurn(db: DatabaseWriteExecutor): Promise<void> {
+  await addColumnIfMissing(db, 'chat_summary_settings', 'fixed_turn_id', 'TEXT');
+  await db.execAsync(`UPDATE chat_summary_settings SET fixed_turn_id = (
+      SELECT COALESCE((SELECT v.id FROM chat_reply_version_sets v WHERE v.current_run_id = m.turn_run_id), m.turn_run_id)
+      FROM messages m WHERE m.id = chat_summary_settings.fixed_message_id),
+    fixed_message_id = NULL
+    WHERE fixed_message_id IS NOT NULL
+      AND (SELECT m.turn_run_id FROM messages m WHERE m.id = chat_summary_settings.fixed_message_id) IS NOT NULL
+      AND (SELECT m.turn_item_index FROM messages m WHERE m.id = chat_summary_settings.fixed_message_id) IS NOT NULL;`);
+}
 /** 消息插入时固化回合锚点，后续清除历史边界不影响摘要顺序。 */
 export const CHAT_TIMELINE_RUN_ANCHOR_SCHEMA = `
 CREATE TRIGGER IF NOT EXISTS capture_chat_timeline_run_anchor AFTER INSERT ON messages
@@ -182,16 +198,6 @@ CREATE TRIGGER IF NOT EXISTS capture_chat_timeline_run_anchor AFTER INSERT ON me
       VALUES (NEW.session_id, NEW.turn_run_id, NEW.id, NEW.created_at);
   END;
 `;
-
-/** 等历史消息列补齐后再建立 anchor，兼容旧备份的真实 bootstrap 顺序。 */
-export async function migrateChatSummary(db: DatabaseWriteExecutor): Promise<void> {
-  await db.execAsync(CHAT_SUMMARY_SCHEMA);
-  await db.execAsync(`
-INSERT OR IGNORE INTO chat_timeline_run_anchors (session_id, turn_run_id, id, created_at)
-  SELECT session_id, turn_run_id, id, created_at FROM messages WHERE turn_run_id IS NOT NULL AND turn_item_index = 1;
-${CHAT_TIMELINE_RUN_ANCHOR_SCHEMA}
-  `);
-}
 
 /** 摘要正文独立保存；退休来源关联，不复制孤立旧引用，处理进度与通话原文保持不变。 */
 export async function retireChatSummaryCallAssociations(db: DatabaseWriteExecutor): Promise<void> {

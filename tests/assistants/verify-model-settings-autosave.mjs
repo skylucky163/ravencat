@@ -33,8 +33,8 @@ for (const [model, expected] of [
   ['glm-5.3', ['low','low','high','high','max','max']],
   ['gemini-2.5-flash', ['low','low','medium','high','high','high']],
   ['gemini-3-pro-preview', ['low','low','high','high','high','high']],
-  ['qwen-plus', Array(6).fill('auto')],
-  ['kimi-k2.5', Array(6).fill('auto')],
+  ['qwen-plus', reasoning.REASONING_EFFORTS.slice(1)],
+  ['kimi-k2.5', reasoning.REASONING_EFFORTS.slice(1)],
 ]) {
   const mapped = reasoning.REASONING_EFFORTS.slice(1).map(effort => reasoning.resolveReasoningEffort('https://relay.example/v1',model,effort));
   assert.deepEqual(mapped,expected,`${model} 的六档偏好必须映射到实际强度`);
@@ -55,6 +55,7 @@ const speechCatalog = load('src/features/speech/application/SpeechProviderCatalo
 const speechDraft = load(`${directory}auxiliaryModels/speechModelDraft.ts`, { '@features/speech': speechCatalog });
 const profile = {
   apiBaseUrl: 'https://example.invalid/v1', apiKey: 'old', model: 'chat', temperature: 0.7, topP: 1, maxTokens: 2000,
+  maxTokensField: null,
   privateContextPrimaryLimit: 30, privateContextSecondaryLimit: 10, groupContextPrimaryLimit: 40, groupContextSecondaryLimit: 5,
   enableTools: false, allowMultipleBubbles: true, disableThinking: false, reasoningEffort: 'auto',
 };
@@ -70,11 +71,11 @@ const modelForm = load(`${directory}management/AIModelSettings/useModelSettingsF
 }).default;
 for (const sampling of [{ temperature: null, topP: null, maxTokens: null }, { temperature: 0, topP: 0, maxTokens: 300 }, { temperature: 1, topP: 0.95, maxTokens: 2000 }]) {
   const form = modelForm({ aiAssistant: { ...profile, ...sampling } });
-  assert.deepEqual(form.getConnectionParams(), { ...sampling, disableThinking: false, reasoningEffort: 'auto' });
+  assert.deepEqual(form.getConnectionParams(), { ...sampling, maxTokensField: null, disableThinking: false, reasoningEffort: 'auto' });
   assert.equal(form.temperature, sampling.temperature);
   assert.equal(form.topP, sampling.topP);
   form.handleReset();
-  assert.deepEqual(resetDraft, { tempInput: '', topPInput: '', maxTokens: '', reasoningEffort: 'auto' }, '重置后生成参数留空，使用服务商默认值');
+  assert.deepEqual(resetDraft, { tempInput: '', topPInput: '', maxTokens: '', maxTokensField: null, reasoningEffort: 'auto' }, '重置后生成参数留空，使用服务商默认值');
 }
 const tick = async () => { for (let index = 0; index < 12; index++) await Promise.resolve(); };
 const deferred = () => { let resolve; const promise = new Promise((done) => { resolve = done; }); return { promise, resolve }; };
@@ -83,6 +84,17 @@ function editor(save, draft = initial, parse = models.parseModelSettingsDraft) {
 }
 mock.timers.enable({ apis: ['setTimeout'] });
 try {
+  {
+    const writes = [];
+    const form = editor(async (patch) => { writes.push(patch); });
+    form.change({ maxTokens: '3800' });
+    form.change({ maxTokensField: 'max_completion_tokens' }, true);
+    await tick();
+    assert.deepEqual(writes, [{ maxTokensField: 'max_completion_tokens' }], '切换字段立即保存，输出上限草稿独立保留');
+    const reopened = { ...profile, ...writes[0] };
+    assert.equal(modelForm({ aiAssistant: reopened }).getConnectionParams().maxTokensField, 'max_completion_tokens');
+    assert.equal(form.getSnapshot().draft.maxTokens, '3800');
+  }
   // 强度松手后独立保存，重新打开与连接测试共享同一选择；关闭思考不清空强度。
   {
     const writes = [];
@@ -305,6 +317,11 @@ try {
     const result = auxiliary.parseAuxiliaryModelDraft('ocr', { ...draft, model: 'vision-2' }, ['model']);
     assert.equal(result.patch.model, 'vision-2');
     assert.equal(Object.hasOwn(result.patch, 'metadataJson'), false, '任务说明已归提示词中心，模型配置不再改写 metadata');
+    for (const capability of ['ocr', 'summary']) {
+      const selection = { ...draft, maxTokensField: 'max_completion_tokens' };
+      assert.deepEqual(auxiliary.parseAuxiliaryModelDraft(capability, selection, ['maxTokensField']).patch,
+        { maxTokensField: 'max_completion_tokens' });
+    }
     const fresh = editor(async () => { assert.fail('创建前不应持久化'); }, auxiliary.getAuxiliaryModelDraft(null),
       (data, keys) => auxiliary.parseAuxiliaryModelDraft('embedding', data, keys));
     assert.equal(fresh.validateAll(), null); assert.ok(fresh.getSnapshot().errors.name);
@@ -469,13 +486,15 @@ console.log('模型自动保存：失焦确认、立即字段隔离、增量、�
 const baseURLModule = load('src/platform/ai/baseUrl.ts');
 const baseClientModule = load('src/platform/ai/BaseAIClient.ts', {
   './OpenAIMessageDecoder': load('src/platform/ai/OpenAIMessageDecoder.ts'), './reasoning': load('src/platform/ai/reasoning.ts'),
+  './VisionRequestImages': load('src/platform/ai/VisionRequestImages.ts', {
+    '@shared/runtime/abortSignal': load('src/shared/runtime/abortSignal.ts'),
+    '@shared/runtime/RuntimeSlot': load('src/shared/runtime/RuntimeSlot.ts') }),
   './HttpExchangeCapture': { beginAIHttpCapture: async () => null },
   './baseUrl': baseURLModule,
   './errorMapping': load('src/platform/ai/errorMapping.ts'),
 });
 const factory = load('src/platform/ai/OpenAIClient.ts', {
   './BaseAIClient': baseClientModule,
-  './modelDiscovery': {}, './errorMapping': {},
 });
 const connection = load('src/platform/ai/connectionTest.ts', { './OpenAIClient': factory });
 let persistedAssistant = {
@@ -544,7 +563,6 @@ try {
   const useConnectionTest = load(`${directory}management/AIModelSettings/useConnectionTest.ts`, {
     react: { useState: (initial) => [initial, () => {}], useCallback: (callback) => callback },
     '../../../application/AIModelService': modelService,
-    '../sharedModelConfig': load(`${directory}management/sharedModelConfig.ts`, { '../../application/AIModelService': modelService }),
   }).default;
   for (const enabled of [false, true]) {
     let permission = enabled;
@@ -552,14 +570,15 @@ try {
     const before = requests.length;
     await useConnectionTest({
       apiBaseUrl: profile.apiBaseUrl, apiKey: profile.apiKey, selectedModel: profile.model,
-      getConnectionParams: () => ({ maxTokens: 300 }),
+      getConnectionParams: () => ({ maxTokens: 300, maxTokensField: 'max_completion_tokens' }),
       enableTools: enabled, setEnableTools: value => { permission = value; },
       onShowAlert: (...args) => alerts.push(args),
     }).handleTestConnection();
     assert.equal(requests.length, before + 1, '测试连接按钮只能发出一次生成请求');
     assert.equal(permission, enabled, '连接测试不能替用户改变工具权限');
     assert.equal(requests.at(-1).tools, undefined);
-    assert.equal(requests.at(-1).max_tokens, 300);
+    assert.equal(requests.at(-1).max_completion_tokens, 300);
+    assert.equal(Object.hasOwn(requests.at(-1), 'max_tokens'), false);
     assert.equal(alerts[0][0], '连接成功');
   }
   // 连通性测试已经取得合法响应，思考截断不能成为第二次付费生成的理由。
@@ -584,6 +603,21 @@ try {
       assert.equal(Object.hasOwn(requests.at(-1), 'max_tokens'), false);
     }
   } finally { global.fetch = normalFetch; }
+  {
+    const before = requests.length;
+    global.fetch = async (_url, options) => {
+      requests.push(JSON.parse(options.body));
+      return requests.length === before + 1
+        ? Response.json({ error: { message: "Unsupported parameter: 'max_tokens'" } }, { status: 400 })
+        : Response.json({ choices: [{ message: { content: '重复请求' } }] });
+    };
+    try {
+      const result = await connection.testAPIConnection(profile.apiBaseUrl, profile.apiKey, profile.model, { maxTokens: 300 });
+      assert.equal(result.success, false);
+      assert.match(result.error, /max_tokens/u);
+      assert.equal(requests.length, before + 1, '连接测试收到参数错误时直接交付，不重发');
+    } finally { global.fetch = normalFetch; }
+  }
   // 留空与未配置均使用服务商默认；各传输入口与连接测试不得补值或发送 null。
   for (const sampling of [
     { temperature: null, topP: null, maxTokens: null }, {},
@@ -630,9 +664,20 @@ try {
     ['https://generativelanguage.googleapis.com/v1beta/openai', 'gemini-3-flash-preview', 'minimal', 'minimal'],
     ['https://openrouter.ai/api/v1', 'anthropic/claude-sonnet-4.5', 'max', 'max'],
     ['https://api.moonshot.cn/v1', 'kimi-k2.5', 'max', undefined],
+    ['https://api.moonshot.cn/v1', 'kimi-k2.6', 'max', undefined],
+    ['https://api.moonshot.cn/v1', 'kimi-k3', 'minimal', 'low'],
+    ['https://api.moonshot.ai/v1', 'kimi-k3.1-pro', 'medium', 'high'],
+    ['https://api.moonshot.cn/v1', 'kimi-k3.1-pro-highspeed', 'max', 'max'],
+    ['https://api.moonshot.cn/v1', 'kimi-k3.1-pro', 'auto', undefined],
+    ['https://api.moonshot.cn/v1', 'kimi-k3.1-pro', 'low', 'low', true],
+    ['https://relay.example/v1', 'kimi-k3.1-pro', 'high', 'high'],
+    ['https://relay.example/v1', 'kimi-k2.6', 'medium', 'medium'],
     ['https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-plus', 'max', undefined],
     ['https://api.openai.com/v1', 'gpt-4o', 'max', undefined],
-    ['https://relay.example/v1', 'custom-model', 'max', undefined],
+    ['https://relay.example/v1', '[次][抗截断]gemini-4-carbon-high-thinking', 'high', 'high'],
+    ['https://relay.example/v1', 'custom-model', 'max', 'max'],
+    ['https://relay.example/v1', 'custom-model', 'auto', undefined],
+    ['https://relay.example/v1', 'custom-model', 'high', undefined, true],
     ['https://api.openai.com/v1', 'gpt-5.2', 'auto', undefined],
     ['https://api.openai.com/v1', 'gpt-5.2', 'max', 'none', true],
     ['https://api.openai.com/v1', 'gpt-6.1-sol', 'max', undefined, true],
@@ -655,9 +700,17 @@ try {
       const result = await invoke();assert.equal(result.success,true);
       assert.equal(requests.length,before+1,'强度适配不增加重试请求');
       const body=requests.at(-1);
+      assert.equal(body.model, model, '按别名配置强度时，仍发送原始模型 ID');
       assert.equal(baseURL.includes('openrouter.ai') ? body.reasoning?.effort : body.reasoning_effort,expectedEffort,`${model} 的 ${reasoningEffort} 应映射为 ${expectedEffort}`);
       assert.notEqual(body.reasoning_effort,'auto');
-      if (disableThinking && baseURL.includes('openrouter.ai')) assert.deepEqual(body.reasoning,{enabled:false});
+      if (model.startsWith('kimi-k3')) assert.equal(body.thinking, undefined, 'K3 官方固定思考，只调节实际强度');
+      if (baseURL.includes('openrouter.ai')) {
+        assert.deepEqual(body.reasoning, disableThinking ? { enabled: false } : { effort: expectedEffort, exclude: false });
+      } else if (baseURL.includes('relay.example') && expectedEffort !== undefined) {
+        assert.deepEqual(body.reasoning, { exclude: false }, '中转站手动档通过思维链开关请求返回思考文字');
+      } else {
+        assert.equal(body.reasoning, undefined, '自动档、关闭思考和直连协议不添加中转站字段');
+      }
     }
   }
   for (const [baseURL, model, parameter] of [
@@ -689,7 +742,8 @@ try {
     ['https://relay.example/v1', 'Qwen/Qwen3-32B', { enable_thinking: true }],
     ['https://api.moonshot.cn/v1', 'kimi-k2.5', { thinking: { type: 'enabled' } }],
     ['https://open.bigmodel.cn/api/paas/v4', 'glm-4.7', { thinking: { type: 'enabled' } }],
-    ['https://openrouter.ai/api/v1', 'qwen/qwen3-32b', { reasoning: { enabled: true } }],
+    ['https://openrouter.ai/api/v1', 'qwen/qwen3-32b', { reasoning: { enabled: true, exclude: false } }],
+    ['https://openrouter.ai/api/v1', 'anthropic/claude-sonnet-4.5', { reasoning: { exclude: false } }],
   ]) {
     const client = factory.createAIClient({ baseURL, apiKey: 'test-key', model, disableThinking: false });
     const messages = [{ role: 'user', content: '你好' }];
@@ -701,7 +755,7 @@ try {
       const result = await invoke(); assert.equal(result.success, true);
       const body = requests.at(-1);
       const actual = Object.fromEntries(['enable_thinking', 'thinking', 'reasoning'].filter((key) => Object.hasOwn(body, key)).map((key) => [key, body[key]]));
-      assert.deepEqual(actual, parameter, `${model} 关闭开关必须明确开启思考，不能依赖服务商默认值`);
+      assert.deepEqual(actual, parameter, `${model} 必须按接口格式发送思维链开关参数`);
       if ('reasoningText' in result) assert.equal(result.reasoningText, '思考过程', '返回的思维链必须保留给下游展示');
     }
   }

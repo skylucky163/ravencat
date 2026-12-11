@@ -3,7 +3,6 @@
 import type { CompanionNativePort } from '../application/CompanionNativePort';
 import {
   addCompanionExecutionCancelListener,
-  addCompanionWakeListener,
   cancelAIScheduleTrigger,
   clearRavenCatNativeDataForFactoryReset,
   consumeCompanionExecutionCancellation,
@@ -17,7 +16,6 @@ import {
 
 export const companionNativeAdapter: CompanionNativePort = {
   addCompanionExecutionCancelListener,
-  addCompanionWakeListener,
   cancelAIScheduleTrigger,
   clearCompanionNativeDataForFactoryReset: clearRavenCatNativeDataForFactoryReset,
   consumeExecutionCancellation: consumeCompanionExecutionCancellation,

@@ -3,6 +3,7 @@
 import type {
   AssemblePromptPackParams, PromptPackBlock, PromptPackScenario,
 } from '@shared/prompt';
+import { listAssistantUnreadMail } from '@features/mail';
 import { promptCatalog } from '../catalog';
 import { promptPackBlockFactory } from '../PromptPackBlockFactory';
 import {
@@ -21,6 +22,15 @@ const PROVIDERS: Record<string, PromptBlockProvider<HostPromptProviderContext, P
   'assistants.agent_registry': ({ params }) => promptPackBlockFactory.createAgentRegistrySummaryBlock(params.aiConfig),
   'assistants.host_cooldown': ({ params }) => promptPackBlockFactory.createHostCooldownBlock(params.aiConfig),
   'moments.social_inbox': ({ params }) => promptPackBlockFactory.createMomentSocialInboxBlock(params.aiConfig, params.toolContext),
+  'mail.social_inbox': async ({ params, scenario }) => {
+    const summary = await listAssistantUnreadMail(params.aiConfig.id, 12);
+    return {
+      key: 'mail_social_inbox', title: 'AI 未读来信',
+      content: summary.total > 0 ? `【未读邮件】\n${JSON.stringify(summary)}` : '',
+      status: summary.total > 0 ? 'ready' : 'omitted', required: false, placement: 'system',
+      source: 'mail.listAssistantUnreadMail', scenario, omitFromHttpDiagnostics: true,
+    };
+  },
   'assistants.nickname': ({ params }) => promptPackBlockFactory.createAssistantNicknameBlock(params.aiConfig.id),
   'chat.group_context': ({ params }) => promptPackBlockFactory.createGroupChatContextBlock(params.runtimeContext || {}),
   'tools.description': ({ params }) => promptPackBlockFactory.createToolsDescriptionBlock(

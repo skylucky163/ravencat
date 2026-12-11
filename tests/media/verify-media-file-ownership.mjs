@@ -96,6 +96,7 @@ function hookHost() {
       }
     },
   };
+  react.useLayoutEffect = react.useEffect;
   return {
     react,
     render(hook) { cursor = 0; pending = []; const result = hook(); pending.forEach((effect) => effect()); return result; },
@@ -127,13 +128,14 @@ function hookHost() {
       },
     },
   });
-  const render = () => host.render(useAttachmentDraft);
+  let sessionId = 'first';
+  const render = () => host.render(() => useAttachmentDraft(sessionId));
   let draft = render(); await draft.selectImageAttachment(); draft = render();
   const uri = draft.readyAttachments[0].localUri;
   const first = deferred(); const second = deferred();
   const sendingFirst = draft.withAttachmentSubmission(async (_attachments, consumeDraft) => { await first.promise; consumeDraft(); });
   const sendingSecond = draft.withAttachmentSubmission(async (_attachments, consumeDraft) => { await second.promise; consumeDraft(); });
-  draft.clearAttachment(); await tick();
+  sessionId = 'second'; render(); await tick();
   assert.ok(drafts.has(uri), '移除正在发送的草稿只撤销展示，不抢删源文件');
   first.resolve(); await sendingFirst;
   assert.ok(drafts.has(uri), '同一草稿还有一个发送者持有源文件');
@@ -182,9 +184,10 @@ function hookHost() {
   failCopy = 'content://bad';
   await assert.rejects(draft.selectImageAttachment(), /图片复制失败/); draft = render();
   assert.equal(draft.readyAttachments.length, 1, '单张处理失败不丢弃其他图片');
-  assert.equal(draft.hasFailedAttachment, true);
-  draft.removeAttachment(draft.draftAttachments.find(item => item.status === 'failed').id);
-  assert.equal(render().hasFailedAttachment, false);
+  const failed = draft.draftAttachments.find(item => item.status === 'failed');
+  assert.ok(failed, '保留处理失败的图片卡片');
+  draft.removeAttachment(failed.id);
+  assert.ok(render().draftAttachments.every(item => item.status !== 'failed'));
   failCopy = null;
 
   pickedImages = [picked, { ...picked, uri: 'content://second', fileName: 'second.png' }];

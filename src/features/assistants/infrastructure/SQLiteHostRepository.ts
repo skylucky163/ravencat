@@ -28,7 +28,7 @@ export class AIHostRepository implements IAIHostRepository {
     return this.readCurrentHostAIId(database);
   }
 
-  private async readCurrentHostAIId(database: DatabaseReadExecutor): Promise<string | null> {
+  async readCurrentHostAIId(database: DatabaseReadExecutor): Promise<string | null> {
     const row = await database.getFirstAsync<{ id: string }>(
       'SELECT id FROM ai_assistants WHERE is_host_ai = 1 LIMIT 1'
     );

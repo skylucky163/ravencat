@@ -32,10 +32,12 @@ object CallPresentationReturn {
   }
 
   fun leave(callId: String, activity: Activity?) {
-    if (externalCallId != callId) return
-    // 来源属于一次展示，收起后再次进入必须重新捕获，不能沿用首次接听的位置。
-    externalCallId = null
-    // 仅把本应用任务退后，由系统恢复之前的任务；不启动其他应用，也不结束 Headless。
-    activity?.moveTaskToBack(true)
+    if (externalCallId == callId) {
+      // 来源属于一次展示，收起后再次进入必须重新捕获，不能沿用首次接听的位置。
+      externalCallId = null
+      // 仅把本应用任务退后，由系统恢复之前的任务；不启动其他应用，也不结束 Headless。
+      activity?.moveTaskToBack(true)
+    }
+    IncomingCallLaunchCover.finish(callId)
   }
 }

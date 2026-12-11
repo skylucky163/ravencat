@@ -15,6 +15,7 @@ import { emitTogetherListeningChanged } from './TogetherListeningChangedSignal';
 import { projectTogetherListeningSystemPresentation } from './TogetherListeningSystemPresentation';
 
 export type CreateTogetherListeningInvitationResult =
+  | { status: 'private_chat_blocked' }
   | {
       status: 'created';
       activity: TogetherListeningActivity;
@@ -55,6 +56,7 @@ async function createInvitation(
     createdAtEpochMs: runtime.nowEpochMs(),
   });
   const result = await runtime.repository.createIfNoCurrent(activity);
+  if (result.outcome === 'private_chat_blocked') return { status: 'private_chat_blocked' };
   if (result.outcome !== 'created') {
     return { status: 'non_terminal_activity_exists', activity: result.activity };
   }

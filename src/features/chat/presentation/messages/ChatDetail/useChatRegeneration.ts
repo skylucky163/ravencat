@@ -1,4 +1,4 @@
-/** 跟随持久重写状态，正文交接由消息列表在新正文到达时呈现。 */
+/** 跟随持久重写状态：点击即整轮退出时间线，新正文逐段接替，失败恢复原版。 */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ToastAndroid } from 'react-native';
 import { getChatRegenerationState, regenerateChatReply } from '../../../reply/application/RegenerateChatReply';
@@ -7,7 +7,8 @@ import type { ChatRegenerationState } from '../../../reply/domain/ConversationTu
 import type { ChatMessage } from '../../../messages/domain/ChatMessage';
 import { setChatEventBus } from '../../../messages/events/ChatEvents';
 
-const IDLE: ChatRegenerationState = { versionedRunIds: [], eligibleRunId: null, sourceRunId: null, hiddenMessageIds: [] };
+const IDLE: ChatRegenerationState = { versionedRunIds: [], eligibleRunId: null, eligibleMessageId: null,
+  replyRunByInputMessageId: {}, sourceRunId: null, hiddenMessageIds: [] };
 
 export function useChatRegeneration(sessionId: string | undefined, refresh: () => Promise<void>) {
   const [state, setState] = useState(IDLE);
@@ -65,13 +66,14 @@ export function useChatRegeneration(sessionId: string | undefined, refresh: () =
     return () => { disposed = true; unsubscribe(); unsubscribeArrival(); };
   }, [sessionId, refresh]);
 
-  const regenerate = useCallback(async (message: ChatMessage, messages: ChatMessage[]) => {
+  const regenerate = useCallback(async (message: Pick<ChatMessage, 'id' | 'turnRunId'>, messages: ChatMessage[]) => {
     if (!sessionId || requesting.current?.sessionId === sessionId) return;
     const request = { sessionId };
     requesting.current = request;
     setState({
-      versionedRunIds: stateRef.current.versionedRunIds,
+      ...stateRef.current,
       eligibleRunId: null,
+      eligibleMessageId: null,
       sourceRunId: message.turnRunId!,
       hiddenMessageIds: messages.filter((item) => item.turnRunId === message.turnRunId && item.turnItemIndex != null).map((item) => item.id),
     });
@@ -79,7 +81,7 @@ export function useChatRegeneration(sessionId: string | undefined, refresh: () =
       await regenerateChatReply(sessionId, message.id);
     } catch (error) {
       if (activeSession.current !== sessionId || requesting.current !== request) return;
-      setState(current => ({ ...IDLE, versionedRunIds: current.versionedRunIds }));
+      setState(current => ({ ...IDLE, versionedRunIds: current.versionedRunIds, replyRunByInputMessageId: current.replyRunByInputMessageId }));
       ToastAndroid.show(error instanceof Error ? error.message : '无法启动重写', ToastAndroid.LONG);
     } finally {
       if (requesting.current === request) requesting.current = null;

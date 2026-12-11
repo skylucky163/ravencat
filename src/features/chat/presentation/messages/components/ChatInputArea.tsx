@@ -178,6 +178,7 @@ export default function ChatInputArea({
     isMoonKimi &&
     !disabled &&
     activeSurface === 'none' &&
+    Boolean(onMoonKimiQuickActionPress) &&
     moonKimiQuickActions.length > 0;
 
   const showDisabledMessage = useCallback(() => {

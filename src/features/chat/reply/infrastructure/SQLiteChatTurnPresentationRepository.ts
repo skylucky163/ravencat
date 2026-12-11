@@ -1,4 +1,5 @@
 import { databaseCoordinator } from '@platform/persistence';
+import { toolHistoryCreatedAtSql } from '../../messages/infrastructure/ChatTimelineSql';
 import type { ConversationTurnRun } from '../domain/ConversationTurn';
 import type { ChatTurnDisplayVersion, ChatTurnPresentationHistory, ChatTurnPresentationWindow, ChatTurnExecutionProgress, ChatTurnExecutionStatus, ChatTurnExecutionPhase, ChatInterruptedTurnContext, ChatTurnDisplaySnapshot } from '../domain/ChatTurnPresentation';
 import type { IChatTurnPresentationRepository } from '../domain/ChatTurnPresentationRepository';
@@ -45,7 +46,7 @@ export class ChatTurnPresentationRepository implements IChatTurnPresentationRepo
           p.state AS display_state, p.updated_at, p.phase, p.phase_at,
           EXISTS (SELECT 1 FROM chat_regeneration_requests q WHERE q.session_id = s.session_id) AS regeneration_requested
          FROM sessions c JOIN conversation_turn_state s ON s.session_id = c.id
-         LEFT JOIN messages i ON i.id = (SELECT MAX(id) FROM messages WHERE session_id = ? AND is_me = 1
+         LEFT JOIN messages i ON i.id = (SELECT MAX(id) FROM messages WHERE session_id = ? AND is_me = 1 AND status <> 'failed'
            AND json_extract(metadata_json, '$.type') IS NOT 'callStatus')
          LEFT JOIN conversation_turn_runs r ON r.run_id = COALESCE(
            CASE WHEN s.active_run_kind IN ('user_reply', 'regenerate', 'summon') THEN s.active_run_id END,
@@ -154,12 +155,16 @@ export class ChatTurnPresentationRepository implements IChatTurnPresentationRepo
          FROM context_runs r
          JOIN chat_turn_presentations p ON p.run_id = r.run_id JOIN chat_turn_display_items i ON i.run_id = r.run_id
          JOIN sessions s ON s.id = r.session_id
+         LEFT JOIN chat_tool_history_cutoffs h ON h.assistant_id = s.ai_assistant_id
           WHERE r.session_id = ? AND ((r.status IN ('superseded', 'cancelled', 'failed')
               AND (r.kind IN ('user_reply','summon') OR (r.kind = 'regenerate' AND i.message_id IS NOT NULL)))
              OR (r.kind = 'autonomous' AND p.state = 'interrupted'))
            AND r.context_anchor_id >= ? AND r.context_anchor_id > COALESCE(s.visible_after_message_id, 0)
            AND (? IS NULL OR r.context_anchor_id < ?) AND i.shown_json IS NOT NULL
            AND json_extract(i.shown_json, '$.kind') <> 'reasoning'
+           AND (h.cleared_at IS NULL OR json_extract(i.snapshot_json, '$.kind') <> 'tool'
+             OR ${toolHistoryCreatedAtSql("json_extract(i.snapshot_json, '$.metadataJson')",
+               "json_extract(i.snapshot_json, '$.createdAt')")} > h.cleared_at)
            ${scope === 'history' ? "AND (json_extract(i.shown_json, '$.kind') = 'tool' OR i.message_id IS NULL)" : ''}
          ORDER BY r.created_at, r.run_order, json_extract(i.shown_json, '$.sequence'), json_extract(i.shown_json, '$.segmentIndex')`,
         [sessionId, fromInputId, toInputId ?? null, toInputId ?? null]);

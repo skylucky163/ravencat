@@ -351,14 +351,14 @@ async function createRealBackingHarness() {
     'src/platform/device/PersistentMediaStore.ts',
     { 'expo-file-system/legacy': fileSystem },
   );
-  const { PersistentMediaAssetBacking } = loadTypeScriptModuleWithMocks(
+  const { PersistentAssetBacking } = loadTypeScriptModuleWithMocks(
     'src/features/media/infrastructure/PersistentMediaAssetBackings.ts',
     { '../application/MediaAssetBacking': mediaAssetBackingModule },
   );
 
   const db = createDatabase();
   const database = executorFor(db);
-  const backing = new PersistentMediaAssetBacking(new PersistentMediaStore());
+  const backing = new PersistentAssetBacking('persistent-media', new PersistentMediaStore());
   const backings = new MediaAssetBackingRegistry({ writers: [backing] });
   const repository = new SQLiteMediaAssetRepository(database);
   const lifecycle = new MediaAssetLifecycle(repository, backings, database);

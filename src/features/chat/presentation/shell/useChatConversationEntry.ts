@@ -12,13 +12,11 @@ import { useCallback, useRef } from 'react';
 
 import type { AIProfile } from '@features/assistants';
 import type { ChatSession } from '../../conversation/domain/SessionRepository';
-import type { ChatSubScreen } from './chatScreenTypes';
 
 interface UseChatConversationEntryParams {
   currentAI: AIProfile | null;
   setCurrentAI: (ai: AIProfile | null) => void;
   setCurrentSession: (session: ChatSession | null) => void;
-  setCurrentSubScreen: (screen: ChatSubScreen | null) => void;
   loadAIAssistants: () => Promise<AIProfile[]>;
   removeAIAssistant: (aiId: string) => Promise<void>;
   resolveConversation: (ai: AIProfile) => Promise<ChatSession | null>;
@@ -36,7 +34,6 @@ export function useChatConversationEntry({
   currentAI,
   setCurrentAI,
   setCurrentSession,
-  setCurrentSubScreen,
   loadAIAssistants,
   removeAIAssistant,
   resolveConversation,
@@ -62,7 +59,6 @@ export function useChatConversationEntry({
       return 'completed';
     }
 
-    setCurrentSubScreen(null);
     onConversationViewed?.(ai.id);
 
     // 身份解析（resolve/create canonical conversation）与时间线预热严格分离：
@@ -84,26 +80,23 @@ export function useChatConversationEntry({
     resolveConversation,
     setCurrentAI,
     setCurrentSession,
-    setCurrentSubScreen,
   ]);
 
   const handleBackToList = useCallback(async () => {
     chatEntryRequestRef.current += 1;
     setCurrentAI(null);
     setCurrentSession(null);
-    setCurrentSubScreen(null);
     await loadAIAssistants();
-  }, [loadAIAssistants, setCurrentAI, setCurrentSession, setCurrentSubScreen]);
+  }, [loadAIAssistants, setCurrentAI, setCurrentSession]);
 
   const handleDeleteAI = useCallback(async () => {
     if (!currentAI) {
       throw new Error('currentAI must exist when deleting an AI');
     }
     await removeAIAssistant(currentAI.id);
-    setCurrentSubScreen(null);
     setCurrentAI(null);
     setCurrentSession(null);
-  }, [currentAI, removeAIAssistant, setCurrentAI, setCurrentSession, setCurrentSubScreen]);
+  }, [currentAI, removeAIAssistant, setCurrentAI, setCurrentSession]);
 
   return {
     beginChatEntryRequest,

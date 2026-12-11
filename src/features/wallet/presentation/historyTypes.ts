@@ -3,7 +3,6 @@
  * 这些字段由 `utils/timeUtils` 生成，展示层只消费，不自行拼装。
  */
 import type { WalletRecord, WalletRecordType } from '../domain/WalletRecord';
-import type { LedgerRangeSummary } from '../domain/LedgerRepository';
 
 export type ViewType = 'week' | 'month' | 'year';
 
@@ -29,14 +28,9 @@ export interface MonthInfo extends TimeRange {
   isYearSummary?: boolean;
 }
 
-/** 一条时间范围的查询结果：仓储汇总 + 它所属的范围。 */
-export interface SummaryData extends LedgerRangeSummary {
-  timeRange: TimeRange;
-}
-
 export interface HistoryScreenProps {
   onBack: () => void;
-  onSelectTimeRange: (timeRange: TimeRange, summary: SummaryData) => void;
+  onSelectTimeRange: (timeRange: TimeRange) => void;
   onViewChange?: (view: ViewType) => void; // 视图切换回调
   initialView?: ViewType;
   initialDate?: Date;
@@ -45,7 +39,6 @@ export interface HistoryScreenProps {
 export interface HistoryDetailScreenProps {
   onBack: () => void;
   timeRange: TimeRange;
-  initialData?: SummaryData;
 }
 
 export interface CategoryGroupData {

@@ -28,6 +28,7 @@ export type {
   ModelTransportMode,
   ToolPackageExposureChange,
 } from './AgentToolContracts';
+export type { ModelImageInput, VisionImageSourceMetadata } from './VisionImageMetadata';
 export { assertAgentToolInputSchema, matchesAgentToolInputSchema } from './AgentToolInputSchema';
 export { COMPLETION_INTENT_PARAMETER, COMPLETION_INTENT_RULE } from './ToolCompletionIntent';
 export { applyHostModelRunToolExposure } from './HostModelRunPreparation';

@@ -11,6 +11,7 @@
 import { isSharedMomentSendIntent, type SharedMomentSendIntent } from './SharedMomentSendIntent';
 import type { ModelToolCall } from '@platform/ai';
 import type { AgentTerminalCode, AgentToolOutcome } from '@platform/agentRuntime';
+import { MAIL_TOOL_NAMES } from '@shared/aiTools/mailToolNames';
 import {
   isStickerSendIntent,
   type StickerMessageSnapshot,
@@ -32,7 +33,7 @@ import {
 } from '../application/ChatReplyMetadata';
 import { normalizeAssistantResponseText } from '../application/AssistantReplyPersistence';
 import { segmentAssistantReplyProgress } from '../application/AssistantReplySegmentation';
-import { AUTONOMOUS_SILENT_REPLY, isAutonomousSilentReply } from '../application/AutonomousReplyContract';
+import { AUTONOMOUS_SILENT_REPLY, readPrivateChatSilenceReason } from '../application/AutonomousReplyContract';
 import { buildAssistantTurnItems } from '../application/AssistantTurnCommit';
 import { formatMessageTime } from '../application/ChatReplyUtils';
 import type { ConversationTurnCommitItem } from '../domain/ConversationTurn';
@@ -49,8 +50,9 @@ import {
 } from './SendVoiceMessageTool';
 import { buildChatVoiceMessageMetadata } from '../../messages/domain/chatMessageMetadata';
 import { isImageSendIntent, type ImageSendIntent } from './SendImageTool';
+import { isReplyToMessageIntent, type ReplyToMessageIntent } from './ReplyToMessageIntent';
 
-export type FinalAssistantPolicy = 'commit_as_reply' | 'autonomous_reply';
+export type FinalAssistantPolicy = 'commit_as_reply' | 'autonomous_reply' | 'user_reply_may_decline';
 
 export type AgentTimelineItemKind = 'reasoning' | 'assistant' | 'tool';
 
@@ -136,7 +138,7 @@ interface ContentTimelineItem {
   readonly sequence: number;
   readonly stepIndex: number;
   readonly toolCallId: string;
-  readonly intent: ImageSendIntent | SharedMomentSendIntent;
+  readonly intent: ImageSendIntent | SharedMomentSendIntent | ReplyToMessageIntent;
   readonly apiMessageId: string | null;
   readonly createdAt: string;
   readonly time: string;
@@ -164,7 +166,7 @@ export interface AgentTimelineTransientSink {
 
 export interface BuildAgentTimelineItemsParams {
   sessionId: string;
-  aiConfig?: AIReplyConfig;
+  aiConfig: AIReplyConfig;
   runtimeContext?: AIReplyRuntimeContext;
   policy: Pick<AIReplyPolicy, 'bubbleDeliveryMode'>;
   finalAssistantPolicy: FinalAssistantPolicy;
@@ -322,7 +324,9 @@ export class ChatAgentTimeline {
     if (outcome.status === 'success' && isVoiceMessageSendIntent(outcome.data)) {
       step.voiceItems.push(this.createVoiceTimelineItem(step, toolCallId, outcome.data));
     }
-    if (outcome.status === 'success' && (isImageSendIntent(outcome.data) || isSharedMomentSendIntent(outcome.data))) {
+    if (outcome.status === 'success' && (
+      isImageSendIntent(outcome.data) || isSharedMomentSendIntent(outcome.data) || isReplyToMessageIntent(outcome.data)
+    )) {
       const now = new Date();
       step.contentItems.push({
         sequence: this.nextSequence++,
@@ -468,8 +472,9 @@ export class ChatAgentTimeline {
     return items.flatMap(item => {
       let snapshot = toSnapshot(item);
       // 静默控制信号尚未收齐时也不能泄漏到普通气泡；其余正文沿统一流式分段展示。
-      if (this.finalAssistantPolicy === 'autonomous_reply' && item.kind === 'assistant'
-        && AUTONOMOUS_SILENT_REPLY.startsWith(item.text.trim())) return [];
+      if (this.finalAssistantPolicy !== 'commit_as_reply' && item.kind === 'assistant'
+        && (AUTONOMOUS_SILENT_REPLY.startsWith(item.text.trim())
+          || item.text.trimStart().startsWith(AUTONOMOUS_SILENT_REPLY))) return [];
       if (item.kind === 'assistant' && item.status === 'streaming') snapshot = { ...snapshot, streamingDelivery: true };
       if (!this.presentationPolicy || item.kind !== 'assistant') return [snapshot];
       const segments = segmentAssistantReplyProgress(item.text, this.presentationPolicy.bubbleDeliveryMode, item.status !== 'streaming');
@@ -487,6 +492,8 @@ export class ChatAgentTimeline {
   /** canonical T3 的唯一纯转换边界。顺序只由 run-local sequence 决定。 */
   buildCommitItems(params: BuildAgentTimelineItemsParams): ConversationTurnCommitItem[] {
     const runtimeContext = params.runtimeContext ?? {};
+    const canDeclineUserReply = params.finalAssistantPolicy === 'user_reply_may_decline';
+    let declinedReply: ConversationTurnCommitItem | undefined;
     const projected: {
       sourceSequence: number;
       segmentIndex: number;
@@ -499,17 +506,19 @@ export class ChatAgentTimeline {
     for (const step of this.steps.values()) {
       const reasoningItem = step.reasoningItem;
       const assistantItem = step.assistantItem;
-      const silent = params.finalAssistantPolicy === 'autonomous_reply'
-        && step.stepIndex === params.finalStepIndex
-        && step.turn!.toolCalls.length === 0
-        && isAutonomousSilentReply(assistantItem?.text ?? '');
+      const silenceReason = params.finalAssistantPolicy !== 'commit_as_reply' && assistantItem
+        ? readPrivateChatSilenceReason(assistantItem.text) : null;
+      const isFinalSilentReply = silenceReason !== null && step.stepIndex === params.finalStepIndex;
+      const silentText = isFinalSilentReply
+        ? canDeclineUserReply ? `${params.aiConfig.name} 选择不回复消息` : '本次选择不发送消息'
+        : null;
       if (reasoningItem || assistantItem) {
         const response = toAIResponseForStep(step);
-        const normalized = assistantItem
-          ? silent
-            ? { text: '本次选择不发送消息', segments: ['本次选择不发送消息'] }
-            : normalizeAssistantResponseText(assistantItem.text, params.policy)
-          : { text: '', segments: [] };
+        const normalized = silentText
+          ? { text: silentText, segments: [silentText] }
+          : assistantItem && silenceReason === null
+            ? normalizeAssistantResponseText(assistantItem.text, params.policy)
+            : { text: '', segments: [] };
         const built = buildAssistantTurnItems({
           sessionId: params.sessionId,
           aiConfig: params.aiConfig,
@@ -529,22 +538,27 @@ export class ChatAgentTimeline {
           const segmentIndex = entry.message.senderType === 'assistant'
             ? assistantSegmentIndex++
             : 0;
+          const isSilentRecord = isFinalSilentReply && entry.message.senderType === 'assistant';
+          const commitItem = {
+            message: this.withStableIdentity(
+              isSilentRecord
+                ? { ...entry.message,
+                    senderType: 'system',
+                    metadataJson: JSON.stringify({ ...parseMetadata(entry.message.metadataJson), type: 'agentActivity',
+                       source: 'chatAgentRun', phase: canDeclineUserReply ? 'replyDeclined'
+                         : runtimeContext.allowSilentReply ? 'privateSilent' : 'assistant',
+                       privateDeclineReason: silenceReason }),
+                  }
+                : entry.message,
+              target, segmentIndex,
+            ),
+          };
+          if (isSilentRecord && canDeclineUserReply) declinedReply = commitItem;
           projected.push({
             sourceSequence: target.sequence,
             segmentIndex,
             item: target,
-            commitItem: {
-              message: this.withStableIdentity(
-                silent && entry.message.senderType === 'assistant'
-                  ? { ...entry.message,
-                      senderType: 'system',
-                      metadataJson: JSON.stringify({ ...parseMetadata(entry.message.metadataJson),
-                        type: 'agentActivity', source: 'chatAgentRun', phase: 'assistant' }),
-                    }
-                  : entry.message,
-                target, segmentIndex,
-              ),
-            },
+            commitItem,
           });
         }
       }
@@ -578,12 +592,24 @@ export class ChatAgentTimeline {
         });
       }
       for (const contentItem of step.contentItems) {
+        const message = this.buildContentMessage(contentItem, params);
+        const prepared = isReplyToMessageIntent(contentItem.intent) ? contentItem.intent.preparedAttachments : null;
         projected.push({
           sourceSequence: contentItem.sequence,
           segmentIndex: 0,
           item: contentItem,
-          commitItem: { message: this.buildContentMessage(contentItem, params),
-            committedMessageId: step.committedOutputs.get(contentItem.toolCallId) },
+          commitItem: {
+            message,
+            committedMessageId: step.committedOutputs.get(contentItem.toolCallId),
+            ...(prepared ? {
+              materializeInTransaction: async (transaction, input) => {
+                const [resolved] = await prepared.materialize(transaction, [{ message: input, previewText: input.text }]);
+                return resolved.message;
+              },
+              finalizeAfterCommit: () => prepared.finish(true),
+              discardAfterRollback: () => prepared.finish(false),
+            } : {}),
+          },
         });
       }
     }
@@ -591,12 +617,22 @@ export class ChatAgentTimeline {
     const commitItems = projected
       .sort((left, right) => left.sourceSequence - right.sourceSequence || left.segmentIndex - right.segmentIndex)
       .map((entry) => entry.commitItem);
+    // 最终标记可以结束工具续轮；已经发送或待提交的正文与媒体仍算本轮回复。
+    if (declinedReply && commitItems.some(item => item.message.senderType === 'assistant')) {
+      return commitItems.filter(item => item !== declinedReply);
+    }
     return commitItems;
   }
 
   /** supersede/cancel/fence failure 后清理旧 run transient，避免新 run 被旧投影回灌。 */
   clear(reason?: 'superseded' | 'cancelled' | 'fence_failed' | 'model_failure' | 'completed'): void {
     for (const step of this.steps.values()) {
+      for (const item of step.contentItems) {
+        if (!isReplyToMessageIntent(item.intent)) continue;
+        void item.intent.preparedAttachments?.finish(false).catch((error) => {
+          console.warn('[ChatAgentTimeline] 清理未提交引用附件失败', error);
+        });
+      }
       for (const item of step.voiceItems) {
         // clear 只在本 run 确定不会提交时执行，因此按“事务未提交”语义清理。
         void item.intent.preparedMedia.discardAfterRollback().catch((error) => {
@@ -827,7 +863,8 @@ export class ChatAgentTimeline {
         timelineSequence: item.sequence,
         timelineKind: item.kind,
         stepIndex: item.stepIndex,
-        toolExecutions: toSnapshot(item).toolExecutions,
+        // 群聊工具参数和原始结果只供本次 run 观察，持久群时间线用批次状态展示行动步骤。
+        toolExecutions: runtimeContext.groupChat ? undefined : toSnapshot(item).toolExecutions,
       }),
     };
   }
@@ -876,9 +913,16 @@ export class ChatAgentTimeline {
     params: BuildAgentTimelineItemsParams,
   ): CreateMessageInput {
     const clientMessageId = buildAgentTimelineClientMessageId(this.runId, item.sequence);
+    const quotedReply = isReplyToMessageIntent(item.intent) ? item.intent : null;
+    const intent = item.intent;
+    const contentMetadata = isImageSendIntent(intent)
+      ? { kind: 'image', attachments: [intent.attachment], timelineKind: 'image' }
+      : isSharedMomentSendIntent(intent)
+        ? { kind: 'shared_moment', sharedMoment: intent.moment, timelineKind: 'shared_moment' }
+        : { kind: 'reply', replyQuote: intent.target.quote, timelineKind: 'quoted_reply' };
     return {
       sessionId: params.sessionId,
-      text: '',
+      text: quotedReply?.text ?? '',
       isMe: false,
       senderType: 'assistant',
       agentId: params.aiConfig?.agentId ?? null,
@@ -887,8 +931,8 @@ export class ChatAgentTimeline {
       time: item.time,
       createdAt: item.createdAt,
       updatedAt: item.createdAt,
-      replyToId: null,
-      replyToText: null,
+      replyToId: quotedReply?.target.id ?? null,
+      replyToText: quotedReply?.target.text ?? null,
       status: 'sent',
       deliveryStatus: 'delivered',
       tokensUsed: 0,
@@ -896,10 +940,9 @@ export class ChatAgentTimeline {
       completionTokens: 0,
       logicalMessageId: buildAgentTimelineLogicalMessageId(this.runId, item.stepIndex),
       metadataJson: JSON.stringify(buildMessageMetadata(params.aiConfig, params.runtimeContext ?? {}, {
-        ...(isImageSendIntent(item.intent) ? { kind: 'image', attachments: [item.intent.attachment] } : { kind: 'shared_moment', sharedMoment: item.intent.moment }),
+        ...contentMetadata,
         transientIdentity: clientMessageId,
         timelineSequence: item.sequence,
-        timelineKind: isImageSendIntent(item.intent) ? 'image' : 'shared_moment',
         stepIndex: item.stepIndex,
       })),
     };
@@ -1018,9 +1061,11 @@ function toSnapshot(item: AgentTimelineItem): AgentTimelineItemSnapshot {
     toolExecutionStarted: item.toolExecutionStarted,
     toolExecutions: item.kind === 'tool' ? item.toolCalls.map(call => {
       const outcome = item.outcomes.get(call.id);
-      return { toolCallId: call.id, name: call.name, arguments: call.arguments,
+      // 邮件调用参数包含私信正文、关键词或 ID；提案快照也不把这些资料交给共享历史。
+      return { toolCallId: call.id, name: call.name, arguments: MAIL_TOOL_NAMES.includes(call.name) ? '{}' : call.arguments,
         status: outcome?.status ?? (item.startedToolCallIds?.includes(call.id) ? 'running' : 'proposed'),
-        ...(outcome ? { modelContent: outcome.modelContent } : {}),
+        ...(outcome && !(outcome.status === 'success' && outcome.metadata?.modelContentForCurrentRunOnly)
+          ? { modelContent: outcome.modelContent } : {}),
       };
     }) : undefined,
     toolDisplayNames: item.toolDisplayNames,

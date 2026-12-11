@@ -2,13 +2,11 @@
 
 import { getFloatingLayerRuntimeDependencies } from './FloatingLayerRuntimeDependencies';
 import type {
-  CaptureScreenRequestEvent,
   EventSubscription,
   FloatingTogetherListeningPresentation,
   FloatingConversationPreview,
   ConversationDisplayedEvent,
   ReplyPreview,
-  SendMessageEvent,
   TargetPreview,
 } from './FloatingLayerPort';
 
@@ -24,22 +22,10 @@ export function updateConversationPreview(preview: FloatingConversationPreview):
   return getFloatingLayer().updateConversationPreview(preview);
 }
 
-export function addCaptureScreenRequestListener(
-  listener: (event: CaptureScreenRequestEvent) => void,
-): EventSubscription {
-  return getFloatingLayer().addCaptureScreenRequestListener(listener);
-}
-
 export function addConversationDisplayedListener(
   listener: (event: ConversationDisplayedEvent) => void,
 ): EventSubscription {
   return getFloatingLayer().addConversationDisplayedListener(listener);
-}
-
-export function addSendMessageListener(
-  listener: (event: SendMessageEvent) => void,
-): EventSubscription {
-  return getFloatingLayer().addSendMessageListener(listener);
 }
 
 export function completeScreenCaptureVisibility(payload: {
@@ -88,16 +74,8 @@ export function recordFloatingMessageTaskCompletion(payload: {
   return getFloatingLayer().recordFloatingMessageTaskCompletion(payload);
 }
 
-export function restoreAfterScreenCapture() {
-  return getFloatingLayer().restoreAfterScreenCapture();
-}
-
 export function requestIgnoreBatteryOptimizations() {
   return getFloatingLayer().requestIgnoreBatteryOptimizations();
-}
-
-export function startFloatingLayer() {
-  return getFloatingLayer().startFloatingLayer();
 }
 
 export function stopFloatingLayer() {

@@ -50,7 +50,8 @@ export function shouldUseStreamingReply(
   return Boolean(
     requestedStreaming &&
     !runtimeContext.allowSilentReply &&
-    triggerSource === 'chat' &&
+    runtimeContext.inputSource !== 'application' &&
+    (triggerSource === 'chat' || triggerSource === 'mail') &&
     !runtimeContext.groupChat
   );
 }

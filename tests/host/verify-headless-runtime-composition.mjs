@@ -1,4 +1,4 @@
-/** 冷 runtime 只装配后台入口：真实摘要/搜索读取可用，摘要生成仍由前台激活。 */
+/** 冷 runtime 可读取摘要和搜索配置，前台接管沿用共用装配。 */
 import { repoRoot as root } from '../helpers/repo-root.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -98,21 +98,32 @@ mocks.set('@features/chat', { ...summary, subscribeChatSummaryChanged: runtime.s
 mocks.set('@features/chat/composition', {
   ...summary, configureChatSummaryRuntime: runtime.configureChatSummaryRuntime, SQLiteChatSummaryRepository,
   setChatEventBus() {},
+  configureChatCallGateway() {},
 });
 let callReads = 0;
 mocks.set('@features/calls/composition', { callRepository: { readSummarySources: async () => { callReads++; return []; } } });
 mocks.set('@features/webTools/composition', load('src/features/webTools/composition.ts'));
 
 // 仅替换本次范围外的装配；摘要装配、槽、Repository、队列及搜索装配均走真实实现。
+const assemblyCounts = new Map();
+const countAssembly = name => { assemblyCounts.set(name, (assemblyCounts.get(name) ?? 0) + 1); };
 for (const name of ['AIRuntime', 'ChatRuntime', 'MemoryRuntime', 'CompanionRuntime', 'PromptingRuntime',
   'McpToolsRuntime', 'MediaRuntime', 'AIImageTools', 'DeviceControlRuntime', 'FloatingLayerRuntime',
   'PhoneToolsRuntime', 'TogetherListeningRuntime']) {
-  mocks.set(`./configure${name}`, { [`configure${name}`]() {} });
+  mocks.set(`./configure${name}`, { [`configure${name}`]() { countAssembly(name); } });
 }
 mocks.set('../runtime/AIMessageDeliveryCoordinator', { configureAIMessageDeliveryCoordinator() {} });
 mocks.set('@features/stickers/composition', { configureStickerRuntime() {} });
 mocks.set('./StickerAnnotationModelGateway', {});
 mocks.set('./agent/assertImageToolRunCurrent', {});
+mocks.set('@features/calls', {});
+mocks.set('@features/mail/composition', { configureMailRepository() {} });
+mocks.set('@features/wallet', { configureWalletRuntime() { countAssembly('WalletRuntime'); } });
+mocks.set('./createWalletChatReplyGateway', { createWalletChatReplyGateway() {} });
+mocks.set('./configureAuxiliaryModelInitialization', { configureAuxiliaryModelInitializationRuntime() {} });
+mocks.set('./configureMomentsRuntime', { configureMomentsRuntime() {} });
+mocks.set('../runtime/StickerAnnotationQueueCoordinator', { configureStickerAnnotationQueue() {} });
+mocks.set('../runtime/StickerEmbeddingQueueCoordinator', { configureStickerEmbeddingQueue() {} });
 
 await assert.rejects(summary.getChatSummaryContext('headless-session'), /ChatSummary/);
 const search = load('src/features/webTools/application/SearchConfiguration.ts');
@@ -135,6 +146,13 @@ assert.equal(credentials.size, 1, '搜索使用真实凭据适配，仅替换安
 
 runtime.emitChatSummaryChanged('headless-session', 'summary');
 assert.equal(scheduled, 0, '后台装配和摘要事实变更都不能激活生成队列');
+const backgroundAssembly = [...assemblyCounts];
+assert.equal(assemblyCounts.has('WalletRuntime'), false, '仅装配后台时不安装界面依赖');
+const { configureHostRuntime } = load('src/host/composition/configureHostRuntime.ts');
+configureHostRuntime();
+configureHostRuntime();
+assert.deepEqual([...assemblyCounts], [...backgroundAssembly, ['WalletRuntime', 1]],
+  '进入前台时共享依赖只装配一次，前台依赖补齐一次');
 const queue = load('src/host/runtime/ChatSummaryQueueCoordinator.ts');
 queue.setChatSummaryForegroundActive(true);
 assert.equal(scheduled, 1, '前台接管后仍能正常调度摘要');

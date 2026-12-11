@@ -18,6 +18,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppBackground, ThemeProvider, WallpaperProvider } from '@shared/theme';
 import { AppDialogHost } from '@shared/ui';
 import { loadWallpaperState, setGlobalWallpaper, setConversationWallpaper, subscribeWallpaperChanged } from '@features/profile';
+import { useMailUnreadCount } from '@features/mail';
 
 import * as SplashScreen from 'expo-splash-screen';
 
@@ -37,8 +38,8 @@ import {
   type AppNotificationData,
 } from '@platform/device';
 import {
-  acceptCall,
   CallRuntimeProvider,
+  type CallSession,
   getActiveCall,
   getCallSession,
   reconcileInterruptedCallFromPreviousProcess,
@@ -72,6 +73,7 @@ import {
   recoverTurnPresentationDisplays,
 } from '@features/chat/composition';
 import { configureHostRuntime } from './composition/configureHostRuntime';
+import { deliverDueMail } from '@features/mail/composition';
 import { completePendingBackupRestore } from './composition/completePendingBackupRestore';
 import { migrateLegacyCanonicalAvatarReferences } from './composition/migrateLegacyAvatarReferences';
 import { hasReportableLegacyMediaMigrationOutcome } from './media/LegacyMediaMigrationReporting';
@@ -99,7 +101,6 @@ import {
   reconcileAIScheduleProjections,
   reconcileProactiveNativeRuntimeState,
   recordProactiveAgentRunState,
-  useCompanionFloatingBridge,
 } from '@features/companion';
 import {
   reconcileFloatingInteraction,
@@ -162,9 +163,10 @@ interface ActiveChatContext {
 
 interface HostRouteRuntime {
   unreadCount: number;
+  mailUnreadCount: number;
   closeCallScreen: (callId: string) => void;
   minimizeCallScreen: (callId: string) => void;
-  activateCallScreen: (callId: string) => (() => void) | undefined;
+  activateCallScreen: (callId: string, showCall: (call: CallSession) => void) => (() => void) | undefined;
 }
 
 const HostRouteRuntimeContext = createContext<HostRouteRuntime | null>(null);
@@ -185,6 +187,10 @@ function useHostRouteRuntime(): HostRouteRuntime {
 
 export function useHostUnreadCount(): number {
   return useHostRouteRuntime().unreadCount;
+}
+
+export function useHostMailUnreadCount(): number {
+  return useHostRouteRuntime().mailUnreadCount;
 }
 
 export function useHostCallActions() {
@@ -267,6 +273,7 @@ function HostLifecycle({
     });
   }, []);
   const [appState, setAppState] = useState<AppStateStatus>(AppState.currentState);
+  const mailUnreadCount = useMailUnreadCount(dbReady && appState === 'active');
   const splashHiddenRef = useRef<boolean>(false);
   const autoRestoreSuppressedCallIdRef = useRef<string | null>(null);
   const lastReconciledCompanionNotificationAtRef = useRef(0);
@@ -550,7 +557,9 @@ function HostLifecycle({
   }, []);
 
   useEffect(() => {
-    const publishFloatingLayerAppState = (state: AppStateStatus) => {
+    const publishAppState = (state: AppStateStatus) => {
+      appStateRef.current = state;
+      setAppState(state);
       void trackHostTask(setFloatingLayerAppForeground(state).catch((error) => {
         console.warn('[RavenCat] Floating Layer AppState 下发失败：', error);
       }));
@@ -558,17 +567,24 @@ function HostLifecycle({
 
     // 首次提交时先把 Host 已知的 AppState 投到 native；启动 pipeline 还会
     // 在 reconcile 前 await 同一命令，保证 Service 首次 attach 不会抢先显示窗口。
-    appStateRef.current = AppState.currentState;
-    publishFloatingLayerAppState(AppState.currentState);
-
-    const subscription = AppState.addEventListener('change', (state: AppStateStatus) => {
-      appStateRef.current = state;
-      setAppState(state);
-      publishFloatingLayerAppState(state);
-    });
+    publishAppState(AppState.currentState);
+    const subscription = AppState.addEventListener('change', publishAppState);
 
     return () => subscription.remove();
   }, [setFloatingLayerAppForeground, trackHostTask]);
+
+  useEffect(() => {
+    if (!dbReady || appState !== 'active') return;
+
+    // 邮箱补收独立于首屏加载和启动恢复，只在本次进入前台空闲后执行。
+    const idle = requestIdleCallback(() => {
+      if (appStateRef.current !== 'active' || resettingApplicationDataRef.current) return;
+      void trackHostTask(deliverDueMail().catch((error: unknown) => {
+        console.warn('[Mail] 前台检查待投递邮件失败', error);
+      }));
+    });
+    return () => cancelIdleCallback(idle);
+  }, [appState, dbReady, trackHostTask]);
 
   useEffect(() => {
     setChatForegroundContext({
@@ -618,11 +634,6 @@ function HostLifecycle({
       isChatVisible: false,
     });
   }, []);
-
-  useCompanionFloatingBridge({
-    dbReady,
-    appState,
-  });
 
   useEffect(() => {
     setFloatingConversationDatabaseReady(dbReady);
@@ -882,7 +893,7 @@ function HostLifecycle({
     returnFromCallScreen(callId);
   }, [refreshCallConversationTimeline, returnFromCallScreen]);
 
-  const activateCallScreen = useCallback((callId: string) => {
+  const activateCallScreen = useCallback((callId: string, showCall: (call: CallSession) => void) => {
     if (!dbReady) return;
     let current = true;
     // 深链和开发重载可能恢复旧通话地址；在 Host 的数据库就绪边界按持久事实准入。
@@ -896,6 +907,7 @@ function HostLifecycle({
       autoRestoreSuppressedCallIdRef.current = callId;
       setCallRuntimeId(callId);
       setMinimizedCallId(null);
+      showCall(call);
     })).catch(error => console.warn('[Calls] 通话路由准入失败：', error));
     return () => { current = false; };
   }, [closeCallScreen, dbReady, trackHostTask]);
@@ -955,37 +967,28 @@ function HostLifecycle({
       return;
     }
 
-    const call = await getCallSession(payload.callId);
-    if (!call || call.aiAssistantId !== payload.aiId || call.chatSessionId !== payload.sessionId) {
-      navigateToExternalTargetError('call-not-found');
-      return;
-    }
-
-    if (payload.notificationAction === 'reject') {
-      await rejectCall(payload.callId, 'userRejected');
-      clearSessionTimelineCache(call.chatSessionId);
-      emitChatMessagesUpdated(call.chatSessionId);
-      return;
-    }
-
-    let currentCall = call;
-    if (payload.notificationAction === 'accept') {
-      const accepted = await acceptCall(payload.callId);
-      if (accepted.call.state !== 'active') {
-        await leaveCallScreen(payload.callId);
+    let opened = false;
+    try {
+      const call = await getCallSession(payload.callId);
+      if (!call || call.aiAssistantId !== payload.aiId || call.chatSessionId !== payload.sessionId) {
+        navigateToExternalTargetError('call-not-found');
         return;
       }
-      currentCall = accepted.call;
-    }
 
-    // incoming requested/ringing 由原生来电 surface 独占：open/异常 action 不得打开 RN 页面；
-    // accept 成功进入 active（或 outgoing 拨号流程）后才打开现有 CallScreen。
-    if (!shouldRestoreCallScreen(currentCall)) {
-      return;
-    }
+      if (payload.notificationAction === 'reject') {
+        await rejectCall(payload.callId, 'userRejected');
+        clearSessionTimelineCache(call.chatSessionId);
+        emitChatMessagesUpdated(call.chatSessionId);
+        return;
+      }
 
-    if (pathname !== `/calls/${payload.callId}`) {
-      openCallScreen(payload.callId);
+      if (!shouldRestoreCallScreen(call)) return;
+
+      if (pathname !== `/calls/${payload.callId}`) openCallScreen(payload.callId);
+      opened = true;
+    } finally {
+      // 未获准展示时不会有来电页上报首帧，由入口的准入结果结束本次原生展示。
+      if (!opened && payload.notificationAction === 'open') await leaveCallScreen(payload.callId);
     }
   }, [navigateToExternalTargetError, openCallScreen, pathname]);
 
@@ -1114,7 +1117,6 @@ function HostLifecycle({
     const activeCall = await getActiveCall();
     // 查询期间用户可能已打开、收起或结束另一通电话，不再执行旧导航意图。
     if (autoRestoreSuppressedCallIdRef.current !== suppressedCallId) return;
-    // incoming requested/ringing 由原生来电 surface 独占，是否恢复 RN 通话页由 Calls 层语义判定。
     if (
       activeCall
       && shouldRestoreCallScreen(activeCall)
@@ -1437,10 +1439,11 @@ function HostLifecycle({
       (total, count) => total + count,
       0
     ),
+    mailUnreadCount,
     closeCallScreen,
     minimizeCallScreen,
     activateCallScreen,
-  }), [activateCallScreen, closeCallScreen, minimizeCallScreen, unreadMessages]);
+  }), [activateCallScreen, closeCallScreen, mailUnreadCount, minimizeCallScreen, unreadMessages]);
 
   return (
     <HostRouteRuntimeContext.Provider value={hostRouteRuntime}>

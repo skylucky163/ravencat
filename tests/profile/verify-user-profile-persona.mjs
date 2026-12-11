@@ -1,4 +1,4 @@
-/** 验证真实个人资料迁移、字段提交、自动保存与模型可见人设。 */
+/** 验证个人资料默认记录、字段提交、自动保存与模型可见人设。 */
 import { repoRoot as root } from '../helpers/repo-root.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -6,6 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { mock } from 'node:test';
 import ts from 'typescript';
+import { bootstrapSqlite, createSqliteExecutor } from '../helpers/sqlite-bootstrap-fixture.mjs';
 
 
 function load(relative, mocks = {}) {
@@ -42,15 +43,12 @@ assert.deepEqual(parse('other', { value: other }).patch, { other });
 assert.deepEqual(parse('other', { value: '   ' }).patch, { other: '' });
 
 const db = new DatabaseSync(':memory:');
-db.exec(`CREATE TABLE user_profile (id TEXT PRIMARY KEY, name TEXT NOT NULL, avatar TEXT, avatar_media_asset_id TEXT,
-  moments_cover TEXT, moments_cover_media_asset_id TEXT, moments_cover_revision INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
-  INSERT INTO user_profile VALUES ('self', '原名', 'avatar.jpg', NULL, 'cover.jpg', NULL, 0, '2026-10-07');`);
+const sql = createSqliteExecutor(db);
+await bootstrapSqlite(sql);
+db.exec("UPDATE user_profile SET name = '原名', avatar = 'avatar.jpg', moments_cover = 'cover.jpg' WHERE id = 'self'");
 let transactionTail = Promise.resolve();
 const executor = {
-  execAsync: async (sql) => db.exec(sql),
-  getAllAsync: async (sql, args = []) => db.prepare(sql).all(...args),
-  getFirstAsync: async (sql, args = []) => db.prepare(sql).get(...args) ?? null,
-  runAsync: async (sql, args = []) => db.prepare(sql).run(...args),
+  ...sql,
   withExclusiveTransactionAsync(action) {
     const result = transactionTail.then(async () => {
       db.exec('BEGIN IMMEDIATE');
@@ -61,9 +59,6 @@ const executor = {
     return result;
   },
 };
-const { migrateUserProfilePersona } = load('src/platform/persistence/sqlite/userProfileSchema.ts');
-await migrateUserProfilePersona(executor);
-await migrateUserProfilePersona(executor);
 const { SQLiteUserProfileRepository } = load('src/features/profile/infrastructure/SQLiteUserProfileRepository.ts', {
   '@platform/persistence': { databaseCoordinator: { openTaskExecutor: () => executor } },
   '@features/media': { resolveMediaAssetReferenceUri: async ({ legacyUri }) => legacyUri },
@@ -80,14 +75,14 @@ assert.equal(profileFieldValue(original, 'age'), '');
 await Promise.all([
   repository.update({ name: '枫渡', gender: '霸王龙', age: 0 }),
   repository.update({ identity: '设计师', region: '杭州', other, signature: '自由而有趣' }),
-  repository.update({ avatar: 'new-avatar.jpg' }),
+  repository.update({ avatar: null }),
 ]);
 const persisted = await repository.get();
 assert.equal(persisted.name, '枫渡');
 assert.equal(persisted.age, 0);
 assert.equal(persisted.gender, '霸王龙');
 assert.equal(persisted.other, other);
-assert.equal(persisted.avatar, 'new-avatar.jpg');
+assert.equal(persisted.avatar, null, '恢复默认头像可与文字修改共同提交');
 await repository.update(parse('age', { value: '' }).patch);
 assert.equal((await repository.get()).age, null, '清空年龄不伪造零岁');
 await repository.update({ age: 0 });
@@ -102,7 +97,8 @@ const block = factory.createUserIdentityBlock(identity);
 for (const value of ['枫渡', '霸王龙', '年龄：0', '设计师', '杭州', other, '自由而有趣']) {
   assert.ok(block.content.includes(value), `模型可见完整资料：${value.slice(0, 20)}`);
 }
-assert.ok(!block.content.includes('new-avatar.jpg'), '头像本机 URI 不进入人设正文');
+const blockWithAvatar = factory.createUserIdentityBlock({ ...identity, profile: { ...identity.profile, avatar: original.avatar } });
+assert.ok(!blockWithAvatar.content.includes(original.avatar), '头像本机 URI 不进入人设正文');
 const groupBlock = factory.createUserIdentityBlock({ ...identity, displayName: '群聊快照名' });
 assert.ok(groupBlock.content.includes('群聊快照名'));
 assert.ok(!groupBlock.content.includes('枫渡'), '群聊展示名与 mention 使用同一快照');
@@ -220,4 +216,4 @@ try {
   }
   assert.equal((await repository.ensureDefault()).name, '用户', '故障恢复后读取已持久化的默认资料');
 } finally { mock.timers.reset(); db.close(); }
-console.log('个人资料迁移、独立字段提交、自动保存、读取故障与完整人设注入验证通过。');
+console.log('个人资料默认记录、独立字段提交、自动保存、读取故障与完整人设注入验证通过。');

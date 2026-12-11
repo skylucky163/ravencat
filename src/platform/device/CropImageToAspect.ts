@@ -1,5 +1,4 @@
 import { ImageFileReadError, inspectLocalImage } from './InspectLocalImage';
-import { prepareVisionImage } from './PrepareVisionImage';
 
 export interface CropImageToAspectParams {
   sourceUri: string;
@@ -36,7 +35,7 @@ function centerCropRect(width: number, height: number, aspectW: number, aspectH:
 
 /**
  * 无交互自动裁剪：不弹相册或裁剪页，不改动原图。
- * 成功的临时文件归调用方使用并清理；动态图的静态帧是本函数的中间产物，无论成败都由本函数清理。
+ * 图片处理只渲染单帧，成功写出的临时文件归调用方清理。
  */
 export async function cropImageToAspect({ sourceUri, aspect }: CropImageToAspectParams): Promise<CroppedAspectImage> {
   const [aspectW, aspectH] = aspect;
@@ -44,39 +43,32 @@ export async function cropImageToAspect({ sourceUri, aspect }: CropImageToAspect
     throw new Error('裁剪目标比例必须为正数');
   }
   const source = await inspectLocalImage(sourceUri);
-  const prepared = source.isAnimated
-    ? await prepareVisionImage(sourceUri, source.mimeType, true)
-    : { uri: sourceUri, mimeType: source.mimeType, dispose: () => {} };
   try {
     const { ImageManipulator, SaveFormat } = await import('expo-image-manipulator');
-    const crop = centerCropRect(source.width, source.height, aspectW, aspectH);
-    const manipulator = ImageManipulator.manipulate(prepared.uri);
-    if (crop.width < source.width || crop.height < source.height) manipulator.crop(crop);
-    const rendered = await manipulator.renderAsync();
-    // manipulator 无 GIF 编码；经过静态帧路径后 prepared 恒为 PNG，其余保持源格式。
-    const format = prepared.mimeType === 'image/jpeg'
-      ? SaveFormat.JPEG
-      : prepared.mimeType === 'image/webp'
-        ? SaveFormat.WEBP
-        : SaveFormat.PNG;
-    // 裁剪不再重压，保留最大质量。
-    const saved = await rendered.saveAsync({ format, compress: 1 });
-    return {
-      uri: saved.uri,
-      width: saved.width,
-      height: saved.height,
-      mimeType: format === SaveFormat.JPEG
-        ? 'image/jpeg'
-        : format === SaveFormat.WEBP
-          ? 'image/webp'
-          : 'image/png',
-      isAnimated: false,
-      sourceWasAnimated: source.isAnimated,
-    };
+    const manipulator = ImageManipulator.manipulate(sourceUri);
+    try {
+      const bitmap = await manipulator.renderAsync();
+      let rendered = bitmap;
+      try {
+        // EXIF 旋转已应用到当前位图，裁剪矩形必须使用同一个坐标系。
+        const crop = centerCropRect(bitmap.width, bitmap.height, aspectW, aspectH);
+        if (crop.width < bitmap.width || crop.height < bitmap.height) {
+          rendered = await manipulator.crop(crop).renderAsync();
+        }
+        let format = SaveFormat.PNG;
+        if (!source.isAnimated && source.mimeType === 'image/jpeg') format = SaveFormat.JPEG;
+        if (!source.isAnimated && source.mimeType === 'image/webp') format = SaveFormat.WEBP;
+        const saved = await rendered.saveAsync({ format, compress: 1 });
+        return { uri: saved.uri, width: saved.width, height: saved.height, mimeType: `image/${format}`,
+          isAnimated: false, sourceWasAnimated: source.isAnimated };
+      } finally {
+        if (rendered !== bitmap) rendered.release();
+        bitmap.release();
+      }
+    } finally {
+      manipulator.release();
+    }
   } catch (error) {
-    if (error instanceof ImageFileReadError) throw error;
     throw new ImageFileReadError('图片裁剪失败，请重试', { cause: error });
-  } finally {
-    prepared.dispose();
   }
 }

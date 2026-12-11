@@ -12,8 +12,6 @@ interface CategoryGroupProps {
   category: string;
   type: 'income' | 'expense';
   total: number;
-  percentage: number;
-  count: number;
   color: string;
   records: WalletRecord[];
   onRecordLongPress: (record: WalletRecord) => void;
@@ -24,8 +22,6 @@ export function CategoryGroup({
   category,
   type,
   total,
-  percentage,
-  count,
   color,
   records,
   onRecordLongPress,

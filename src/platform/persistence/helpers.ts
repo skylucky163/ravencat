@@ -1,13 +1,12 @@
 /**
  * @fileoverview 数据库辅助工具
  *
- * 通用数据库工具函数（clearDB, closeDB, getDBInfo, cleanupLegacyDatabases）
+ * 清空业务数据与回收旧数据库文件。
  *
  * @module infrastructure/storage/helpers
  */
 
 import * as FileSystem from 'expo-file-system/legacy';
-import { closeDB as closeDBConnection, getActiveDbName } from './sqlite/connection';
 import { databaseCoordinator } from './runtime';
 import { invalidateDatabaseInitialization } from './sqlite/initialization';
 
@@ -18,9 +17,6 @@ import { invalidateDatabaseInitialization } from './sqlite/initialization';
 function quoteSqlIdentifier(value: string): string {
   return `"${value.replace(/"/g, '""')}"`;
 }
-
-/** sqlite_master 中需要排除的 SQLite/平台保留表，不得包含任何 RavenCat 业务表。 */
-const RESERVED_TABLES = new Set<string>(['android_metadata']);
 
 interface MasterTableRow {
   name: string;
@@ -39,23 +35,6 @@ interface PragmaForeignKeyCheckRow {
   rowid: number;
   parent: string;
   fkid: number;
-}
-
-/** 数据库信息 */
-interface DBInfo {
-  dbName: string;
-  aiAssistants: number;
-  sessions: number;
-  messages: number;
-  protocols: number;
-  moments: number;
-  momentComments: number;
-  momentLikes: number;
-  momentAudienceAi: number;
-  momentSocialInboxDeliveries: number;
-  memoryPools: number;
-  ledgerRecords: number;
-  ledgerQuickActions: number;
 }
 
 /**
@@ -109,7 +88,7 @@ export async function clearDB(): Promise<boolean> {
     );
     const applicationTables = tableRows
       .map((row) => row.name)
-      .filter((name): name is string => Boolean(name) && !RESERVED_TABLES.has(name));
+      .filter(Boolean);
 
     if (applicationTables.length === 0) {
       // 没有应用表时仍要确保外键处于开启状态。
@@ -239,13 +218,6 @@ async function restoreForeignKeysAndVerify(db: {
 }
 
 /**
- * 关闭数据库连接
- */
-export async function closeDB(): Promise<void> {
-  await closeDBConnection();
-}
-
-/**
  * 删除历史版本数据库文件及其 `-wal` / `-shm` 边车文件。
  *
  * 当前 canonical 数据库（`kimiphone_v5.db`）不属于 legacy，绝不在这里删除：
@@ -274,56 +246,4 @@ function sqliteDirectoryUri(): string {
   }
 
   return `${FileSystem.documentDirectory}SQLite/`;
-}
-
-/**
- * 返回当前活动数据库名和核心表的行数统计（用于调试）
- */
-export async function getDBInfo(): Promise<DBInfo | null> {
-  try {
-    const database = databaseCoordinator.openTaskExecutor({
-      name: 'persistence.database-info',
-      feature: 'persistence',
-      priority: 'maintenance',
-    });
-
-    type CountRow = { c: number } | { COUNT: number } | Record<string, number>;
-
-    const aiRow = await database.getFirstAsync<CountRow>(`SELECT COUNT(*) as c FROM ai_assistants`);
-    const sessionsRow = await database.getFirstAsync<CountRow>(`SELECT COUNT(*) as c FROM sessions`);
-    const messagesRow = await database.getFirstAsync<CountRow>(`SELECT COUNT(*) as c FROM messages`);
-    const protocolsRow = await database.getFirstAsync<CountRow>(`SELECT COUNT(*) as c FROM protocols`);
-    const momentsRow = await database.getFirstAsync<CountRow>(`SELECT COUNT(*) as c FROM moments`);
-    const momentCommentsRow = await database.getFirstAsync<CountRow>(`SELECT COUNT(*) as c FROM moment_comments`);
-    const momentLikesRow = await database.getFirstAsync<CountRow>(`SELECT COUNT(*) as c FROM moment_likes`);
-    const momentAudienceAiRow = await database.getFirstAsync<CountRow>(`SELECT COUNT(*) as c FROM moment_audience_ai`);
-    const momentSocialInboxRow = await database.getFirstAsync<CountRow>(`SELECT COUNT(*) as c FROM moment_social_inbox_deliveries`);
-    const memoryPoolsRow = await database.getFirstAsync<CountRow>(`SELECT COUNT(*) as c FROM memory_pools`);
-    const ledgerRecordsRow = await database.getFirstAsync<CountRow>(`SELECT COUNT(*) as c FROM ledger_records`);
-    const ledgerQuickActionsRow = await database.getFirstAsync<CountRow>(`SELECT COUNT(*) as c FROM ledger_quick_actions`);
-
-    const getCount = (row: CountRow | null): number => {
-      if (!row) return 0;
-      return (row as { c?: number }).c ?? (row as { COUNT?: number }).COUNT ?? 0;
-    };
-
-    return {
-      dbName: getActiveDbName(),
-      aiAssistants: getCount(aiRow),
-      sessions: getCount(sessionsRow),
-      messages: getCount(messagesRow),
-      protocols: getCount(protocolsRow),
-      moments: getCount(momentsRow),
-      momentComments: getCount(momentCommentsRow),
-      momentLikes: getCount(momentLikesRow),
-      momentAudienceAi: getCount(momentAudienceAiRow),
-      momentSocialInboxDeliveries: getCount(momentSocialInboxRow),
-      memoryPools: getCount(memoryPoolsRow),
-      ledgerRecords: getCount(ledgerRecordsRow),
-      ledgerQuickActions: getCount(ledgerQuickActionsRow),
-    };
-  } catch (error) {
-    console.warn('Failed to get DB info:', error);
-    return null;
-  }
 }

@@ -28,19 +28,24 @@ export async function prepareBubbleSkinImport(sourceUri: string, kind: BubbleIma
   const { ImageManipulator, SaveFormat } = await import('expo-image-manipulator');
   const context = ImageManipulator.manipulate(sourceUri);
   try {
-    const targetEdge = decoration ? DECORATION_MAX_EDGE : 1024;
-    if (Math.max(image.width, image.height) > targetEdge) {
-      context.resize(image.width >= image.height ? { width: targetEdge } : { height: targetEdge });
-    }
-    const rendered = await context.renderAsync();
+    const bitmap = await context.renderAsync();
+    let rendered = bitmap;
     try {
+      const targetEdge = decoration ? DECORATION_MAX_EDGE : 1024;
+      // 长边跟随解码后位图，旋转 JPEG 的文件头宽高与绘制方向可能互换。
+      if (Math.max(bitmap.width, bitmap.height) > targetEdge) {
+        rendered = await context.resize(bitmap.width >= bitmap.height ? { width: targetEdge } : { height: targetEdge }).renderAsync();
+      }
       // 保持 PNG，保留透明角和半透明边框；不使用有损 JPEG 或裁剪。
       const output = await rendered.saveAsync({ format: SaveFormat.PNG, compress: 1 });
       return { uri: output.uri, dispose: async () => {
         try { await FileSystem.deleteAsync(output.uri, { idempotent: true }); }
         catch (error) { console.warn('[BubbleSkin] 导入临时图清理失败：', error); }
       } };
-    } finally { rendered.release(); }
+    } finally {
+      if (rendered !== bitmap) rendered.release();
+      bitmap.release();
+    }
   } finally { context.release(); }
 }
 

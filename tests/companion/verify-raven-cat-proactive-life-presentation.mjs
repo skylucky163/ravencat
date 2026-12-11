@@ -163,9 +163,10 @@ assert.equal(activeLoops.size,0,'离开页面不留下装饰动画');
 
 const pending=[];
 let morePage={items:[],nextCursor:null};
+const pagingInputs = [];
 const {default:useCalendar}=loadUI('src/features/companion/presentation/useProactiveLifeCalendar.ts',{
   '../application/CompanionSettingsFacade':{loadCompanionProductState:async()=>({hostAI:{id:'owner'},state:{desiredEnabled:true}})},
-  '../application/ProactiveLifeReadQueries':{loadProactiveLifeCalendar:input=>new Promise(resolve=>pending.push({input,resolve})),listProactiveLifeDay:async()=>morePage},
+  '../application/ProactiveLifeReadQueries':{loadProactiveLifeCalendar:input=>new Promise(resolve=>pending.push({input,resolve})),listProactiveLifeDay:async input=>{pagingInputs.push(input);return morePage;}},
   './proactiveLifeCalendar':calendar,
   './proactiveLifeViewModel':vm,
 });
@@ -190,6 +191,47 @@ await act(async()=>{interrupted.resolve(result);});
 assert.equal(reading.snapshot,null,'失焦后不提交未完成的读取结果');
 await act(async()=>{renderer.unmount();});
 console.log('日期交互验证通过：手势停稳提交、固定节点、快速切换与失焦请求隔离。');
+
+// 已展开的日程范围在自动刷新时继续显示，游标与新结果来自同一次读取。
+let pollCalendar;
+const setIntervalBeforeCalendarPoll = globalThis.setInterval;
+const clearIntervalBeforeCalendarPoll = globalThis.clearInterval;
+const pollHandle = Symbol('calendar poll');
+globalThis.setInterval = (callback, delay, ...args) => {
+  if (delay !== 15_000) return setIntervalBeforeCalendarPoll(callback, delay, ...args);
+  pollCalendar = callback;
+  return pollHandle;
+};
+globalThis.clearInterval = handle => {
+  if (handle !== pollHandle) clearIntervalBeforeCalendarPoll(handle);
+};
+try {
+  await act(async()=>{renderer=create(React.createElement(Harness,{selected:day+1}));});
+  const firstLoad = pending.at(-1);
+  const firstPage = Array.from({length:25}, (_, index) => ({
+    ...firstProjected, item:{...firstProjected.item, seriesId:`series-${index}`},
+  }));
+  const counts = [{key:firstLoad.input.day.key, count:27, runningCount:1}];
+  const nextCursor = {rank:1, at:firstProjected.item.plannedAt, sourceId:'last-in-first-page'};
+  await act(async()=>{firstLoad.resolve({counts,page:{items:firstPage,nextCursor}});});
+  morePage = {items:[secondProjected],nextCursor:{...nextCursor, sourceId:'last-in-second-page'}};
+  await act(async()=>{await reading.loadMore();});
+  assert.equal(reading.snapshot.items.length,26);
+  assert.equal(pagingInputs.at(-1).now,firstLoad.input.now,'连续分页沿用首屏的时间基准');
+
+  await act(async()=>{pollCalendar();});
+  const refreshLoad = pending.at(-1);
+  assert.equal(refreshLoad.input.limit,26);
+  assert.equal(reading.snapshot.items.length,26,'刷新等待期间继续显示已加载的记录');
+  const refreshedCursor = {...nextCursor,sourceId:'last-in-refreshed-window'};
+  await act(async()=>{refreshLoad.resolve({counts,page:{items:[...firstPage,secondProjected],nextCursor:refreshedCursor}});});
+  assert.equal(reading.snapshot.items.length,26);
+  assert.deepEqual(reading.snapshot.cursor,refreshedCursor);
+} finally {
+  await act(async()=>{renderer.unmount();});
+  globalThis.setInterval = setIntervalBeforeCalendarPoll;
+  globalThis.clearInterval = clearIntervalBeforeCalendarPoll;
+}
 
 // 整页文字不进入玻璃的背景源；两个弹层复用同一纯星空场景。
 let appStateListener;
@@ -253,11 +295,12 @@ const actualSchedule={scheduleId:'real-next',ownerAIId:'owner',remindAt:actualAt
   claimedAt:null,summary:'每晚来找你',details:'每晚来找你',triggerKind:'scheduled',status:'scheduled',recurrence:dailyRecurrence,systemCalendar:true};
 let detailClosed=0,detailRefreshed=0;
 const calendarRemovals=[];let calendarRemovalStatus='synced';
+let resultReason = null;
 const {default:ScheduleDetail}=loadUI('src/features/companion/presentation/AIScheduleDetailContent.tsx',{
   'react-native':{ActivityIndicator:'ActivityIndicator',ScrollView:'ScrollView',Text:'Text',View:'View'},
   '@shared/theme':{useTheme:()=>({colors:{brand:{primary:'#fff'}}}),useThemedStyles:()=>({})},
   '@shared/ui':{Button:'Button',showAppDialog(){throw new Error('只打开详情不应发起取消');}},
-  '../application':{getAISchedule:async()=>({status:'found',schedule:actualSchedule}),removeAIScheduleCalendarEvents:async input=>{
+  '../application':{getProactiveLifeScheduleDetail:async()=>({schedule:actualSchedule,resultReason}),removeAIScheduleCalendarEvents:async input=>{
     calendarRemovals.push(input);actualSchedule.systemCalendar=false;
     return {status:'updated',calendar:calendarRemovalStatus};
   }},
@@ -275,9 +318,17 @@ try{
   await act(async()=>{renderer.root.findByType('RecurrenceEditor').props.onSaved(actualSchedule);});
   assert.equal(detailRefreshed,2);assert.equal(detailClosed,1,'编辑规则后关闭已失效的后续日期预览');
   actualSchedule.claimedAt=actualAt;actualSchedule.status='consumed';actualSchedule.systemCalendar=true;
+  resultReason = 'MODEL_REQUEST_FAILED:network';
   await act(async()=>{renderer.update(React.createElement(ScheduleDetail,{key:'rolled',scheduleId:'real-next',ownerAIId:'owner',occurrenceAt:previewAt,onClose(){},onCancelled(){}}));});
   assert.ok(renderer.root.findAllByType('Text').some(node=>node.children.join('')==='实际开始时间：尚未开始'),
     '打开预览时原最近一期已开始，也不能把它的开始时间冒充成未来期次的执行');
+  assert.equal(renderer.root.findAllByType('Text').some(node=>node.children.join('').includes('网络错误')), false);
+  await act(async()=>{renderer.update(React.createElement(ScheduleDetail,{key:'history',scheduleId:'real-next',ownerAIId:'owner',onClose(){},onCancelled(){}}));});
+  const historyText = renderer.root.findAllByType('Text').map(node=>node.children.join(''));
+  assert.ok(historyText.includes('执行情况'));
+  assert.ok(historyText.includes('连接 AI 服务时发生网络错误，没能收到完整回复。'));
+  assert.equal(historyText.some(text=>text.includes('MODEL_REQUEST_FAILED')), false);
+  assert.match(vm.describeProactiveLifeScheduleResult(actualSchedule, 'MODEL_REQUEST_FAILED', Date.now()), /当时没有记录具体原因/);
   calendarRemovalStatus='permission_required';
   await act(async()=>{renderer.root.findAllByType('Button').find(node=>node.props.title==='移除系统日历提醒，保留应用内日程').props.onPress();});
   assert.equal(calendarRemovals.length,2,'历史日程也能独立移除系统事件');

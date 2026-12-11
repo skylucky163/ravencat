@@ -429,6 +429,7 @@ function initialModelRuntime(db) {
     '../runtime/HostModelRunPreparation': {},
     '../runtime/ConversationTurnCoordinator': {},
     './agent': {},
+    '@platform/ai': { configureVisionRequestImageResizer() {} },
     '@platform/device': {},
     '@features/assistants': { ...assets, ...events, aiAssistantRepository: {}, configureAssistantRuntime() {} },
     '@features/speech/composition': { ...speechResolver, ...speech, speechSettingsRepository },
@@ -466,7 +467,7 @@ function initialModelRuntime(db) {
   assert.equal((await chat.resolveChatRecognitionModel('explicit')).model.modelConfigId, vision.id);
   assert.equal((await chat.resolveChatRecognitionModel('inherited')).model.modelConfigId, otherVision.id);
   const imageRuntime = loadImageRuntime({
-    media: { readVisionImage: async () => ({ base64: 'AQID', mimeType: 'image/jpeg' }) },
+    media: { readVisionImage: async () => ({ base64: 'AQID', mimeType: 'image/jpeg', width: 100, height: 80, byteSize: 3, isAnimated: false }) },
     vision: { resolveOCRModel: chat.resolveChatRecognitionModel },
     prompt: { assembleStandalone: async () => ({ systemPrompt: 'vision-system' }), resolveVisionOCRPrompt: async () => '图片任务说明' },
   });
@@ -560,7 +561,7 @@ function loadImageRuntime(dependencies, aiClientOverrides = {}) {
 
 const baseDeps = (vision) => ({
   assistantDirectory: { getBlockState: async () => ({ isBlocked: false }) },
-  media: { readVisionImage: async () => ({ base64: 'AQID', mimeType: 'image/jpeg' }) },
+  media: { readVisionImage: async () => ({ base64: 'AQID', mimeType: 'image/jpeg', width: 100, height: 80, byteSize: 3, isAnimated: false }) },
   vision,
   agent: {},
   runPreparation: { prepare: async () => { throw new Error('不应执行'); } },
@@ -626,7 +627,8 @@ for (const temperature of [null, 0]) {
   assert.equal(result.ocrSucceeded, null);
   assert.deepEqual(result.parts.find((part) => part.type === 'image_url'), {
     type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AQID' },
-  }, '视觉输入类型以媒体读取契约返回的实际编码为准');
+    sourceMetadata: { mimeType: 'image/jpeg', width: 100, height: 80, byteSize: 3 },
+  }, '视觉输入类型与元数据以媒体读取契约返回的实际编码为准');
   assert.deepEqual(createdClients, []);
 }
 

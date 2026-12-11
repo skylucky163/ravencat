@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 助手安装包只放私有缓存的 assistant 子目录，安装完成即删除。 -->
+<paths>
+  <cache-path name="accessibility_assistant" path="accessibility-assistant/" />
+</paths>

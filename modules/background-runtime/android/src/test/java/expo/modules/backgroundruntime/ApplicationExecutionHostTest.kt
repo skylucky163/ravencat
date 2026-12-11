@@ -17,7 +17,6 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
-import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
@@ -33,31 +32,29 @@ class ApplicationExecutionHostTest {
   private val tasks = HeadlessJsTaskContext.getInstance(context)
   private var starts = 0
   private var finishes = 0
-  private lateinit var service: ServiceController<RavenCatBackgroundService>
   private val listener = object : HeadlessJsTaskEventListener {
     override fun onHeadlessJsTaskStart(id: Int) { starts++ }
     override fun onHeadlessJsTaskFinish(id: Int) { finishes++ }
   }
 
   @Before fun before() {
-    app.getSharedPreferences("ravencat_background_runtime", 0).edit().putBoolean("enabled", true).commit()
-    val entry = android.content.ComponentName(app.packageName, "TestLaunchActivity")
-    val packages = shadowOf(app.packageManager)
-    packages.addActivityIfNotPresent(entry).exported = true
-    packages.addIntentFilterForActivity(entry, android.content.IntentFilter(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) })
     tasks.addTaskEventListener(listener)
-    service = Robolectric.buildService(RavenCatBackgroundService::class.java).create().startCommand(0, 1)
   }
 
   @After fun after() {
     ApplicationExecutionHost.takePending().forEach { ApplicationExecutionHost.complete(it["id"] as String) }
     ApplicationExecutionHost.disconnect(context)
-    service.destroy()
   }
 
-  @Test fun `many requests share one runtime identity and no request starts a service`() {
+  @Test fun `with the switch off one runtime spans idle time and multiple requests`() {
+    assertFalse(BackgroundRuntime.isEnabled(app))
+    assertFalse(BackgroundRuntime.isRunning)
+    ApplicationExecutionHost.connect(context) {}
     ApplicationExecutionHost.connect(context) {}
     assertEquals(1, starts)
+    assertFalse(ExecutionWakeLockShadow.latest?.isHeld == true)
+    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(10))
+    assertTrue(tasks.hasActiveTasks())
     repeat(5) { ApplicationExecutionHost.post(app, "conversation", mapOf("sessionIds" to listOf("chat-$it")), 60_000L) }
     shadowOf(Looper.getMainLooper()).idle()
     val requests = ApplicationExecutionHost.takePending()
@@ -89,16 +86,29 @@ class ApplicationExecutionHostTest {
     assertFalse(checkNotNull(ExecutionWakeLockShadow.latest).isHeld)
   }
 
-  @Test fun `media extends the same runtime after the background service stops`() {
+  @Test fun `starting and stopping the foreground service leaves the same runtime and media lock`() {
+    val entry = android.content.ComponentName(app.packageName, "TestLaunchActivity")
+    val packages = shadowOf(app.packageManager)
+    packages.addActivityIfNotPresent(entry).exported = true
+    packages.addIntentFilterForActivity(entry, android.content.IntentFilter(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) })
     ApplicationExecutionHost.connect(context) {}
-    ApplicationExecutionHost.attachMedia(app, "call")
-    service.destroy()
+    app.getSharedPreferences("ravencat_background_runtime", 0).edit().putBoolean("enabled", true).commit()
+    val service = Robolectric.buildService(RavenCatBackgroundService::class.java).create().startCommand(0, 1)
+    try {
+      assertTrue(BackgroundRuntime.isRunning)
+      ApplicationExecutionHost.attachMedia(app, "call")
+      BackgroundRuntime.stopFromNotification(app)
+      assertFalse(BackgroundRuntime.isEnabled(app))
+      assertFalse(BackgroundRuntime.isRunning)
+      assertTrue(checkNotNull(ExecutionWakeLockShadow.latest).isHeld)
+    } finally {
+      ApplicationExecutionHost.detachMedia("call")
+      service.destroy()
+    }
+    assertFalse(checkNotNull(ExecutionWakeLockShadow.latest).isHeld)
     assertTrue(tasks.hasActiveTasks())
     assertEquals(1, starts)
-    ApplicationExecutionHost.detachMedia("call")
-    shadowOf(Looper.getMainLooper()).idle()
-    assertFalse(tasks.hasActiveTasks())
-    assertEquals(1, finishes)
+    assertEquals(0, finishes)
   }
 
   @Test fun `old bridge destruction cannot terminate the replacement runtime`() {

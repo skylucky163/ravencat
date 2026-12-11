@@ -29,7 +29,8 @@ export interface UpdateUserProfileInput {
   region?: string;
   other?: string;
   signature?: string;
-  avatar?: string | null;
+  /** 此命令只恢复默认头像。设置新头像由媒体引用事务负责。 */
+  avatar?: null;
 }
 
 export interface UserProfileRow {

@@ -180,10 +180,10 @@ const createStyles = (theme: PresentationTheme) =>
   });
 
 interface MiniProgramsTabProps {
-  onOpenApp?: ((appId: MiniProgramId) => void) | null;
+  onOpenApp: (appId: MiniProgramId) => void;
 }
 
-export default function MiniProgramsTab({ onOpenApp = null }: MiniProgramsTabProps) {
+export default function MiniProgramsTab({ onOpenApp }: MiniProgramsTabProps) {
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
   const theme = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -247,7 +247,7 @@ export default function MiniProgramsTab({ onOpenApp = null }: MiniProgramsTabPro
                     index === groupedApps[category].length - 1 && styles.itemLast,
                   ]}
                   activeOpacity={0.7}
-                  onPress={() => onOpenApp?.(app.id)}
+                  onPress={() => onOpenApp(app.id)}
                   onLongPress={() => handleLongPress(app)}
                 >
                   <View style={styles.iconContainer}>

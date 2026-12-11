@@ -72,21 +72,6 @@ export function buildConversationPreloadCandidates({
   return sortConversationOrdering([...directCandidates, ...groupCandidates]);
 }
 
-/** 预热执行顺序（第一层最前面的若干条 + 后续批次）由调用方按本函数结果切片。 */
-export function sliceConversationPreloadTiers(
-  candidates: ChatPreloadCandidate[],
-  firstTierSize: number,
-  target: number,
-): { firstTier: ChatPreloadCandidate[]; remaining: ChatPreloadCandidate[] } {
-  const targets = candidates.slice(0, Math.max(0, target));
-  const tierSize = Math.max(0, firstTierSize);
-
-  return {
-    firstTier: targets.slice(0, tierSize),
-    remaining: targets.slice(tierSize),
-  };
-}
-
 /**
  * 热点集合签名：只描述**当前 top 预热的身份与顺序**。
  *
@@ -100,7 +85,7 @@ export function buildConversationPreloadHotSetSignature(
 ): string {
   return candidates
     .slice(0, Math.max(0, target))
-    .map((candidate) => `${candidate.kind}:${candidate.id}:${candidate.sessionId ?? ''}`)
+    .map(buildConversationPreloadCandidateKey)
     .join('|');
 }
 
@@ -114,7 +99,7 @@ export function buildConversationPreloadHotSetSignature(
 export function buildConversationPreloadCandidateKey(
   candidate: Pick<ChatPreloadCandidate, 'kind' | 'id' | 'sessionId'>,
 ): string {
-  return `${candidate.kind}:${candidate.id}:${candidate.sessionId ?? ''}`;
+  return `${candidate.kind}:${candidate.id}:${candidate.sessionId}`;
 }
 
 /** key → 该会话当时的 timeline 事实版本（`lastActivityAt`）。 */

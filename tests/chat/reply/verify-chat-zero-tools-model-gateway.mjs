@@ -34,7 +34,8 @@ const baseAIClientGatewayModule = loadTypeScriptModule(
 const chatGatewayModule = loadTypeScriptModule(
   'src/features/chat/reply/agent/ChatAgentModelGateway.ts',
   {
-    '@platform/agentRuntime': baseAIClientGatewayModule,
+    '@platform/agentRuntime': { ...baseAIClientGatewayModule, ...loadTypeScriptModule('src/platform/agentRuntime/AgentRunState.ts') },
+    '../application/AutonomousReplyContract': loadTypeScriptModule('src/features/chat/reply/application/AutonomousReplyContract.ts'),
   },
 );
 
@@ -308,19 +309,19 @@ for (const transport of ['complete', 'stream']) {
     task: {}, history: [...history, { role: 'assistant', content: '继续查询', reasoningText: '', toolCalls: [] }],
     tools: [toolDescriptor()], transport, toolInstructions: instructions,
     toolBudget: { remainingToolCalls: 1, maxToolCallsPerStep: 1, forceFinalResponse: false },
-    completionContinuationInstruction: '完成前的补充指令',
   });
   assert.deepEqual(client.calls[2].messages.slice(0, client.calls[1].messages.length), client.calls[1].messages,
     '额度变化后仍保留上一请求的完整消息前缀');
   assert.equal(client.calls[2].messages[6].content, '继续查询');
-  assert.equal(client.calls[2].messages[7].content, '完成前的补充指令');
-  assert.equal(client.calls[2].messages.length, 8,
-    '完成前补充阶段只追加明确的补充指令');
+  assert.equal(client.calls[2].messages.length, 7, '额度变化后只追加已发生的模型输出');
 }
 
 // 验证真实 Client 发出的请求，避免只验证网关向 Client 传参而漏掉重复 system。
 const { BaseAIClient } = loadTypeScriptModule('src/platform/ai/BaseAIClient.ts', {
   './OpenAIMessageDecoder': loadTypeScriptModule('src/platform/ai/OpenAIMessageDecoder.ts'), './reasoning': loadTypeScriptModule('src/platform/ai/reasoning.ts'),
+  './VisionRequestImages': loadTypeScriptModule('src/platform/ai/VisionRequestImages.ts', {
+    '@shared/runtime/abortSignal': loadTypeScriptModule('src/shared/runtime/abortSignal.ts'),
+    '@shared/runtime/RuntimeSlot': loadTypeScriptModule('src/shared/runtime/RuntimeSlot.ts') }),
   './HttpExchangeCapture': { beginAIHttpCapture: async () => null },
   './errorMapping': loadTypeScriptModule('src/platform/ai/errorMapping.ts'),
   './baseUrl': loadTypeScriptModule('src/platform/ai/baseUrl.ts'),

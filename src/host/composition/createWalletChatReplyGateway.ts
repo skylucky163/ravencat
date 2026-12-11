@@ -31,6 +31,7 @@ export function createWalletChatReplyGateway(): WalletChatReplyGateway {
             disableThinking: aiProfile.disableThinking,
             reasoningEffort: aiProfile.reasoningEffort,
             maxTokens: aiProfile.maxTokens,
+            maxTokensField: aiProfile.maxTokensField,
             privateContextPrimaryLimit: aiProfile.privateContextPrimaryLimit,
             privateContextSecondaryLimit: aiProfile.privateContextSecondaryLimit,
             groupContextPrimaryLimit: aiProfile.groupContextPrimaryLimit,
@@ -46,7 +47,7 @@ export function createWalletChatReplyGateway(): WalletChatReplyGateway {
           capabilities: ['chat.reply', 'ledger.read', 'ledger.auto_reply'],
         });
 
-        return { sessionId, text: result.message, error: null };
+        return { sessionId, text: result?.message ?? null, error: null };
       } catch (error) {
         return {
           sessionId,

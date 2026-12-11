@@ -456,7 +456,6 @@ Overlay Health 可以包括：
 serviceRunning
 overlayForegroundServiceRunning
 overlayAttached
-bridgeConnected
 ```
 
 `overlayForegroundServiceRunning` 只表示 Overlay FGS 自身在运行；Companion 的诊断必须使用自己的

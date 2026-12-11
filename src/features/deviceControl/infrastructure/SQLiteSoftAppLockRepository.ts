@@ -56,14 +56,6 @@ function openSoftAppLockExecutor(name: string) {
   });
 }
 
-function requireLock(row: SoftAppLockRow | null): SoftAppLock {
-  const lock = createSoftAppLockFromRow(row);
-  if (!lock) {
-    throw new Error('SoftAppLock 行在事务内消失');
-  }
-  return lock;
-}
-
 export class SQLiteSoftAppLockRepository implements ISoftAppLockRepository {
   async listActive(nowEpochMs: number): Promise<SoftAppLock[]> {
     const db = openSoftAppLockExecutor('deviceControl.softAppLock.listActive');
@@ -75,7 +67,7 @@ export class SQLiteSoftAppLockRepository implements ISoftAppLockRepository {
        ORDER BY created_at ASC, id ASC`,
       [nowEpochMs]
     );
-    return rows.map((row) => requireLock(row));
+    return rows.map(createSoftAppLockFromRow);
   }
 
   async insertAiLockIfNoActiveByActorAndTarget(
@@ -99,7 +91,7 @@ export class SQLiteSoftAppLockRepository implements ISoftAppLockRepository {
         [lock.sourceAiId, lock.targetPackage, nowEpochMs]
       );
       if (row) {
-        return { outcome: 'already_active' as const, lock: requireLock(row) };
+        return { outcome: 'already_active' as const, lock: createSoftAppLockFromRow(row) };
       }
 
       await tx.runAsync(INSERT_SOFT_APP_LOCK_SQL, toInsertParams(lock));
@@ -138,12 +130,12 @@ export class SQLiteSoftAppLockRepository implements ISoftAppLockRepository {
       );
       return {
         outcome: 'released' as const,
-        lock: requireLock({ ...row, status: 'released' }),
+        lock: createSoftAppLockFromRow({ ...row, status: 'released' }),
       };
     });
   }
 
-  async expireDue(nowEpochMs: number): Promise<SoftAppLock[]> {
+  async expireDue(nowEpochMs: number): Promise<void> {
     const db = openSoftAppLockExecutor('deviceControl.softAppLock.expireDue');
     return db.withExclusiveTransactionAsync(async (tx) => {
       const rows = await tx.getAllAsync<SoftAppLockRow>(
@@ -156,7 +148,7 @@ export class SQLiteSoftAppLockRepository implements ISoftAppLockRepository {
         [nowEpochMs]
       );
       if (rows.length === 0) {
-        return [];
+        return;
       }
       await tx.runAsync(
         `UPDATE ${SOFT_APP_LOCK_TABLE}
@@ -166,7 +158,10 @@ export class SQLiteSoftAppLockRepository implements ISoftAppLockRepository {
            AND expires_at <= ?`,
         [nowEpochMs]
       );
-      return rows.map((row) => requireLock({ ...row, status: 'expired' }));
+      // 到期行也遵守软锁领域约束，损坏的行让事务回滚。
+      for (const row of rows) {
+        createSoftAppLockFromRow({ ...row, status: 'expired' });
+      }
     });
   }
 

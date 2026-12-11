@@ -11,11 +11,6 @@ function mapPool(row: MemoryPoolRow): PairMemoryPool {
     createdAt: row.created_at, updatedAt: row.updated_at };
 }
 export class SQLiteMemoryRepository implements IMemoryPoolRepository {
-  async getPoolByAI(aiAssistantId: string, userProfileId = SELF_USER_ID): Promise<PairMemoryPool | null> {
-    const db = databaseCoordinator.openTaskExecutor({ name: 'memory.getPoolByAI', feature: 'memory', priority: 'runtime' });
-    const row = await db.getFirstAsync<MemoryPoolRow>('SELECT * FROM memory_pools WHERE ai_assistant_id = ? AND user_profile_id = ?', [aiAssistantId, userProfileId]);
-    return row ? mapPool(row) : null;
-  }
   async getOrCreatePairPool(input: GetOrCreatePairMemoryPoolInput): Promise<PairMemoryPool> {
     const db = databaseCoordinator.openTaskExecutor({ name: 'memory.resolvePool', feature: 'memory', priority: 'runtime' });
     const userProfileId = input.userProfileId ?? SELF_USER_ID;

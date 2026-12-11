@@ -10,6 +10,9 @@ const capture = load('src/platform/ai/HttpExchangeCapture.ts', { './HttpExchange
 const { BaseAIClient } = load('src/platform/ai/BaseAIClient.ts', {
   './OpenAIMessageDecoder': load('src/platform/ai/OpenAIMessageDecoder.ts'),
   './reasoning': load('src/platform/ai/reasoning.ts'),
+  './VisionRequestImages': load('src/platform/ai/VisionRequestImages.ts', {
+    '@shared/runtime/abortSignal': load('src/shared/runtime/abortSignal.ts'),
+    '@shared/runtime/RuntimeSlot': load('src/shared/runtime/RuntimeSlot.ts') }),
   './baseUrl': load('src/platform/ai/baseUrl.ts'),
   './errorMapping': load('src/platform/ai/errorMapping.ts'),
   './HttpExchangeCapture': capture,
@@ -22,7 +25,7 @@ const stream = load('src/platform/ai/agent/StreamingModelTurnAdapter.ts', {
 const { AgentModelGateway } = load('src/platform/ai/agent/AgentModelGateway.ts', {
   './CompleteModelTurnAdapter': complete, './StreamingModelTurnAdapter': stream,
 });
-const { buildAgentModelMessages } = load('src/platform/agentRuntime/BaseAIClientAgentModelGateway.ts', {
+const { BaseAIClientAgentModelGateway, buildAgentModelMessages } = load('src/platform/agentRuntime/BaseAIClientAgentModelGateway.ts', {
   '@platform/ai': { AgentModelGateway }, '@shared/diagnostics/TurnTimelineLog': { logTurnTimeline() {} },
 });
 const original = { fetch: globalThis.fetch, xhr: globalThis.XMLHttpRequest };
@@ -41,7 +44,21 @@ const details = [
 ];
 const samples = [
   { name: '原生思考原文', deltas: [native('  思考\r\n\u0000'), text('答复')], message: { reasoning_content: '  思考\r\n\u0000', content: '答复' }, answer: '答复', reasoning: '  思考\r\n\u0000' },
+  {
+    name: '独立分片里的思考首尾空白原样保留',
+    deltas: [native('  '), native('\n'), native('思考'), native('\n'), text('答复')],
+    message: { reasoning_content: '  \n思考\n', content: '答复' },
+    answer: '答复', reasoning: '  \n思考\n',
+  },
+  {
+    name: '原生空白占位不遮住结构化思考',
+    deltas: [native(' \n'), { content: [thinking('思考'), plain('答复')] }],
+    message: { reasoning_content: ' \n', content: [thinking('思考'), plain('答复')] },
+    answer: '答复', reasoning: '思考',
+  },
   { name: 'reasoning 别名', deltas: [{ reasoning: '推理' }, text('答复')], message: { reasoning: '推理', content: '答复' }, answer: '答复', reasoning: '推理' },
+  { name: '空主字段不遮住 reasoning 别名', deltas: [{ reasoning_content: '', reasoning: '  推' }, { reasoning_content: '', reasoning: '理\n' }, text('答复')], message: { reasoning_content: '', reasoning: '  推理\n', content: '答复' }, answer: '答复', reasoning: '  推理\n' },
+  { name: '有内容的主字段优先于 reasoning 别名', deltas: [{ reasoning_content: '原生', reasoning: '镜像', content: '答复' }], message: { reasoning_content: '原生', reasoning: '镜像', content: '答复' }, answer: '答复', reasoning: '原生' },
   { name: '无标记英语保留', deltas: [text('Checking native thought channel. '), text('Pure English internal thoughts...')], message: { content: 'Checking native thought channel. Pure English internal thoughts...' }, answer: 'Checking native thought channel. Pure English internal thoughts...', reasoning: '' },
   { name: '完整标签', deltas: [text('<think>思考</think>答复')], message: { content: '<think>思考</think>答复' }, answer: '答复', reasoning: '思考' },
   { name: '跨 delta 标签', deltas: ['<th', 'ink>思', '考</th', 'ink>答复'].map(text), message: { content: '<think>思考</think>答复' }, answer: '答复', reasoning: '思考' },
@@ -190,6 +207,13 @@ try {
     assert.equal(partialSnapshot.text, '答复'); assert.equal(partialSnapshot.reasoningText, '思考');
     assert.deepEqual(partialSnapshot.reasoningReplay.reasoning_details, details, '正文快照没有提供的思考字段必须保留');
 
+    const whitespaceSnapshot = { choices: [{ message: native(' \n') }] };
+    serve(transport, sse([native(' ')], null, false)
+      + `data: ${JSON.stringify(whitespaceSnapshot)}\n\n`
+      + sse([native('思考'), text('答复')]));
+    const thoughtAfterSnapshot = await create().chatStream(messages);
+    assert.equal(thoughtAfterSnapshot.reasoningText, ' \n思考', '快照替换已有前缀，后续分片保留该前缀且不重复拼接');
+
     const controller = new AbortController(), received = [], cancelledClient = create();
     serve(transport, sse([text('<think>思考'), text('未结束'), text('</think>正文')], 'stop', false));
     await assert.rejects(cancelledClient.chatStream(messages, { signal: controller.signal, onDelta(event) {
@@ -205,10 +229,24 @@ try {
     const fresh = await cancelledClient.chatStream(messages);
     assert.equal(fresh.text, '全新正文'); assert.equal(fresh.reasoningText, '');
 
-    serve(transport, JSON.stringify({ error: { message: 'Unsupported parameter: reasoning_effort' } }), 400);
+    const relayClient = create({ disableThinking: false, reasoningEffort: 'high', model: 'relay-model' });
+    serve(transport, sse([native('思考'), text('答复')]));
+    const visible = await relayClient.chatStream(messages);
+    assert.deepEqual(requests.at(-1).reasoning, { exclude: false });
+    assert.equal(visible.reasoningText, '思考');
+    assert.equal(visible.text, '答复');
+
+    serve(transport, sse([text('答复')]));
+    const silent = await relayClient.chatStream(messages);
+    assert.equal(requests.at(-1).reasoning_effort, 'high');
+    assert.equal(silent.success, true);
+    assert.equal(silent.text, '答复');
+    assert.equal(silent.reasoningText, '', '只返回正文的中转站照常成功');
+
+    serve(transport, JSON.stringify({ error: { message: 'Unsupported parameter: reasoning.exclude' } }), 400);
     const before = requests.length, rejectedEvents = [];
-    const rejected = await create({ reasoningEffort: 'high', model: 'gemini-4-c' }).chatStream(messages, { onDelta: event => rejectedEvents.push(event) });
-    assert.equal(rejected.httpStatus, 400); assert.match(rejected.error, /reasoning_effort/);
+    const rejected = await relayClient.chatStream(messages, { onDelta: event => rejectedEvents.push(event) });
+    assert.equal(rejected.httpStatus, 400); assert.match(rejected.error, /reasoning\.exclude/);
     assert.equal(requests.length, before + 1, '兼容解析不能触发参数删除重试');
     assert.deepEqual(rejectedEvents, [], 'HTTP 拒绝不能伪装成流式完成');
   }
@@ -296,6 +334,11 @@ try {
       { name: '未知对象可无损回放', config: {}, details: opaque, safe: true },
       { name: '冲突标签工具续轮', config: {}, native: 'NATIVE_B', tag: 'TAG_A', details: undefined, safe: true, streamThought: 'TAG_A' },
       { name: '冲突 details 工具续轮', config: {}, native: 'NATIVE_B', details: [{ index: 0, type: 'reasoning.text', text: 'DETAIL_A' }], safe: true, streamThought: 'DETAIL_A' },
+      { name: '纯空白思考仍原样回放', config: {}, native: ' \n', details: undefined, safe: true, thought: '' },
+      {
+        name: '空白占位旁的摘要可展示，工具续轮仍回放两种原文', config: {}, native: ' \n',
+        details: [{ index: 0, type: 'reasoning.summary', summary: '摘要' }], safe: true, thought: '摘要',
+      },
       { name: '工具轮身份冲突仍阻止', config: {}, details: [{ index: 0, type: 'reasoning.encrypted', id: 'a', data: 'a' }, { index: 0, type: 'reasoning.encrypted', id: 'b', data: 'b' }], safe: false },
       { name: '工具轮 type 冲突仍阻止', config: {}, details: [{ index: 0, type: 'reasoning.text', text: 'A' }, { index: 0, type: 'reasoning.encrypted', data: 'SECRET' }], safe: false },
       { name: '工具轮跨帧身份冲突仍阻止', config: {}, details: [{ index: 0, type: 'reasoning.encrypted', id: 'a', data: 'a' }, { index: 0, type: 'reasoning.encrypted', id: 'b', data: 'b' }], splitDetails: true, safe: false },
@@ -328,7 +371,10 @@ try {
         const turn = await executeAfterModel();
         assert.equal(executions, 1);
         assert.equal(turn.assistantText, 'VALID_ANSWER');
-        if (sample.native) assert.equal(turn.reasoningText, transport === 'complete' ? sample.native : sample.streamThought ?? sample.native);
+        const expectedThought = sample.thought ?? sample.native;
+        if (expectedThought !== undefined) {
+          assert.equal(turn.reasoningText, transport === 'complete' ? expectedThought : sample.streamThought ?? expectedThought, sample.name);
+        }
         const followup = buildAgentModelMessages(messages, [...turn.historyItems, { role: 'tool', toolCallId: tool.id, name: 'inspect', content: '观察' }]);
         serve('complete', JSON.stringify({ choices: [{ message: { content: '完成' }, finish_reason: 'stop' }] }));
         assert.equal((await target.chatWithTools(followup, tools)).success, true);
@@ -386,6 +432,59 @@ try {
     assert.match(explicitFailure.error, /explicit failure/);
     serve(transport, sse([{ tool_calls: [{ ...tool, index: 0, function: { name: 'inspect', arguments: '{invalid' } }] }], 'tool_calls'));
     await assert.rejects(new AgentModelGateway(create()).stream({ messages, tools }), /JSON|Unexpected|property/i);
+  }
+  // 同一份配置在实际发出的三种请求中只发送一个字段，空上限不发送字段。
+  for (const transport of ['complete', 'fetch', 'xhr']) {
+    const stream = transport !== 'complete';
+    for (const [config, field] of [
+      [{ baseURL: 'https://api.openai.com/v1', maxTokens: 256 }, 'max_completion_tokens'],
+      [{ baseURL: 'https://api.openai.com.relay.invalid/v1', maxTokens: 256 }, 'max_tokens'],
+      [{ maxTokens: 256, maxTokensField: 'max_completion_tokens' }, 'max_completion_tokens'],
+      [{ baseURL: 'https://api.openai.com/v1', maxTokens: 256, maxTokensField: 'max_tokens' }, 'max_tokens'],
+      [{ maxTokens: null, maxTokensField: 'max_completion_tokens' }, null],
+    ]) {
+      serve(transport, stream ? sse([text('答复')]) : JSON.stringify({ choices: [{ message: { content: '答复' } }] }));
+      const client = create(config);
+      const before = requests.length;
+      const result = stream ? await client.chatStreamWithTools(messages, tools) : await client.chatWithTools(messages, tools);
+      assert.equal(result.success, true);
+      assert.equal(requests.length, before + 1);
+      const body = requests.at(-1);
+      for (const key of ['max_tokens', 'max_completion_tokens']) {
+        assert.equal(body[key], key === field ? 256 : undefined);
+      }
+    }
+    for (const failure of [
+      { code: 'unsupported_parameter', param: 'max_tokens', message: "Unsupported parameter 'max_tokens'. Use 'max_completion_tokens' instead." },
+      { message: 'max_tokens and max_completion_tokens are both unsupported for this model' },
+    ]) {
+      serve(transport, JSON.stringify({ error: failure }), 400);
+      const before = requests.length;
+      const savedFetch = globalThis.fetch;
+      // 若退回旧实现，探针只容许一次重发，避免把回归变成无限等待。
+      globalThis.fetch = (...args) => {
+        if (requests.length > before + 1) throw new Error('重复发送了参数错误请求');
+        return savedFetch(...args);
+      };
+      try {
+        const client = create({ maxTokens: 256 });
+        const modelGateway = new BaseAIClientAgentModelGateway({ client, initialMessages: messages, diagnosticContext: {} });
+        await assert.rejects(modelGateway.runTurn({
+          task: {}, history: [], tools: [], transport: stream ? 'stream' : 'complete',
+          signal: new AbortController().signal,
+        }), /HTTP 400/u);
+        assert.equal(modelGateway.requireModelRequestError().parameterRejected, true);
+      } finally {
+        globalThis.fetch = savedFetch;
+      }
+      assert.equal(requests.length, before + 1, '参数被拒绝时各传输都只能发送一次');
+      assert.equal(requests.at(-1).max_tokens, 256);
+    }
+    const rejected = JSON.stringify({ error: { param: 'max_tokens', message: 'Unsupported parameter: max_tokens' } });
+    serve(transport, stream ? `data: ${rejected}\n\n` : rejected);
+    const client = create({ maxTokens: 256 });
+    const envelope = stream ? await client.chatStream(messages) : await client.chat(messages);
+    assert.equal(envelope.parameterRejected, true, 'HTTP 200 内的明确参数错误也应交给用户修正');
   }
   console.log(`可选元数据：${metadataChecks} 组容错、${toolChecks} 组回放裁决及冲突／快照回归通过。`);
   console.log(`AI 思考兼容：${assertions} 组三传输样本、原文诊断、工具续轮元数据、逐字分片、快照、取消与 400 验证通过。`);

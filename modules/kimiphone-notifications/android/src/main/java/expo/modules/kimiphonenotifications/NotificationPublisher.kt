@@ -1,7 +1,7 @@
 package expo.modules.kimiphonenotifications
 
 import android.Manifest
-import android.app.Activity
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -12,9 +12,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import androidx.core.app.Person
 import androidx.core.content.ContextCompat
-import androidx.core.graphics.drawable.IconCompat
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantReadWriteLock
@@ -22,6 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.math.absoluteValue
 import expo.modules.callringtone.CallRingtonePlayback
+import expo.modules.androidoverlayruntime.OverlayPermissionGateway
 
 internal object NotificationPublisher {
   // 子通知/摘要 displayId 前缀：与 TS 侧 Notification.ts 的拼接规则保持一致，撤销时按同规则还原。
@@ -54,8 +53,9 @@ internal object NotificationPublisher {
         context,
         NotificationChannelRegistry.INCOMING_CALL_CHANNEL_ID,
       ),
-      // Android 14+ 用户可关闭 full-screen intent；false 是正常 fallback，不算通知失败。
-      "fullScreenIntentAllowed" to NotificationManagerCompat.from(context).canUseFullScreenIntent(),
+      "incomingCallBannerEnabled" to (NotificationChannelRegistry.importance(
+        context, NotificationChannelRegistry.INCOMING_CALL_BANNER_CHANNEL_ID,
+      ) >= NotificationManager.IMPORTANCE_HIGH),
     )
   }
 
@@ -198,7 +198,7 @@ internal object NotificationPublisher {
     }
   }
 
-  fun postIncomingCall(context: Context, payload: Map<String, Any?>, foregroundActivity: Activity?): Map<String, Any?> {
+  fun postIncomingCall(context: Context, payload: Map<String, Any?>, foreground: Boolean): Map<String, Any?> {
     val ringDurationMs = (payload["ringDurationMs"] as? Number)?.toLong()
       ?: throw IllegalArgumentException("来电响铃时长不能为空")
     val displayId = payload.requiredString("displayId")
@@ -207,32 +207,29 @@ internal object NotificationPublisher {
     val aiName = payload.requiredString("aiName")
     val sessionId = payload.requiredString("sessionId")
     val body = payload.requiredString("body").truncateBody()
-    val result = preflight(
-      context = context,
-      channelId = NotificationChannelRegistry.INCOMING_CALL_CHANNEL_ID,
-      displayId = displayId,
+    val preferencesId = NotificationChannelRegistry.INCOMING_CALL_CHANNEL_ID
+    val channelId = if (foreground) preferencesId else NotificationChannelRegistry.INCOMING_CALL_BANNER_CHANNEL_ID
+    val rejected = preflight(context, preferencesId, displayId)
+    val manager = context.getSystemService(NotificationManager::class.java)
+    val preferences = manager.getNotificationChannel(preferencesId)
+    val channel = manager.getNotificationChannel(channelId)
+    val canOpenFromBackground = !foreground && OverlayPermissionGateway.isGranted(context)
+
+    fun record(posted: Boolean, error: String?) = NotificationStateStore.recordDiagnostics(
+      context, INCOMING_CALL_DIAGNOSTICS_SCOPE, aiId, sessionId, posted, error,
+      incomingCallChannelImportance = preferences.importance,
+      incomingCallChannelLockscreenVisibility = preferences.lockscreenVisibility,
+      notificationsEnabled = manager.areNotificationsEnabled(),
     )
-    // 发布时刻的系统能力快照：来电排障按 incoming-call scope 读取。
-    val manager = NotificationManagerCompat.from(context)
-    val fullScreenIntentAllowed = manager.canUseFullScreenIntent()
-    val callChannelImportance = NotificationChannelRegistry.importance(
-      context,
-      NotificationChannelRegistry.INCOMING_CALL_CHANNEL_ID,
-    )
-    val callChannelLockscreenVisibility = NotificationChannelRegistry.lockscreenVisibility(
-      context,
-      NotificationChannelRegistry.INCOMING_CALL_CHANNEL_ID,
-    )
-    val notificationsEnabled = manager.areNotificationsEnabled()
-    if (result != null) {
-      NotificationStateStore.recordDiagnostics(
-        context, INCOMING_CALL_DIAGNOSTICS_SCOPE, aiId, sessionId, false, result["error"] as String?,
-        fullScreenIntentAllowed = fullScreenIntentAllowed,
-        incomingCallChannelImportance = callChannelImportance,
-        incomingCallChannelLockscreenVisibility = callChannelLockscreenVisibility,
-        notificationsEnabled = notificationsEnabled,
-      )
-      return result
+
+    if (rejected != null) {
+      record(false, rejected["error"] as String?)
+      return rejected
+    }
+    if (!foreground && channel.importance < NotificationManager.IMPORTANCE_HIGH) {
+      val displayError = "系统来电横幅已关闭，请检查来电横幅通知设置"
+      record(false, displayError)
+      return postResult("banner_disabled", false, displayId, displayError)
     }
 
     val now = System.currentTimeMillis()
@@ -245,91 +242,66 @@ internal object NotificationPublisher {
       "notificationId" to displayId,
       "lastMessageAt" to now,
     )
-    // aiAvatar 只供 IncomingCallActivity 渲染，不进入 response payload。
-    val activityData = data + mapOf("aiAvatar" to payload.optionalString("aiAvatar"))
 
     return try {
-      // reject 保持广播 -> Headless 的无 UI 路径；open/accept 直接指向 IncomingCallActivity，
-      // 避免 Android 12+ 禁止的 notification -> BroadcastReceiver -> startActivity trampoline。
-      val declinePendingIntent = buildResponseIntent(context, displayId, "reject", data)
-      val answerPendingIntent = buildCallActivityIntent(context, displayId, "accept", activityData)
-      val openPendingIntent = buildCallActivityIntent(context, displayId, "open", activityData)
-
-      val callerBitmap = loadBitmap(context, payload.optionalString("aiAvatar"))
-      val caller = Person.Builder()
-        .setName(aiName)
-        .setImportant(true)
-        .apply { callerBitmap?.let { setIcon(IconCompat.createWithBitmap(it)) } }
-        .build()
-
-      val builder = NotificationCompat.Builder(
-        context,
-        NotificationChannelRegistry.INCOMING_CALL_CHANNEL_ID,
-      )
+      val open = buildOpenActivityIntent(context, displayId, data)
+      val builder = NotificationCompat.Builder(context, channelId)
         .setSmallIcon(resolveSmallIcon(context))
         .setContentTitle("$aiName 来电")
         .setContentText(body)
-        .setStyle(
-          NotificationCompat.CallStyle.forIncomingCall(
-            caller,
-            declinePendingIntent,
-            answerPendingIntent,
-          ),
-        )
-        .setLargeIcon(callerBitmap)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        .setLargeIcon(loadBitmap(context, payload.optionalString("aiAvatar")))
         .setCategory(NotificationCompat.CATEGORY_CALL)
-        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-        .setPriority(NotificationCompat.PRIORITY_HIGH)
-        // ringing 期间不可滑走：避免通知被划掉但 CallSession 仍 ringing 的“隐形来电”；
-        // accept/reject/missed/end 由业务层 dismissIncomingCall() 收口。
-        .setAutoCancel(false)
+        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
         .setOngoing(true)
-        // 声音由同一个原生铃声 owner 循环播放，避免 Channel 提示音与自定义铃声叠加。
-        .setSilent(true)
+        .setTimeoutAfter(ringDurationMs)
         .setWhen(now)
-        .setShowWhen(true)
-        .setContentIntent(openPendingIntent)
-      // 无 FGS 的 CallStyle 必须请求 FSI；即使前台直接展示，也不能删除这个发布资格。
-      // Android 14 在用户禁用全屏展示时自行转为通知，canUseFullScreenIntent 只用于诊断。
-      builder.setFullScreenIntent(openPendingIntent, true)
-      val channel = context.getSystemService(NotificationManager::class.java)
-        .getNotificationChannel(NotificationChannelRegistry.INCOMING_CALL_CHANNEL_ID)
-      CallRingtonePlayback.start(context, callId, payload.optionalString("ringtoneUri"), "incoming", durationMs = ringDurationMs,
-        // Channel 未指定自定义振动节奏时使用应用定义的默认节奏，仍尊重用户关闭振动。
-        vibrationPattern = if (channel.shouldVibrate()) channel.vibrationPattern ?: NotificationChannelRegistry.vibrationPattern else null,
-        soundEnabled = channel.importance >= NotificationManager.IMPORTANCE_DEFAULT && channel.sound != null)
-      // 先排入铃声请求再让通知可点击；快速接听/拒接的停播不能被晚排入的启动覆盖。
-      NotificationManagerCompat.from(context).notify(displayId.toNotificationId(), builder.build())
-      var surfaceError: String? = null
-      if (foregroundActivity != null) {
+        .setContentIntent(open)
+        .addAction(0, "打开来电", open)
+        .addAction(0, "拒接", buildResponseIntent(context, displayId, "reject", data))
+      if (foreground) builder.setSilent(true)
+
+      // AndroidX 的 setSilent 也抑制横幅。后台用独立的高重要性展示通道，
+      // 留出原有通道的铃振设置和每角色循环铃声；系统若已负责某项提醒，原生播放器让出该项。
+      val alertsBySystem = channel.takeUnless { foreground }
+      startIncomingCallAlert(context, callId, payload.optionalString("ringtoneUri"), ringDurationMs, preferences, alertsBySystem)
+      manager.notify(displayId.toNotificationId(), builder.build())
+      var failureMessage: String? = null
+      if (foreground) {
+        NotificationResponseDispatcher.recordForApp(context, data + ("notificationAction" to "open"))
+      } else if (canOpenFromBackground) {
         try {
-          foregroundActivity.startActivity(callActivityIntent(context, displayId, "open", activityData))
+          // 系统可静默拦截后台启动。通知独立发布，只有这条来电的 RN 页面才执行接听。
+          context.startActivity(openActivityIntent(context, displayId, data))
         } catch (failure: RuntimeException) {
-          // 通知已发布且接听动作仍有效，展示失败独立留诊断，不能谎报通知发布失败。
-          surfaceError = "前台来电界面启动失败：${failure.message ?: failure.javaClass.simpleName}"
-          android.util.Log.e("IncomingCallActivity", surfaceError, failure)
+          failureMessage = "无法自动打开来电页：${failure.message ?: failure.javaClass.simpleName}"
         }
       }
-      NotificationStateStore.recordDiagnostics(
-        context, INCOMING_CALL_DIAGNOSTICS_SCOPE, aiId, sessionId, true, surfaceError,
-        fullScreenIntentAllowed = fullScreenIntentAllowed,
-        incomingCallChannelImportance = callChannelImportance,
-        incomingCallChannelLockscreenVisibility = callChannelLockscreenVisibility,
-        notificationsEnabled = notificationsEnabled,
-      )
-      postResult("posted", true, displayId, surfaceError)
-    } catch (error: RuntimeException) {
-      CallRingtonePlayback.stop(callId)
-      NotificationStateStore.recordDiagnostics(
-        context, INCOMING_CALL_DIAGNOSTICS_SCOPE, aiId, sessionId, false,
-        error.message ?: error.javaClass.simpleName,
-        fullScreenIntentAllowed = fullScreenIntentAllowed,
-        incomingCallChannelImportance = callChannelImportance,
-        incomingCallChannelLockscreenVisibility = callChannelLockscreenVisibility,
-        notificationsEnabled = notificationsEnabled,
-      )
-      postResult("failed", false, displayId, error.message ?: error.javaClass.simpleName)
+      record(true, failureMessage)
+      postResult("posted", true, displayId, failureMessage)
+    } catch (failure: RuntimeException) {
+      dismissIncomingCall(context, callId)
+      val error = failure.message ?: failure.javaClass.simpleName
+      record(false, error)
+      postResult("failed", false, displayId, error)
     }
+  }
+
+  private fun startIncomingCallAlert(
+    context: Context,
+    callId: String,
+    uri: String?,
+    durationMs: Long,
+    preferences: NotificationChannel,
+    alertsBySystem: NotificationChannel?,
+  ) {
+    val vibrationPattern = if (preferences.shouldVibrate() && alertsBySystem?.shouldVibrate() != true) {
+      preferences.vibrationPattern ?: NotificationChannelRegistry.vibrationPattern
+    } else null
+    val soundEnabled = preferences.importance >= NotificationManager.IMPORTANCE_DEFAULT &&
+      preferences.sound != null && alertsBySystem?.sound == null
+    CallRingtonePlayback.start(context, callId, uri, "incoming", durationMs = durationMs,
+      vibrationPattern = vibrationPattern, soundEnabled = soundEnabled)
   }
 
   fun upsertTogetherListening(
@@ -355,7 +327,7 @@ internal object NotificationPublisher {
         dismissedForCurrentActivity = true,
         channelImportance = channelImportance,
         error = null,
-      ).also { NotificationStateStore.recordTogetherListeningDiagnostics(context, it) }
+      )
     }
 
     val preflight = preflight(
@@ -364,15 +336,13 @@ internal object NotificationPublisher {
       TOGETHER_LISTENING_DISPLAY_ID,
     )
     if (preflight != null) {
-      val result = togetherListeningResult(
+      return togetherListeningResult(
         status = preflight["status"] as String,
         posted = false,
         dismissedForCurrentActivity = false,
         channelImportance = channelImportance,
         error = preflight["error"] as String?,
       )
-      NotificationStateStore.recordTogetherListeningDiagnostics(context, result)
-      return result
     }
 
     val responseData = mapOf(
@@ -437,7 +407,7 @@ internal object NotificationPublisher {
         dismissedForCurrentActivity = false,
         channelImportance = channelImportance,
         error = null,
-      ).also { NotificationStateStore.recordTogetherListeningDiagnostics(context, it) }
+      )
     } catch (error: RuntimeException) {
       togetherListeningResult(
         status = "failed",
@@ -445,7 +415,7 @@ internal object NotificationPublisher {
         dismissedForCurrentActivity = false,
         channelImportance = channelImportance,
         error = error.message ?: error.javaClass.simpleName,
-      ).also { NotificationStateStore.recordTogetherListeningDiagnostics(context, it) }
+      )
     }
   }
 
@@ -457,19 +427,6 @@ internal object NotificationPublisher {
     NotificationManagerCompat.from(context)
       .cancel(TOGETHER_LISTENING_DISPLAY_ID.toNotificationId())
     NotificationStateStore.clearTogetherListeningCurrentActivity(context)
-  }
-
-  fun togetherListeningDiagnostics(context: Context): Map<String, Any?> {
-    val stored = NotificationStateStore.readTogetherListeningDiagnostics(context)
-    if (stored.isNotEmpty()) return stored
-    NotificationChannelRegistry.ensureChannels(context)
-    return togetherListeningResult(
-      status = "suppressed",
-      posted = false,
-      dismissedForCurrentActivity = false,
-      channelImportance = NotificationChannelRegistry.importance(context, NotificationChannelRegistry.TOGETHER_LISTENING_CHANNEL_ID),
-      error = null,
-    )
   }
 
   /** 按会话聚合 key 撤销整组（全部子通知 + 会话摘要）：null 表示撤销全部会话通知。 */
@@ -528,8 +485,6 @@ internal object NotificationPublisher {
   fun dismissIncomingCall(context: Context, callId: String) {
     CallRingtonePlayback.stop(callId)
     NotificationManagerCompat.from(context).cancel(callDisplayId(callId).toNotificationId())
-    // 业务层结束通话（reject/missed/accept/end）时同步关闭已弹出的原生来电 surface。
-    IncomingCallSurfaceRegistry.dismiss(callId)
   }
 
   /** 阅读回执只撤销实际展示的消息，不能把同一 AI 的其他会话或屏外未读一起清掉。 */
@@ -693,51 +648,24 @@ internal object NotificationPublisher {
     )
   }
 
-  /** 来电 open/accept 的直接 Activity PendingIntent：不经过 BroadcastReceiver，规避 trampoline 限制。 */
-  private fun buildCallActivityIntent(
-    context: Context,
-    displayId: String,
-    action: String,
-    data: Map<String, Any?>,
-  ): PendingIntent {
-    return PendingIntent.getActivity(
-      context,
-      "$displayId:$action".hashCode(),
-      callActivityIntent(context, displayId, action, data),
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
-  }
-
-  /** 前台展示与通知点击共享同一个原生来电入口及 payload，不复制接听/拒接流程。 */
-  private fun callActivityIntent(
-    context: Context,
-    displayId: String,
-    action: String,
-    data: Map<String, Any?>,
-  ): Intent = Intent(context, IncomingCallActivity::class.java).apply {
-    this.action = "${context.packageName}.INCOMING_CALL.$action.$displayId"
-    putExtra("notificationAction", action)
-    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-    data.forEach { (key, value) ->
-      when (value) {
-        is String -> putExtra(key, value)
-        is Long -> putExtra(key, value)
-        is Int -> putExtra(key, value)
-        is Boolean -> putExtra(key, value)
-      }
-    }
-  }
-
   /** 用户打开通知直接进入 Activity；广播只承接滑走、拒接和退出等无界面动作。 */
   private fun buildOpenActivityIntent(
     context: Context,
     displayId: String,
     data: Map<String, Any?>,
-  ): PendingIntent {
-    val intent = Intent(context, NotificationOpenActivity::class.java).apply {
+  ): PendingIntent = PendingIntent.getActivity(
+    context, "$displayId:open".hashCode(), openActivityIntent(context, displayId, data),
+    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+  )
+
+  private fun openActivityIntent(context: Context, displayId: String, data: Map<String, Any?>): Intent {
+    val incoming = data["type"] == "ai-incoming-call"
+    val entry = if (incoming) IncomingCallOpenActivity::class.java else NotificationOpenActivity::class.java
+    return Intent(context, entry).apply {
       action = "${context.packageName}.NOTIFICATION.open.$displayId"
       putExtra("notificationAction", "open")
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+      if (incoming) addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
       data.forEach { (key, value) ->
         when (value) {
           is String -> putExtra(key, value)
@@ -747,12 +675,6 @@ internal object NotificationPublisher {
         }
       }
     }
-    return PendingIntent.getActivity(
-      context,
-      "$displayId:open".hashCode(),
-      intent,
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
   }
 
   private fun conversationResponseData(
@@ -783,8 +705,8 @@ internal object NotificationPublisher {
       ?: android.R.drawable.stat_notify_chat
   }
 
-  /** 解码 content/file/绝对路径头像；同模块的 IncomingCallActivity 也复用。 */
-  fun loadBitmap(context: Context, value: String?): Bitmap? {
+  /** 通知头像会在同一发布批次的子通知和摘要间复用。 */
+  private fun loadBitmap(context: Context, value: String?): Bitmap? {
     val source = value?.trim().orEmpty()
     if (source.isEmpty()) return null
     readAvatarCache(source)?.let { return it }
@@ -803,9 +725,7 @@ internal object NotificationPublisher {
     return decoded
   }
 
-  // 头像解码单条目缓存：postIncomingCall 发布通知与 IncomingCallActivity 渲染来电壳
-  // 会各自解码同一张头像，缓存后避免两次同步磁盘解码。同一时刻只会有一个来电，
-  // 一个条目即可；Bitmap 复用是只读场景（通知图标与 Activity 圆形头像都不改像素），安全。
+  // 单条目缓存复用最近一张只读通知头像。
   private var lastDecodedAvatar: Pair<String, Bitmap>? = null
 
   @Synchronized

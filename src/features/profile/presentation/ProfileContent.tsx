@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { Text, TouchableOpacity, View } from 'react-native';
-import { Database, RefreshCw, Star, UserRound, type LucideIcon } from 'lucide-react-native';
+import { Database, Mail, RefreshCw, Star, UserRound, type LucideIcon } from 'lucide-react-native';
 import type { UserProfile } from '../domain/UserProfile';
 import { UserAvatar } from '@shared/ui';
 import { ThemedSurface, useTheme } from '@shared/theme';
@@ -26,10 +26,11 @@ function ProfileSettingsMenuItem({ title, onPress, icon: Icon,
   </TouchableOpacity>;
 }
 
-export function ProfileContent({ profile, hasLoadedProfile, onOpenProfile, onOpenFavorites, onOpenDataManagement,
+export function ProfileContent({ profile, hasLoadedProfile, onOpenProfile, onOpenFavorites, onOpenMail, mailUnreadCount, onOpenDataManagement,
   checkingUpdates, availableUpdateVersion, updateProgress, updateDownloaded, onCheckUpdates }: {
   profile: UserProfile; hasLoadedProfile: boolean;
-  onOpenProfile(): void; onOpenFavorites(): void; onOpenDataManagement(): void;
+  mailUnreadCount: number;
+  onOpenProfile(): void; onOpenFavorites(): void; onOpenMail(): void; onOpenDataManagement(): void;
   checkingUpdates: boolean; availableUpdateVersion: string | null; onCheckUpdates(): void;
   updateProgress: number | null; updateDownloaded: boolean;
 }) {
@@ -49,6 +50,8 @@ export function ProfileContent({ profile, hasLoadedProfile, onOpenProfile, onOpe
     <ThemedSurface nativeGlass variant="card" style={styles.menuSection}>
       <ProfileSettingsMenuItem title="个人" icon={UserRound} onPress={onOpenProfile} />
       <ProfileSettingsMenuItem title="收藏" icon={Star} onPress={onOpenFavorites} />
+      <ProfileSettingsMenuItem title="邮箱" icon={Mail} onPress={onOpenMail}
+        detail={mailUnreadCount > 0 ? `${mailUnreadCount} 封未读` : undefined} />
     </ThemedSurface>
     <ThemedSurface nativeGlass variant="card" style={styles.menuSection}>
       <ProfileSettingsMenuItem title="数据管理" icon={Database} onPress={onOpenDataManagement} />

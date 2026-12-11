@@ -10,42 +10,46 @@ export function useSearchResultFavorites(
   sourceName: string,
   assistantId?: string,
 ) {
-  const [favorites, setFavorites] = useState<ReadonlyMap<number, string>>(() => new Map());
+  // null 表示已确认未收藏；缺少键时等待首次读取，避免把未知状态当成未收藏。
+  const [favorites, setFavorites] = useState<ReadonlyMap<number, string | null>>(() => new Map());
   const pending = useRef(new Set<number>());
   const requested = useRef(new Set<number>());
-  const messageIds = useMemo(() => (records ?? []).flatMap(record => 'messageId' in record ? [record.messageId] : []), [records]);
+  const mounted = useRef(false);
+  const messageIds = useMemo(() => (records ?? []).flatMap(record =>
+    'messageId' in record && record.canFavorite ? [record.messageId] : []), [records]);
 
   useEffect(() => {
-    // 分页只追加新行；已展示的行保持本地写入结果，不被迟到的读取覆盖。
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => {
+    // 下一页不撤销上一页的读取。同一消息的读取和首次写入按顺序发生。
     const fresh = messageIds.filter(messageId => !requested.current.has(messageId));
     if (fresh.length === 0) return;
     for (const messageId of fresh) requested.current.add(messageId);
-    let active = true;
     void listChatFavoriteRefs(fresh).then(refs => {
-      if (!active) return;
+      if (!mounted.current) return;
       setFavorites(previous => {
         const next = new Map(previous);
+        for (const id of fresh) next.set(id, null);
         for (const ref of refs) next.set(ref.sourceMessageId, ref.id);
         return next;
       });
     }).catch((error: unknown) => {
-      if (active) showAppDialog({ title: '收藏状态加载失败', message: error instanceof Error ? error.message : '无法读取收藏状态', tone: 'error' });
+      for (const id of fresh) requested.current.delete(id);
+      if (mounted.current) showAppDialog({ title: '收藏状态加载失败', message: error instanceof Error ? error.message : '无法读取收藏状态', tone: 'error' });
     });
-    return () => { active = false; };
   }, [messageIds]);
 
   const toggle = useCallback(async (record: ChatMessageRecord) => {
-    if (pending.current.has(record.messageId)) return;
-    pending.current.add(record.messageId);
     const favoriteId = favorites.get(record.messageId);
+    if (favoriteId === undefined || pending.current.has(record.messageId)) return;
+    pending.current.add(record.messageId);
     try {
       if (favoriteId) {
         await removeChatFavorite(favoriteId);
-        setFavorites(previous => {
-          const next = new Map(previous);
-          next.delete(record.messageId);
-          return next;
-        });
+        setFavorites(previous => new Map(previous).set(record.messageId, null));
         ToastAndroid.show('已取消收藏', ToastAndroid.SHORT);
       } else {
         const favorite = await createChatFavorite({ messageId: record.messageId, sourceName, assistantId });

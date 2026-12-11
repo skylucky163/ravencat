@@ -251,9 +251,9 @@ console.log('公共滑杆及模型字段验证通过：小数步长、实时预�
     'react-native': native, '@shared/theme': themed, '@shared/ui': { Slider }, '@platform/ai': reasoning,
   }).default;
   const writes = [];
-  function Host({ disabled = false, model = 'deepseek-v4-flash' }) {
+  function Host({ disabled = false, model = 'deepseek-v4-flash', baseURL = 'https://api.deepseek.com/v1' }) {
     const [value, setValue] = React.useState('auto');
-    return React.createElement(Section, { model, baseURL: 'https://api.deepseek.com/v1', value, disabled,
+    return React.createElement(Section, { model, baseURL, value, disabled,
       onChange: next => { writes.push(next); setValue(next); } });
   }
   await act(async () => { renderer = create(React.createElement(Host)); });
@@ -263,20 +263,23 @@ console.log('公共滑杆及模型字段验证通过：小数步长、实时预�
   const drag = gesture();
   await act(async () => { drag.handlers.onStart({ x: 250 }); });
   assert.deepEqual(writes, []);
-  assert.match(field().props.accessibilityValue.text, /极高.*实际使用「高」/);
+  assert.match(field().props.accessibilityValue.text, /极高.*请求发送「高」/);
   await act(async () => { drag.handlers.onEnd({ x: 300 }, true); });
   assert.deepEqual(writes, ['max']);
-  assert.match(field().props.accessibilityValue.text, /最高.*实际使用「最高」/);
+  assert.match(field().props.accessibilityValue.text, /最高.*请求发送「最高」/);
   await act(async () => { renderer.update(React.createElement(Host, { disabled: true })); });
   assert.equal(field().props.accessibilityState.disabled, true);
   assert.match(field().props.accessibilityValue.text, /强度选择会保留/);
   await act(async () => { field().props.onAccessibilityAction({ nativeEvent: { actionName: 'decrement' } }); });
   assert.deepEqual(writes, ['max']);
-  await act(async () => { renderer.update(React.createElement(Host, { model: 'qwen-plus' })); });
+  await act(async () => { renderer.update(React.createElement(Host, { model: 'kimi-k2.6', baseURL: 'https://api.moonshot.cn/v1' })); });
   assert.equal(field().props.accessibilityState.disabled, true);
-  assert.match(field().props.accessibilityValue.text, /未确认支持强度/);
+  assert.match(field().props.accessibilityValue.text, /服务商默认.*强度偏好会保留/);
+  await act(async () => { renderer.update(React.createElement(Host, { model: 'custom-model' })); });
+  assert.equal(field().props.accessibilityState.disabled, false);
+  assert.match(field().props.accessibilityValue.text, /最高.*请求发送「最高」.*服务商决定是否采用/);
   await act(async () => { renderer.update(React.createElement(Host, { model: 'gpt-5.2' })); });
-  assert.match(field().props.accessibilityValue.text, /最高.*实际使用「极高」/);
+  assert.match(field().props.accessibilityValue.text, /最高.*请求发送「极高」/);
   await act(async () => { field().props.onAccessibilityAction({ nativeEvent: { actionName: 'decrement' } }); });
   assert.equal(writes.at(-1), 'xhigh');
   await act(async () => { renderer.unmount(); });

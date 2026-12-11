@@ -93,6 +93,7 @@ export class OpenAIMessageDecoder {
   private nativeReasoning = '';
   private hasNativeReasoning = false;
   private source: ReasoningSource | undefined;
+  private leadingReasoningWhitespace = new Map<ReasoningSource, string>();
   private rawContent: (string | unknown[])[] = [];
   private structured = false;
   private details = new Map<string, Record<string, unknown>>();
@@ -113,7 +114,9 @@ export class OpenAIMessageDecoder {
   append(message: OpenAIAssistantPayload): TextDelta[] {
     this.frame++;
     const output: TextDelta[] = [];
-    const native = message.reasoning_content ?? message.reasoning;
+    const primary = message.reasoning_content;
+    // 兼容接口可能用空串占位，同时在别名字段里返回实际思考。
+    const native = primary == null || primary === '' ? message.reasoning ?? primary : primary;
     if (native != null) {
       this.hasNativeReasoning = true;
       this.nativeReplayTrusted &&= typeof native === 'string';
@@ -191,6 +194,7 @@ export class OpenAIMessageDecoder {
     this.nativeReasoning = decoder.nativeReasoning;
     this.hasNativeReasoning = decoder.hasNativeReasoning;
     this.source = decoder.source;
+    this.leadingReasoningWhitespace = decoder.leadingReasoningWhitespace;
     this.details = decoder.details;
     this.detailTextLengths = decoder.detailTextLengths;
     this.anonymousDetail = decoder.anonymousDetail;
@@ -216,7 +220,10 @@ export class OpenAIMessageDecoder {
     }
     // index 用于定位分片，不授权客户端重排模型返回的块序列。
     if (this.details.size && !this.detailsUnsafe) replay.reasoning_details = [...this.details.values()];
-    if (this.hasNativeReasoning && (Object.keys(replay).length || this.detailsUnsafe)) replay.reasoning_content = this.nativeReasoning;
+    // 纯空白原生思考不发展示事件，工具续轮仍使用收到的协议原文。
+    if (this.hasNativeReasoning && (Object.keys(replay).length || this.detailsUnsafe || this.nativeReasoning !== this.reasoningText)) {
+      replay.reasoning_content = this.nativeReasoning;
+    }
     const reasoningReplay = Object.keys(replay).length ? replay : undefined;
     return {
       text: this.contentText, contentText: this.contentText, reasoningText: this.reasoningText,
@@ -247,13 +254,21 @@ export class OpenAIMessageDecoder {
   }
 
   private reason(source: ReasoningSource, text: string, output: TextDelta[]): void {
-    if (!text) return;
+    if (!text || (this.source !== undefined && this.source !== source)) return;
     // 同帧原生通道优先；已交付的流只认第一个可读通道，避免镜像字段造成重复展示。
-    // 迟到的其他通道仍保留在原始回放载荷中，不重新解释已经交付的事件。
-    this.source ??= source;
-    if (source !== this.source) return;
-    this.reasoningText += text;
-    output.push({ type: 'reasoning_delta', text });
+    let visibleText = text;
+    if (this.source === undefined) {
+      const prefix = this.leadingReasoningWhitespace.get(source) ?? '';
+      if (!text.trim()) {
+        this.leadingReasoningWhitespace.set(source, prefix + text);
+        return;
+      }
+      this.source = source;
+      visibleText = prefix + text;
+      this.leadingReasoningWhitespace.clear();
+    }
+    this.reasoningText += visibleText;
+    output.push({ type: 'reasoning_delta', text: visibleText });
   }
 
   private answer(text: string, output: TextDelta[]): void {

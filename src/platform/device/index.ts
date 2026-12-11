@@ -13,6 +13,7 @@ export {
   requestNotificationPermission,
   sendAIMessageNotification,
   sendAIIncomingCallNotification,
+  getIncomingCallUnavailableReason,
   dismissConversationNotifications,
   dismissReadMessageNotifications,
   dismissAIIncomingCallNotification,
@@ -20,7 +21,6 @@ export {
   addNotificationResponseListener,
   consumePendingNotificationResponses,
   getNotificationDiagnostics,
-  openFullScreenIntentSettings,
   openIncomingCallNotificationSettings,
   clearNativeNotificationDataForFactoryReset,
   upsertTogetherListeningSystemPresentation,
@@ -41,7 +41,12 @@ export {
 export { inspectMediaFileContent } from './MediaFileContent';
 export { detectImageAnimation, inspectImageAnimation } from './ImageAnimation';
 export { inspectLocalImage, readLocalImageAsBase64, ImageFileReadError } from './InspectLocalImage';
-export { prepareVisionImage, readVisionImageAsBase64 } from './PrepareVisionImage';
+export type { LocalImageInspection } from './InspectLocalImage';
+export { resolveBundledImageUri } from './ResolveBundledImageUri';
+export { readVisionImageAsBase64 } from './PrepareVisionImage';
+export type { VisionImageReadResult } from './PrepareVisionImage';
+export { resizeVisionImageDataUrl } from './VisionImageResize';
+export type { ResizedVisionImage, VisionImageResizeCommand } from './VisionImageResize';
 export {
   cropImageToAspect,
   type CropImageToAspectParams,
@@ -58,9 +63,18 @@ export {
 export {
   deviceObserver,
   clearDeviceObserverDataForFactoryReset,
+  getDeviceAccessibilityAssistantState,
+  setDeviceAccessibilityProvider,
+  downloadDeviceAssistantApk,
+  installDownloadedDeviceAssistantApk,
+  openDeviceAssistantUninstall,
+  discardDeviceAssistantDownload,
+  addDeviceAssistantDownloadProgressListener,
+  type AccessibilityAssistantState,
+  type AccessibilityProvider,
+  type AssistantDownloadProgress,
   type DeviceObserver,
   type DeviceObserverConnectionState,
-  type DeviceObserverEventSubscription,
   type DeviceObserverWindowState,
   type DeviceScreenshot,
   type DeviceScreenshotRequest,

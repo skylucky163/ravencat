@@ -29,6 +29,45 @@ export function proactiveLifeCompletionDispositionLabel(
   return modelResponded && disposition !== 'completed' ? `AI 已响应 · ${label}` : label;
 }
 
+const scheduleResultMessages = new Map([
+  ['MODEL_REQUEST_FAILED:network', '连接 AI 服务时发生网络错误，没能收到完整回复。'],
+  ['MODEL_REQUEST_FAILED:timeout', '等了太久，AI 服务没有及时回复。'],
+  ['MODEL_REQUEST_FAILED:auth', 'AI 服务拒绝了当前的访问凭证。'],
+  ['MODEL_REQUEST_FAILED:permission', '当前账号没有权限使用这个 AI 服务。'],
+  ['MODEL_REQUEST_FAILED:quota', 'AI 服务的余额或可用次数不足。'],
+  ['MODEL_REQUEST_FAILED:service_busy', 'AI 服务当时太忙，没能回复。'],
+  ['MODEL_REQUEST_FAILED:not_found', '当前配置的 AI 服务或模型找不到。'],
+  ['MODEL_REQUEST_FAILED:param', 'AI 服务不接受当前的模型设置。'],
+  ['MODEL_REQUEST_FAILED:request', 'AI 服务请求失败，没能完成回复。'],
+  ['MODEL_REQUEST_FAILED', 'AI 服务请求失败，当时没有记录具体原因。'],
+  ['MODEL_PROTOCOL_ERROR', 'AI 返回的内容有问题，这次没能完成。'],
+  ['RUNTIME_UNAVAILABLE', '应用处理这次日程时出错，没能完成。'],
+  ['execution_failed', '应用处理这次日程时出错，没能完成。'],
+  ['dispatch_failed', '应用准备执行这次日程时出错，日程没有开始。'],
+  ['execution_interrupted', '这次日程在完成前被中断。'],
+  ['interrupted', '这次日程在完成前被中断。'],
+  ['CANCELLED_BY_USER', '这次日程在完成前被停止。'],
+  ['SUPERSEDED', '这次日程由更新的安排接替。'],
+  ['tool_failed', 'AI 执行时有操作没能完成。'],
+  ['expired', '计划时间过了 15 分钟仍未开始，这次日程已跳过。'],
+  ['merged_chat', '这次日程已交给当前聊天一起处理。'],
+  ['merged_schedule', '这次日程已并入另一条日程。'],
+]);
+
+export function describeProactiveLifeScheduleResult(schedule: AISchedule, resultReason: string | null, now: number): string | null {
+  const reason = resultReason ?? schedule.cancelledReason ?? schedule.completionDisposition;
+  if (reason) {
+    const message = scheduleResultMessages.get(reason);
+    if (message) return message;
+  }
+  switch (schedule.status) {
+    case 'scheduled': return Date.parse(schedule.remindAt) <= now ? '已到计划时间，日程还没有开始。' : null;
+    case 'claimed': return '日程正在执行。';
+    case 'cancelled': return '这次日程已取消。';
+    case 'consumed': return '这次日程已结束。';
+  }
+}
+
 
 function pad2(value: number): string {
   return String(value).padStart(2, '0');

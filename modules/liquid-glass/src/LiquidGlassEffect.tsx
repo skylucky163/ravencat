@@ -11,7 +11,7 @@ const NativeLiquidGlassEffect =
     'LiquidGlassEffectView',
   );
 
-export const DEFAULT_LIQUID_GLASS_MATERIAL: Readonly<LiquidGlassMaterial> = {
+const DEFAULT_LIQUID_GLASS_MATERIAL: Readonly<LiquidGlassMaterial> = {
   blurRadius: 12,
   cornerRadius: 32,
   refractionHeight: 22,

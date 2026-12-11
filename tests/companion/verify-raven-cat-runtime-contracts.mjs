@@ -247,6 +247,7 @@ let floatingStartError = null;
 let floatingPersistCalls = 0;
 let floatingStartCalls = 0;
 let floatingStopCalls = 0;
+let readFloatingPermission = async () => floatingOverlayGranted;
 const floatingSettings = () => ({
   id: 'default',
   enabled: floatingEnabled,
@@ -271,7 +272,7 @@ const floatingInteraction = loadTypeScriptModuleWithMocks(
         native: {
           floatingLayer: {
             isFloatingLayerRunning: async () => floatingRunning,
-            isOverlayPermissionGranted: async () => floatingOverlayGranted,
+            isOverlayPermissionGranted: () => readFloatingPermission(),
             startFloatingLayer: async () => {
               floatingStartCalls += 1;
               if (floatingStartError) throw floatingStartError;
@@ -315,6 +316,23 @@ assert.equal(floatingRunning, false);
 assert.equal(floatingStartCalls, 2);
 
 assert.equal(floatingStopCalls, 1);
+
+// 对账读到旧开启意图后若被权限查询挂起，随后提交的关闭仍应是最后一个投影。
+floatingEnabled = true;
+const readingFloatingPermission = Promise.withResolvers();
+const releaseFloatingPermission = Promise.withResolvers();
+readFloatingPermission = () => {
+  readFloatingPermission = async () => floatingOverlayGranted;
+  readingFloatingPermission.resolve();
+  return releaseFloatingPermission.promise;
+};
+const oldProjection = floatingInteraction.reconcileFloatingInteraction();
+await readingFloatingPermission.promise;
+const disableProjection = floatingInteraction.setFloatingInteractionEnabled(false);
+releaseFloatingPermission.resolve(true);
+await Promise.all([oldProjection, disableProjection]);
+assert.equal(floatingEnabled, false);
+assert.equal(floatingRunning, false, '迟到的对账不能让悬浮层在用户关闭后重新启动');
 
 // 主理 AI 关系由 assistants 持有；首次开启前 RavenCat 尚未绑定 hostAIId，
 // 产品状态仍必须返回已经任命的主理 AI，避免设置入口形成循环依赖。
@@ -498,25 +516,6 @@ assert.doesNotMatch(
   /'(?:requested|ringing|dialing|connecting)'/,
   'Host 不得自行枚举通话状态决定是否恢复 RN CallScreen'
 );
-// native accept 只进入一次 active CallScreen：acceptCall() 使状态进入 active 后才导航，
-// 同一路径打开前必须检查当前不在该通话页。
-assert.match(
-  hostSource,
-  /notificationAction === 'accept'[\s\S]*await acceptCall\(payload\.callId\)[\s\S]*accepted\.call\.state !== 'active'[\s\S]*return/,
-  'native accept 必须在 acceptCall() 进入 active 后才打开 RN CallScreen'
-);
-assert.match(
-  hostSource,
-  /pathname !== `\/calls\/\$\{payload\.callId\}`[\s\S]*openCallScreen\(payload\.callId\)/,
-  'accept 导航必须去重，避免重复进入同一条 CallScreen'
-);
-// open/异常 action 在 incoming requested/ringing 期间不得打开 RN 页面：
-// 是否进入 RN CallScreen 统一由 Calls 层语义函数按 accept 后的最新状态判定。
-assert.match(
-  hostSource,
-  /shouldRestoreCallScreen\(currentCall\)[\s\S]*return[\s\S]*pathname !== `\/calls\/\$\{payload\.callId\}`/,
-  'open 在 incoming ringing 期间不得打开 RN CallScreen，accept 后须按最新状态判定'
-);
 // Host 消费 durable reject response：rejectCall() 对 Headless 已提交的拒接幂等 no-op，
 // 之后必须清时间线缓存并发布更新时间线事件，保证聊天状态立即与 native 操作对账。
 assert.match(
@@ -649,15 +648,6 @@ assert.deepEqual(headlessCompletions, [{
   succeeded: true,
   error: null,
 }]);
-const floatingBridgeSource = read(
-  'src/features/companion/presentation/useCompanionFloatingBridge.ts'
-);
-assert.doesNotMatch(
-  floatingBridgeSource,
-  /addSendMessageListener|addCaptureScreenRequestListener/,
-  '悬浮消息不得重新依赖 React 页面事件监听器'
-);
-
 const callRuntimeSource = read(
   'src/features/calls/application/runtime/ProcessCallAIReply.ts'
 );
@@ -783,15 +773,6 @@ assert.match(
   floatingControllerSource,
   /fun isReplyPreviewVisible\(\): Boolean =[\s\S]*state == RavenCatOverlayWindowState\.PANEL[\s\S]*isPanelAdded[\s\S]*panelView != null/,
   '收起为悬浮球时回复正文不可见，不得标已读或抑制系统通知',
-);
-
-const observerServiceSource = read(
-  'modules/device-observer/android/src/main/java/expo/modules/deviceobserver/DeviceObserverAccessibilityService.kt'
-);
-assert.match(
-  observerServiceSource,
-  /isDefaultHomePackage\(windowState\.packageName\)[\s\S]*"default_display"/,
-  'Launcher 当前窗口必须回退到默认显示器，才能包含系统合成的壁纸'
 );
 
 // ---------------------------------------------------------------------------

@@ -13,6 +13,8 @@ import { DEFAULT_USER_PROFILE } from '../domain/UserProfile';
 interface ProfileTabProps {
   onOpenProfile(): void;
   onOpenFavorites(): void;
+  onOpenMail(): void;
+  mailUnreadCount: number;
   onOpenDataManagement(): void;
   checkingUpdates: boolean;
   availableUpdateVersion: string | null;
@@ -21,7 +23,7 @@ interface ProfileTabProps {
   onCheckUpdates(): void;
 }
 
-export default function ProfileTab({ onOpenProfile, onOpenFavorites, onOpenDataManagement,
+export default function ProfileTab({ onOpenProfile, onOpenFavorites, onOpenMail, mailUnreadCount, onOpenDataManagement,
   checkingUpdates, availableUpdateVersion, updateProgress, updateDownloaded, onCheckUpdates }: ProfileTabProps) {
   const theme = useTheme();
   const styles = useMemo(() => createProfileStyles(theme), [theme]);
@@ -33,6 +35,8 @@ export default function ProfileTab({ onOpenProfile, onOpenFavorites, onOpenDataM
       <ProfileContent profile={profile ?? DEFAULT_USER_PROFILE} hasLoadedProfile={!!profile}
         onOpenProfile={onOpenProfile}
         onOpenFavorites={onOpenFavorites}
+        onOpenMail={onOpenMail}
+        mailUnreadCount={mailUnreadCount}
         onOpenDataManagement={onOpenDataManagement}
         checkingUpdates={checkingUpdates} availableUpdateVersion={availableUpdateVersion}
         updateProgress={updateProgress} updateDownloaded={updateDownloaded}

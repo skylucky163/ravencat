@@ -1,4 +1,4 @@
-/** 六档表达用户偏好；实际模型强度与请求共用同一映射，不在 UI 猜测 token 预算。 */
+/** 六档表达用户偏好，页面展示请求要发送的档位。 */
 import React, { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { REASONING_EFFORTS, REASONING_EFFORT_LABELS, getReasoningEffortOptions, resolveReasoningEffort, type ReasoningEffort } from '@platform/ai';
@@ -24,14 +24,16 @@ export default function ReasoningEffortSection({ baseURL, model, value, disabled
   const [preview, setPreview] = useState<number | null>(null);
   const selected = preview === null ? value : REASONING_EFFORTS[preview];
   const supported = getReasoningEffortOptions(baseURL, model).length > 1;
+  const displayed = supported ? selected : 'auto';
   const effective = resolveReasoningEffort(baseURL, model, selected);
-  const label = REASONING_EFFORT_LABELS[selected];
+  const label = supported ? REASONING_EFFORT_LABELS[selected] : '服务商默认';
   let description: string;
   if (disabled) description = '已关闭思维链，强度选择会保留，重新开启后生效。固定思考模型仍遵循服务商限制。';
-  else if (!supported) description = '当前模型未确认支持强度调节，使用服务商默认策略；仅支持思考开关的模型不能调节强度。';
+  else if (!model) description = '请先选择模型。';
+  else if (!supported) description = '当前模型使用服务商默认策略，已保存的强度偏好会保留。';
   else if (selected === 'auto') description = '自动：不指定思考强度，使用服务商默认策略，不代表所有模型都会自动判断任务难度。';
   else if (/^https?:\/\/openrouter\.ai(?:[/:]|$)/i.test(baseURL)) description = '通过 OpenRouter 按模型能力换算强度；不同档位可能映射到相同预算。';
-  else description = `当前模型实际使用「${REASONING_EFFORT_LABELS[effective]}」（${effective}）。六档偏好按模型能力映射，部分档位效果相同。`;
+  else description = `请求发送「${REASONING_EFFORT_LABELS[effective]}」（${effective}）。服务商决定是否采用。`;
 
   return (
     <View style={styles.section}>
@@ -40,7 +42,7 @@ export default function ReasoningEffortSection({ baseURL, model, value, disabled
         <Text style={styles.value}>{label}</Text>
       </View>
       <Text style={styles.description}>{description}</Text>
-      <Slider value={REASONING_EFFORTS.indexOf(selected)} min={0} max={6} step={1}
+      <Slider value={REASONING_EFFORTS.indexOf(displayed)} min={0} max={6} step={1}
         onValueChange={setPreview}
         onSlidingComplete={(next) => { setPreview(null); onChange(REASONING_EFFORTS[next]); }}
         disabled={disabled || !supported} showStepMarkers
@@ -49,7 +51,7 @@ export default function ReasoningEffortSection({ baseURL, model, value, disabled
       />
       <View style={styles.ticks}>
         {REASONING_EFFORTS.map((effort) => (
-          <Text key={effort} style={[styles.tick, selected === effort && styles.selected]}>{REASONING_EFFORT_LABELS[effort]}</Text>
+          <Text key={effort} style={[styles.tick, displayed === effort && styles.selected]}>{REASONING_EFFORT_LABELS[effort]}</Text>
         ))}
       </View>
     </View>

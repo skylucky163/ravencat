@@ -15,6 +15,7 @@ import { configureFloatingLayerRuntime } from './configureFloatingLayerRuntime';
 import { configurePhoneToolsRuntime } from './configurePhoneToolsRuntime';
 import { configureTogetherListeningRuntime } from './configureTogetherListeningRuntime';
 import { configureStickerRuntime } from '@features/stickers/composition';
+import { configureMailRepository, sqliteMailRepository } from '@features/mail/composition';
 import { updateStickerEmbeddingModel } from '../runtime/StickerEmbeddingQueueCoordinator';
 import { recognizeSticker } from './StickerAnnotationModelGateway';
 import { assertImageToolRunCurrent } from './agent/assertImageToolRunCurrent';
@@ -29,6 +30,7 @@ export function configureBackgroundExecutionRuntime(): void {
   configured = true;
 
   configureWebToolsRuntime({ settings: sqliteSearchSettingsRepository, credentials: secureSearchCredentialStore });
+  configureMailRepository(sqliteMailRepository);
   configurePhoneToolsRuntime();
   configureTogetherListeningRuntime();
   configureDeviceControlRuntime();

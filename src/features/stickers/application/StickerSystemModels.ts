@@ -10,6 +10,7 @@ import {
   evaluateStickerModelConfig,
   evaluateStickerModelSelection,
 } from '../domain/StickerSystemConfig';
+import type { StickerEmbeddingModelContext } from '../domain/StickerRepository';
 import { emitStickerAnnotationPending, emitStickerAutomaticRecognitionChanged } from './StickerAnnotationPendingSignal';
 import { getStickersRuntimeDependencies } from './StickerRuntime';
 import { emitStickerProcessingChanged } from './StickerProcessingSignal';
@@ -138,6 +139,7 @@ export async function listStickerModelCandidates(
 export interface StickerSystemModelSelection {
   recognition: StickerModelSelection;
   embedding: StickerModelSelection;
+  embeddingContext: StickerEmbeddingModelContext | null;
 }
 
 export async function getStickerSystemModelSelection(
@@ -153,17 +155,19 @@ export async function getStickerSystemModelSelection(
       ? runtime.auxiliaryModels.getModelConfigById(config.embeddingModelConfigId)
       : null,
   ]);
+  const embedding = evaluateStickerModelSelection(config.embeddingModelConfigId, embeddingConfig, 'embedding');
   return {
     recognition: evaluateStickerModelSelection(
       config.recognitionModelConfigId,
       recognitionConfig,
       'ocr',
     ),
-    embedding: evaluateStickerModelSelection(
-      config.embeddingModelConfigId,
-      embeddingConfig,
-      'embedding',
-    ),
+    embedding,
+    embeddingContext: embeddingConfig && embedding.status === 'active' ? {
+      modelConfigId: embeddingConfig.id,
+      modelConfigUpdatedAt: embeddingConfig.updatedAt,
+      dimension: null,
+    } : null,
   };
 }
 
@@ -182,10 +186,8 @@ export async function resolveStickerRecognitionModel(): Promise<StickerModelConf
 }
 
 /** embedding resolver：模型必须存在、连接完整且 capabilityKind 为 embedding。 */
-export async function resolveStickerEmbeddingModel(
-  snapshot?: StickerSystemConfig,
-): Promise<StickerModelConfigRef | null> {
-  const config = snapshot ?? await getStickerSystemConfig();
+export async function resolveStickerEmbeddingModel(): Promise<StickerModelConfigRef | null> {
+  const config = await getStickerSystemConfig();
   if (!config.embeddingModelConfigId) return null;
   const runtime = getStickersRuntimeDependencies();
   const model = await runtime.auxiliaryModels.getModelConfigById(config.embeddingModelConfigId);

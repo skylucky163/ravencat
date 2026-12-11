@@ -10,12 +10,13 @@ import { useTheme } from '@shared/theme';
 import { HistoryCard } from './HistoryCard';
 import { useHistoryStyles } from '../styles';
 import { describeHistoryRange, getTimeRangeKey } from '../../utils/timeUtils';
-import type { ViewType, TimeRange, SummaryData } from '../../historyTypes';
+import type { LedgerRangeSummary } from '../../../domain/LedgerRepository';
+import type { ViewType, TimeRange } from '../../historyTypes';
 
 interface CardListProps {
   viewType: ViewType;
   timeRanges: TimeRange[];
-  summaries: Map<string, SummaryData>;
+  summaries: Map<string, LedgerRangeSummary>;
   loading: boolean;
   onSelect: (timeRange: TimeRange) => void;
   onLoadMore: () => void;

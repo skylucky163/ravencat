@@ -14,6 +14,8 @@ interface SessionRow {
   pinned_at: string | null;
   visible_after_message_id: number | null;
   visible_after_at: string | null;
+  blocked_by_user_at: string | null;
+  blocked_by_assistant_at: string | null;
 }
 
 function createConversationId(now: Date): string {
@@ -60,6 +62,21 @@ export class SessionRepository implements ISessionRepository {
       'SELECT * FROM sessions WHERE id = ?', [sessionId],
     );
     return row ? this.mapRow(row) : null;
+  }
+
+  async setBlockInTransaction(
+    transaction: DatabaseTransactionExecutor,
+    sessionId: string,
+    actor: 'user' | 'assistant',
+    blocked: boolean,
+    occurredAt: string,
+  ): Promise<boolean> {
+    const column = actor === 'user' ? 'blocked_by_user_at' : 'blocked_by_assistant_at';
+    const result = await transaction.runAsync(
+      `UPDATE sessions SET ${column} = ? WHERE id = ? AND ${column} IS ${blocked ? '' : 'NOT '}NULL`,
+      [blocked ? occurredAt : null, sessionId],
+    );
+    return result.changes === 1;
   }
 
   async clearConversationHistory(sessionId: string): Promise<string[]> {
@@ -158,6 +175,7 @@ export class SessionRepository implements ISessionRepository {
     return {
       id, aiAssistantId: aiId, name, tags: [], lastMessage: null, lastTime: null,
       isPinned: false, pinnedAt: null, visibleAfterMessageId: null, visibleAfterAt: null,
+      block: { userAt: null, assistantAt: null },
     };
   }
 
@@ -173,6 +191,7 @@ export class SessionRepository implements ISessionRepository {
       tags: row.tags ? JSON.parse(row.tags) : [],
       visibleAfterMessageId: row.visible_after_message_id,
       visibleAfterAt: row.visible_after_at,
+      block: { userAt: row.blocked_by_user_at, assistantAt: row.blocked_by_assistant_at },
     };
   }
 }

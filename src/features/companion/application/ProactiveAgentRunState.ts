@@ -30,7 +30,6 @@ export interface ProactiveAgentRunState {
   companionWakeScheduled: boolean;
   companionSchedulerActive: boolean;
   companionWakeTimerActive: boolean;
-  bridgeConnected: boolean;
   lastNativeWakeAt: string | null;
   lastHeadlessStartAt: string | null;
   lastRunnerCompletionAt: string | null;
@@ -55,10 +54,8 @@ export interface ProactiveNativeRuntimeSnapshot {
   companionWakeScheduled: boolean;
   companionSchedulerActive: boolean;
   companionWakeTimerActive: boolean;
-  bridgeConnected: boolean;
   lastNativeWakeAtEpochMs: number;
   lastHeadlessTaskStartAtEpochMs: number;
-  pendingNativeWakeCount: number;
   lastHeadlessTaskStartError?: string | null;
   lastRunnerCompletionAtEpochMs: number;
   lastRunnerCompletionSucceeded: boolean;
@@ -115,7 +112,6 @@ export async function reconcileProactiveNativeRuntimeState(params: {
     companionWakeScheduled: params.nativeHealth.companionWakeScheduled,
     companionSchedulerActive: params.nativeHealth.companionSchedulerActive,
     companionWakeTimerActive: params.nativeHealth.companionWakeTimerActive,
-    bridgeConnected: params.nativeHealth.bridgeConnected,
     lastNativeWakeAt: formatEpochMsAsIso(params.nativeHealth.lastNativeWakeAtEpochMs),
     lastHeadlessStartAt: formatEpochMsAsIso(
       params.nativeHealth.lastHeadlessTaskStartAtEpochMs
@@ -168,7 +164,6 @@ async function readRunState(): Promise<ProactiveAgentRunState> {
     companionWakeScheduled: storedState?.companionWakeScheduled === true,
     companionSchedulerActive: storedState?.companionSchedulerActive === true,
     companionWakeTimerActive: storedState?.companionWakeTimerActive === true,
-    bridgeConnected: storedState?.bridgeConnected === true,
     lastNativeWakeAt: storedState?.lastNativeWakeAt || null,
     lastHeadlessStartAt: storedState?.lastHeadlessStartAt || null,
     lastRunnerCompletionAt: storedState?.lastRunnerCompletionAt || null,

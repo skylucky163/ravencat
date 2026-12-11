@@ -32,6 +32,7 @@ import {
 } from '@platform/device';
 import { assembleResolvedStandalonePromptPack } from '@host/prompt';
 import { createChatTogetherListeningGateway } from './createChatTogetherListeningGateway';
+import { dispatchTogetherListeningDecline } from '../runtime/ExecuteTogetherListeningDecline';
 
 let configured = false;
 
@@ -41,7 +42,7 @@ export function configureTogetherListeningRuntime(): void {
   }
   configured = true;
 
-  const chatGateway = createChatTogetherListeningGateway();
+  const chatGateway = createChatTogetherListeningGateway(dispatchTogetherListeningDecline);
   configureChatTogetherListeningGateway(chatGateway);
 
   configureTogetherListeningRuntimeDependencies({
@@ -87,6 +88,7 @@ export function configureTogetherListeningRuntime(): void {
           disableThinking: assistant.disableThinking,
           reasoningEffort: assistant.reasoningEffort,
           maxTokens: assistant.maxTokens ?? undefined,
+          maxTokensField: assistant.maxTokensField,
         };
       },
       assembleStandalonePromptPack: assembleResolvedStandalonePromptPack,

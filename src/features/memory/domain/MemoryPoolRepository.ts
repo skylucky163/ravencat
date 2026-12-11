@@ -17,6 +17,5 @@ export interface GetOrCreatePairMemoryPoolInput {
 }
 
 export interface IMemoryPoolRepository {
-  getPoolByAI(aiAssistantId: string, userProfileId?: string): Promise<PairMemoryPool | null>;
   getOrCreatePairPool(input: GetOrCreatePairMemoryPoolInput): Promise<PairMemoryPool>;
 }

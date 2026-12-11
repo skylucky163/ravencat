@@ -1,7 +1,7 @@
 /** 翻译提示词与调用行为由 Integrations 持有；只消费明确选中的模型资产快照。 */
-import { OpenAIClient } from '@platform/ai';
+import { createAIClient } from '@platform/ai';
 import { resolveTranslationModel } from './application/TranslationModels';
-import type { TranslationMetadata, TranslationModelConfig, TranslationProvider } from './domain/TranslationModel';
+import type { TranslationMetadata, TranslationModelConfig } from './domain/TranslationModel';
 import { TencentCloudTmtClient } from './infrastructure/translation';
 
 export interface TranslateMessageTextParams {
@@ -9,7 +9,6 @@ export interface TranslateMessageTextParams {
 }
 export interface TranslateMessageTextResult {
   translatedText: string;
-  provider: TranslationProvider;
   sourceLabel: string;
 }
 
@@ -23,12 +22,12 @@ async function translateWithModel(config: TranslationModelConfig, params: Transl
     const client = new TencentCloudTmtClient({ secretId: metadata.secretId!, secretKey: config.apiKey }, {
       endpoint: new URL(config.baseURL).host, region: metadata.region, projectId: metadata.projectId, source, target,
     });
-    const result = await client.translateText({ text, source, target });
-    return { translatedText: result.translatedText, provider: metadata.provider, sourceLabel: 'Translated by Tencent Cloud' };
+    const translatedText = await client.translateText(text);
+    return { translatedText, sourceLabel: 'Translated by Tencent Cloud' };
   }
-  const client = new OpenAIClient({
+  const client = createAIClient({
     baseURL: config.baseURL, apiKey: config.apiKey, model: config.model,
-    temperature: config.temperature, topP: config.topP, maxTokens: config.maxTokens,
+    temperature: config.temperature, topP: config.topP, maxTokens: config.maxTokens, maxTokensField: config.maxTokensField,
   });
   const response = await client.chat([
     {
@@ -46,7 +45,7 @@ async function translateWithModel(config: TranslationModelConfig, params: Transl
   if (response.finishReason === 'length') throw new Error('AI 翻译输出被截断，请调整模型的输出限制');
   const translatedText = response.text.trim();
   if (!translatedText) throw new Error('AI 翻译返回为空');
-  return { translatedText, provider: metadata.provider, sourceLabel: `Translated by ${config.model}` };
+  return { translatedText, sourceLabel: `Translated by ${config.model}` };
 }
 
 export async function translateMessageText(params: TranslateMessageTextParams): Promise<TranslateMessageTextResult> {

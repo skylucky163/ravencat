@@ -5,27 +5,32 @@
  */
 
 export {
-  addDeviceObserverConnectionListener,
+  addAssistantDownloadProgressListener,
   captureDeviceObserverScreenshot,
   clearInstalledAppIconCache,
   deleteDeviceObserverScreenshot,
+  discardAssistantDownload,
+  downloadAssistantApk,
+  getAccessibilityAssistantState,
   getCurrentWindowState,
   getDeviceObserverConnectionState,
   getInstalledLaunchableApps,
+  installDownloadedAssistantApk,
+  openAssistantUninstall,
   openDeviceObserverSettings,
   readDeviceObserverSemanticSnapshot,
   recognizeDeviceObserverScreenshotText,
+  setAccessibilityProvider,
 } from './application/DeviceObserverFacade';
 export type {
+  AccessibilityAssistantState,
+  AccessibilityProvider,
+  AssistantDownloadProgress,
   DeviceObserverConnectionState,
   DeviceObserverInstalledLaunchableApp,
-  DeviceObserverOcrBlock,
-  DeviceObserverOcrLine,
   DeviceObserverOcrSnapshot,
   DeviceObserverScreenshot,
-  DeviceObserverScreenshotWindowIdentity,
   DeviceObserverSemanticNode,
-  DeviceObserverSemanticReadRequest,
   DeviceObserverSemanticSnapshot,
   DeviceObserverWindowState,
 } from './application/DeviceObserverPort';
@@ -35,11 +40,6 @@ export {
   reconcileDeviceControl,
   resumeDeviceControlAfterFactoryReset,
 } from './application/DeviceControl';
-export { openAppByPackage, OpenAppError } from './application/OpenApp';
-export type {
-  OpenAppFailureReason,
-  OpenAppResult,
-} from './application/OpenApp';
 /**
  * exact-package browsable URI dispatch 的受控 application 出口（PHONE-8C2 起有真实 Host consumer）。
  *
@@ -59,22 +59,11 @@ export {
   getNotificationListenerAccessState,
   openNotificationListenerSettings,
 } from './application/MediaSessionObservation';
-export type {
-  MediaSessionPlaybackState,
-  MediaSessionSnapshot,
-  MediaSessionSnapshotResult,
-  NotificationListenerAccessState,
-  NotificationListenerSettingsResult,
-} from './application/MediaSessionObservationPort';
 /**
  * exact-package MediaSession transport control 出口。
  * command_dispatched 不代表 playback state 已改变，结果必须由 fresh snapshot 独立观察。
  */
 export { dispatchMediaSessionCommand } from './application/MediaSessionControl';
-export type {
-  MediaSessionTransportCommand,
-  MediaSessionTransportResult,
-} from './application/MediaSessionControlPort';
 
 export { SoftLockAppTool } from './aiTools/SoftLockAppTool';
 export { SetAlarmTool, ShowAlarmsTool, DismissAlarmTool, SnoozeAlarmTool, GetNextAlarmTool } from './aiTools/SetAlarmTool';

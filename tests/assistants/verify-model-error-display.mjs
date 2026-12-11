@@ -18,6 +18,27 @@ function load(file, dependencies = {}) {
   return module.exports;
 }
 const mapping = load('src/platform/ai/errorMapping.ts');
+assert.equal(mapping.getErrorDisplayInfo('HTTP 400: invalid payload; request included {"reasoning_effort":"max"}').type, 'request');
+assert.equal(mapping.getErrorDisplayInfo('HTTP 400: invalid payload; request included {"reasoning":{"exclude":false}}').type, 'request');
+assert.equal(mapping.getErrorDisplayInfo('HTTP 400: Unsupported parameter: reasoning.summary').paramName, 'parameter');
+assert.equal(mapping.getErrorDisplayInfo('HTTP 400: {"message":"invalid temperature","param":"temperature","request":{"reasoning_effort":"max"}}').paramName, 'temperature');
+assert.equal(mapping.getErrorDisplayInfo('HTTP 400: invalid payload; request included {"max_tokens":100}').type, 'request');
+assert.equal(mapping.getErrorDisplayInfo('HTTP 400: Unsupported parameter: stream').type, 'request');
+for (const field of ['max_tokens', 'max_completion_tokens']) {
+  const rejected = mapping.getErrorDisplayInfo(`HTTP 400: Unsupported parameter: '${field}'`);
+  assert.equal(rejected.paramName, 'maxTokens');
+  assert.ok(rejected.message.includes(field));
+  assert.match(rejected.message, /模型设置.*输出上限字段/u);
+}
+for (const rejection of [
+  'Unrecognized request argument supplied: reasoning_effort', 'reasoning.effort is not allowed', '不支持参数 reasoning_effort',
+  'Unsupported parameter: reasoning', 'reasoning.exclude is not permitted', '{"param":"reasoning.exclude"}',
+]) {
+  const errorInfo = mapping.getErrorDisplayInfo(`HTTP 400: ${rejection}`, { includeDetails: true });
+  assert.equal(errorInfo.paramName, 'reasoningEffort');
+  assert.match(errorInfo.message, /思考参数.*自动/);
+  assert.ok(errorInfo.message.includes(rejection));
+}
 for (const httpStatus of [408, 504]) {
   assert.equal(mapping.getErrorDisplayInfo('', { httpStatus }).type, 'timeout', '无正文的超时状态也须保留分类');
 }
@@ -25,6 +46,9 @@ const baseUrl = load('src/platform/ai/baseUrl.ts');
 const { BaseAIClient } = load('src/platform/ai/BaseAIClient.ts', {
   './errorMapping': mapping, './baseUrl': baseUrl,
   './OpenAIMessageDecoder': load('src/platform/ai/OpenAIMessageDecoder.ts'), './reasoning': load('src/platform/ai/reasoning.ts'),
+  './VisionRequestImages': load('src/platform/ai/VisionRequestImages.ts', {
+    '@shared/runtime/abortSignal': load('src/shared/runtime/abortSignal.ts'),
+    '@shared/runtime/RuntimeSlot': load('src/shared/runtime/RuntimeSlot.ts') }),
   './HttpExchangeCapture': { beginAIHttpCapture: async () => null },
 });
 const createAIClient = config => new BaseAIClient(config);
@@ -122,30 +146,44 @@ try {
   const { default: renderConnectionTest } = load('src/features/assistants/presentation/management/AIModelSettings/useConnectionTest.ts', {
     react: { useState: value => [value, () => {}], useCallback: callback => callback },
     '../../../application/AIModelService': service,
-    '../sharedModelConfig': service,
   });
   await renderConnectionTest({ ...config, getConnectionParams: () => ({}), onShowAlert: (...args) => { alert = args; } }).handleTestConnection();
   assert.ok(alert[1].includes('provider-specific detail'), '参数专用弹窗同样保留接口说明');
 
   let effortRequests = 0;
   const previousFetch = globalThis.fetch;
-  globalThis.fetch = async () => {
-    effortRequests++;
-    return Response.json({ error: { message: "Unsupported value 'max' for reasoning_effort; provider-specific detail" } }, { status: 400 });
-  };
-  await renderConnectionTest({ ...config, selectedModel: 'gpt-6.1-sol',
+  for (const error of [
+    { message: "Unsupported value 'max' for reasoning_effort; provider-specific detail" },
+    { message: 'provider-specific detail', code: 'unsupported_parameter', param: 'reasoning_effort' },
+  ]) {
+    globalThis.fetch = async (_url, request) => {
+      effortRequests++;
+      assert.equal(JSON.parse(request.body).reasoning_effort, 'max');
+      return Response.json({ error }, { status: 400 });
+    };
+    await renderConnectionTest({ ...config,
+      getConnectionParams: () => ({ reasoningEffort: 'max' }),
+      onShowAlert: (...args) => { alert = args; },
+    }).handleTestConnection();
+    assert.match(alert[1], /服务商拒绝了当前思考参数.*自动/);
+    assert.ok(alert[1].includes('provider-specific detail'));
+  }
+  assert.equal(effortRequests, 2, '服务商拒绝强度时保留失败，每次只请求一次');
+  globalThis.fetch = async () => Response.json({
+    error: { message: 'rate limit exceeded for tenant demo', param: 'reasoning_effort' },
+  }, { status: 429 });
+  await renderConnectionTest({ ...config,
     getConnectionParams: () => ({ reasoningEffort: 'max' }),
     onShowAlert: (...args) => { alert = args; },
   }).handleTestConnection();
-  assert.match(alert[1], /思考强度或思维链开关/);
-  assert.ok(alert[1].includes('provider-specific detail'));
-  assert.equal(effortRequests, 1, '服务商拒绝强度时保留失败，不删除参数重试');
+  assert.equal(alert[0], '服务繁忙', '连接测试沿用传输错误的分类，限流优先于请求参数');
   globalThis.fetch = previousFetch;
 
   const { MomentImageAnalysisError } = load('src/features/moments/domain/MomentImageAnalysis.ts');
   const { executeMomentImageAnalysis } = load('src/host/composition/MomentImageAnalysisModelGateway.ts', {
-    'expo-file-system/legacy': {}, '@features/media': { resolveMediaAsset: async () => ({ localUri: 'file:///image.jpg', asset: { mimeType: 'image/jpeg' } }) },
-    '@platform/ai': platform, '@platform/device': { persistentMediaStore: { readAsBase64: async () => 'IMAGE' } },
+    '@features/media': { resolveMediaAsset: async () => ({ localUri: 'file:///image.jpg' }) },
+    '@platform/ai': platform, '@platform/device': {
+      readVisionImageAsBase64: async () => ({ base64: 'IMAGE', mimeType: 'image/jpeg', width: 100, height: 100, byteSize: 10, isAnimated: false }) },
     '@features/moments': { MomentImageAnalysisError },
   });
   body = JSON.stringify({ error: { message: reason, echoedKey: apiKey } });
@@ -170,6 +208,7 @@ try {
       ImageViewerModal: ({ footer }) => element('Viewer', {}, footer ? footer(0) : null),
     },
     '@features/media': { resolveMediaAsset: async mediaAssetId => ({ localUri: `file://${mediaAssetId}` }) },
+    '../application/MomentMediaAnalysis': { MAX_MOMENT_MEDIA_ANALYSIS_LENGTH: 4000 },
     '../presentationFacade': { retryMomentMediaAnalysis: async () => ({ success: false, errorMessage: reason }), saveMomentMediaAnalysis: async () => {} },
   });
   const tree = Viewer({ visible: true, media: [{ id: 'image', analysisStatus: 'failed', analysisErrorMessage: reason }], initialIndex: 0, onClose() {}, onUpdated() {} });

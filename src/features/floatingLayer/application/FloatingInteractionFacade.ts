@@ -24,6 +24,15 @@ export class FloatingInteractionOverlayPermissionError extends Error {
   }
 }
 
+let projectionTail = Promise.resolve();
+
+/** 读取意图与发出原生指令必须同序，避免旧对账越过用户关闭操作。 */
+function enqueueProjection(operation: () => Promise<FloatingInteractionState>): Promise<FloatingInteractionState> {
+  const result = projectionTail.then(operation);
+  projectionTail = result.then(() => undefined, () => undefined);
+  return result;
+}
+
 /** 只读取 SQLite 用户意图和当前 native 投影，不改变任何状态。 */
 export async function loadFloatingInteractionState(): Promise<FloatingInteractionState> {
   const dependencies = getFloatingLayerRuntimeDependencies();
@@ -40,27 +49,29 @@ export async function loadFloatingInteractionState(): Promise<FloatingInteractio
  * 开启前缺少 Overlay 权限时不提交意图；提交成功后的 native 失败则原样抛出，
  * 保留 SQLite 中的 enabled 供之后恢复或显式 reconcile。
  */
-export async function setFloatingInteractionEnabled(
+export function setFloatingInteractionEnabled(
   enabled: boolean,
 ): Promise<FloatingInteractionState> {
-  const dependencies = getFloatingLayerRuntimeDependencies();
+  return enqueueProjection(async () => {
+    const dependencies = getFloatingLayerRuntimeDependencies();
 
-  if (enabled && !await dependencies.native.floatingLayer.isOverlayPermissionGranted()) {
-    throw new FloatingInteractionOverlayPermissionError();
-  }
+    if (enabled && !await dependencies.native.floatingLayer.isOverlayPermissionGranted()) {
+      throw new FloatingInteractionOverlayPermissionError();
+    }
 
-  const settings = await dependencies.repositories.floatingInteractionSettings.setEnabled(enabled);
-  if (enabled) {
-    await dependencies.native.floatingLayer.startFloatingLayer();
-  } else {
-    await dependencies.native.floatingLayer.stopFloatingLayer();
-  }
+    const settings = await dependencies.repositories.floatingInteractionSettings.setEnabled(enabled);
+    if (enabled) {
+      await dependencies.native.floatingLayer.startFloatingLayer();
+    } else {
+      await dependencies.native.floatingLayer.stopFloatingLayer();
+    }
 
-  const [running, overlayGranted] = await Promise.all([
-    dependencies.native.floatingLayer.isFloatingLayerRunning(),
-    dependencies.native.floatingLayer.isOverlayPermissionGranted(),
-  ]);
-  return { settings, running, overlayGranted };
+    const [running, overlayGranted] = await Promise.all([
+      dependencies.native.floatingLayer.isFloatingLayerRunning(),
+      dependencies.native.floatingLayer.isOverlayPermissionGranted(),
+    ]);
+    return { settings, running, overlayGranted };
+  });
 }
 
 /**
@@ -68,7 +79,11 @@ export async function setFloatingInteractionEnabled(
  * 缺少 Overlay 时保持 enabled=true 的意图不变，等待权限恢复后再次对账；
  * 其他 native 错误直接暴露给上层，不在此处偷偷关闭或重试。
  */
-export async function reconcileFloatingInteraction(): Promise<FloatingInteractionState> {
+export function reconcileFloatingInteraction(): Promise<FloatingInteractionState> {
+  return enqueueProjection(reconcileProjection);
+}
+
+async function reconcileProjection(): Promise<FloatingInteractionState> {
   const dependencies = getFloatingLayerRuntimeDependencies();
   const settings = await dependencies.repositories.floatingInteractionSettings.ensureDefault();
   const [running, overlayGranted] = await Promise.all([

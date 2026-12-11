@@ -1,5 +1,6 @@
-/** 翻译资产共用管理、业务明确选择、保留旧配置的事务迁移与真实请求回归。 */
+/** 翻译资产共用管理、业务明确选择、快照恢复与真实请求回归。 */
 import { repoRoot as root } from '../helpers/repo-root.mjs';
+import { bootstrapSqlite, createSqliteExecutor } from '../helpers/sqlite-bootstrap-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -36,77 +37,27 @@ function load(file, dependencies = {}, cache = new Map()) {
 }
 const contract = load('src/features/integrations/domain/TranslationModel.ts');
 const providers = load('src/features/integrations/application/TranslationProviderCatalog.ts');
-const { SCHEMAS } = load('src/platform/persistence/sqlite/schema.ts');
-const { migrateTranslationModels } = load('src/platform/persistence/sqlite/translationModelSchema.ts');
-const { migrateAuxiliaryModelDefaults } = load('src/platform/persistence/sqlite/auxiliaryModelDefaultsSchema.ts');
-function createDb() {
-  const db = new DatabaseSync(':memory:');
-  for (const schema of Object.values(SCHEMAS)) db.exec(schema);
-  // 106 的迁移仍按当时包含 enabled 的表结构写入。
-  db.exec('ALTER TABLE auxiliary_model_configs ADD COLUMN enabled INTEGER DEFAULT 1;');
-  return db;
-}
-function executor(db) {
-  return {
-    getFirstAsync: async (sql, values = []) => db.prepare(sql).get(...values) ?? null,
-    getAllAsync: async (sql, values = []) => db.prepare(sql).all(...values),
-    runAsync: async (sql, values = []) => db.prepare(sql).run(...values),
-    execAsync: async (sql) => db.exec(sql),
-  };
-}
-function seedLegacy(db) {
-  db.exec(`PRAGMA user_version = 104;
-    CREATE TABLE external_service_configs (
-      id TEXT PRIMARY KEY, kind TEXT, provider TEXT, name TEXT, credentials_json TEXT, options_json TEXT,
-      enabled INTEGER, created_at TEXT, updated_at TEXT
-    );`);
-  const insert = db.prepare('INSERT INTO external_service_configs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
-  insert.run('tencent', 'translate', 'tencentCloudTmt', '原腾讯云', JSON.stringify({ secretId: 'existing-id', secretKey: 'existing-key' }),
-    JSON.stringify({ region: 'ap-shanghai', source: 'auto', target: 'en', projectId: '7', endpoint: 'tmt.tencentcloudapi.com' }), 1, '2026-01-01', '2026-10-06');
-  insert.run('ai', 'translate', 'aiModel', '原 AI 翻译', JSON.stringify({ apiKey: 'ai-key' }),
-    JSON.stringify({ baseURL: 'https://models.example/v1', model: 'any-text-model', source: 'auto', target: 'zh' }), 1, '2026-10-01', '2026-10-07');
-  insert.run('disabled', 'translate', 'aiModel', '停用翻译', JSON.stringify({ apiKey: 'disabled-key' }),
-    JSON.stringify({ baseURL: 'https://models.example/v1', model: 'disabled-model', target: 'ja' }), 0, '2026-10-01', '2026-10-08');
-  insert.run('old-search', 'search', 'old', '历史数据', '{}', '{}', 0, '', '');
-  db.exec("INSERT INTO auxiliary_model_configs (id, capability_kind, name, base_url, model, created_at, updated_at) VALUES ('retired', 'translate', '退休占位', '', '', '', '')");
-}
-const db = createDb(); seedLegacy(db);
-await migrateTranslationModels(executor(db));
-assert.equal(db.prepare('PRAGMA user_version').get().user_version, 106);
-assert.equal(db.prepare('SELECT model_config_id FROM translation_settings').get().model_config_id, 'translation_ai');
-assert.equal(db.prepare("SELECT count(*) AS count FROM external_service_configs WHERE kind = 'translate'").get().count, 0);
-assert.equal(db.prepare('SELECT count(*) AS count FROM external_service_configs').get().count, 1, '迁移不删除其他历史服务数据');
-const migrated = db.prepare("SELECT * FROM auxiliary_model_configs WHERE capability_kind = 'translation' ORDER BY id").all();
-assert.equal(migrated.length, 3);
-const tencentRow = migrated.find((row) => row.id === 'translation_tencent');
-assert.equal(tencentRow.api_key, 'existing-key');
-assert.equal(tencentRow.created_at, '2026-01-01');
-assert.deepEqual(JSON.parse(tencentRow.metadata_json), { provider: 'tencentCloudTmt', source: 'auto', target: 'en', secretId: 'existing-id', region: 'ap-shanghai', projectId: 7 });
-assert.equal(migrated.find((row) => row.id === 'translation_disabled').enabled, 0);
-await migrateTranslationModels(executor(db));
-assert.equal(db.prepare("SELECT count(*) AS count FROM auxiliary_model_configs WHERE capability_kind = 'translation'").get().count, 3);
-{
-  const failedDb = createDb(); seedLegacy(failedDb);
-  const raw = executor(failedDb);
-  let inserts = 0;
-  await assert.rejects(() => migrateTranslationModels({ ...raw, runAsync: async (sql, values) => {
-    if (sql.includes('INSERT INTO auxiliary_model_configs') && ++inserts === 2) throw new Error('模拟第二条写入失败');
-    return raw.runAsync(sql, values);
-  } }), /第二条写入失败/);
-  assert.equal(failedDb.prepare('PRAGMA user_version').get().user_version, 104);
-  assert.equal(failedDb.prepare("SELECT count(*) AS count FROM auxiliary_model_configs WHERE capability_kind = 'translation'").get().count, 0);
-  assert.equal(failedDb.prepare("SELECT count(*) AS count FROM external_service_configs WHERE kind = 'translate'").get().count, 3);
-  await migrateTranslationModels(raw);
-  assert.equal(failedDb.prepare('SELECT model_config_id FROM translation_settings').get().model_config_id, 'translation_ai');
-  failedDb.close();
-}
-{
-  const fresh = createDb(); await migrateTranslationModels(executor(fresh));
-  assert.equal(fresh.prepare('SELECT model_config_id FROM translation_settings').get().model_config_id, null);
-  fresh.close();
-}
-await migrateAuxiliaryModelDefaults(executor(db));
-const raw = executor(db);
+const db = new DatabaseSync(':memory:');
+const raw = createSqliteExecutor(db);
+await bootstrapSqlite(raw);
+assert.equal(db.prepare('SELECT model_config_id FROM translation_settings').get().model_config_id, null);
+
+const aiMetadata = JSON.stringify({ provider: 'aiModel', source: 'auto', target: 'zh' });
+const tencentMetadata = JSON.stringify({
+  provider: 'tencentCloudTmt', source: 'auto', target: 'en', secretId: 'existing-id', region: 'ap-shanghai', projectId: 7,
+});
+const addModel = db.prepare(`INSERT INTO auxiliary_model_configs
+  (id, capability_kind, name, base_url, api_key, model, metadata_json, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+addModel.run('translation_tencent', 'translation', '原腾讯云', 'https://tmt.tencentcloudapi.com',
+  'existing-key', 'TextTranslate', tencentMetadata, '2026-01-01', '2026-10-06');
+addModel.run('translation_ai', 'translation', '原 AI 翻译', 'https://models.example/v1',
+  'ai-key', 'any-text-model', aiMetadata, '2026-10-01', '2026-10-07');
+addModel.run('retired', 'translate', '退休占位', '', null, '', null, '', '');
+db.exec(`INSERT INTO auxiliary_model_initial_defaults (capability_kind, model_config_id, initialized)
+  VALUES ('translation', 'translation_tencent', 1);
+  UPDATE translation_settings SET model_config_id = 'translation_ai' WHERE id = 1;`);
+
 const persistence = { databaseCoordinator: { openTaskExecutor: () => ({ ...raw, withExclusiveTransactionAsync: async (task) => {
   db.exec('BEGIN');
   try { const result = await task(raw); db.exec('COMMIT'); return result; }
@@ -143,7 +94,6 @@ assert.equal((await repository.listModelConfigs()).some((model) => model.id === 
 assert.equal((await selection.getTranslationModelSettings()).status, 'active');
 let signals = 0;
 const unsubscribe = selection.subscribeTranslationModelsChanged(() => { signals++; });
-const aiMetadata = JSON.stringify({ provider: 'aiModel', source: 'auto', target: 'zh' });
 const another = await commands.createAuxiliaryModelConfig({ capabilityKind: 'translation', name: '第二个翻译', baseUrl: 'https://models.example/v1', apiKey: 'second-key', model: 'second-model', metadataJson: aiMetadata });
 assert.equal(await translationSettingsRepository.getModelId(), 'translation_ai', '创建资产不自动改选');
 await commands.updateAuxiliaryModelConfig({ id: another.id, settings: { name: '重命名' } });
@@ -158,20 +108,20 @@ assert.equal((await selection.getTranslationModelSettings()).unavailableReason, 
 assert.equal(await translationSettingsRepository.getModelId(), another.id, '删除保留失效引用');
 await selection.selectTranslationModel(null);
 assert.equal((await selection.getTranslationModelSettings()).status, 'unconfigured');
-  await assert.rejects(() => selection.resolveTranslationModel(), /翻译模型列表/);
-await selection.selectTranslationModel('translation_disabled');
-assert.equal((await selection.getTranslationModelSettings()).status, 'active', '旧停用字段不再影响可用性');
+await assert.rejects(() => selection.resolveTranslationModel(), /翻译模型列表/);
 await selection.selectTranslationModel('translation_ai');
 assert.ok(signals > 0); unsubscribe();
 const snapshotFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'translation-models-'));
 const snapshotPath = path.join(snapshotFolder, 'snapshot.db');
+const translationAssets = "SELECT * FROM auxiliary_model_configs WHERE capability_kind = 'translation' ORDER BY id";
+const savedAssets = db.prepare(translationAssets).all();
 try {
   await backup(db, snapshotPath);
   const restored = new DatabaseSync(snapshotPath);
   try {
-    await migrateTranslationModels(executor(restored));
+    await bootstrapSqlite(createSqliteExecutor(restored));
     assert.equal(restored.prepare('SELECT model_config_id FROM translation_settings').get().model_config_id, 'translation_ai');
-    assert.equal(restored.prepare("SELECT count(*) AS count FROM auxiliary_model_configs WHERE capability_kind = 'translation'").get().count, 3);
+    assert.deepEqual(restored.prepare(translationAssets).all(), savedAssets);
   } finally { restored.close(); }
 } finally { fs.unlinkSync(snapshotPath); fs.rmdirSync(snapshotFolder); }
 
@@ -179,21 +129,38 @@ const errorMapping = load('src/platform/ai/errorMapping.ts');
 const baseUrl = load('src/platform/ai/baseUrl.ts');
 const baseClient = load('src/platform/ai/BaseAIClient.ts', { './OpenAIMessageDecoder': load('src/platform/ai/OpenAIMessageDecoder.ts'), './reasoning': load('src/platform/ai/reasoning.ts'), './HttpExchangeCapture': { beginAIHttpCapture: async () => null }, './errorMapping': errorMapping, './baseUrl': baseUrl });
 const discovery = load('src/platform/ai/modelDiscovery.ts', { './errorMapping': errorMapping, './baseUrl': baseUrl });
-const aiPlatform = { ...load('src/platform/ai/OpenAIClient.ts', { './BaseAIClient': baseClient, './modelDiscovery': discovery, './errorMapping': errorMapping }), ...discovery };
-const tencentCalls = [];
+const aiPlatform = { ...load('src/platform/ai/OpenAIClient.ts', { './BaseAIClient': baseClient }), ...discovery };
 const translation = load('src/features/integrations/TranslateMessageText.ts', {
   '@platform/ai': aiPlatform, './application/TranslationModels': selection,
-  './infrastructure/translation': { TencentCloudTmtClient: class {
-    constructor(credentials, options) { tencentCalls.push({ credentials, options }); }
-    async translateText(params) { tencentCalls.at(-1).params = params; return { translatedText: 'hello' }; }
-  } },
 });
+const { createTencentCloudTc3Headers } = load('src/features/integrations/infrastructure/translation/tencentCloudSignatureV3.ts');
+const tencentHost = 'tmt.tencentcloudapi.com';
+const tencentUrl = `https://${tencentHost}`;
+const successfulTencentResponse = { Response: { TargetText: ' hello ', Source: 'zh', Target: 'en', UsedAmount: 2, RequestId: 'test-request' } };
+let tencentResponse = successfulTencentResponse;
+let tencentStatus = 200;
+
+function assertTencentRequest(request, text) {
+  assert.equal(request.url, tencentUrl);
+  assert.equal(request.method, 'POST');
+  assert.deepEqual(request.body, { SourceText: text, Source: 'auto', Target: 'en', ProjectId: 7 });
+  const headers = createTencentCloudTc3Headers({
+    secretId: 'existing-id', secretKey: 'existing-key', service: 'tmt', host: tencentHost,
+    action: 'TextTranslate', version: '2018-03-21', region: 'ap-shanghai',
+    payload: JSON.stringify(request.body), timestamp: Number(request.headers['X-TC-Timestamp']),
+  });
+  assert.equal(request.headers['X-TC-Region'], headers['X-TC-Region']);
+  assert.equal(request.headers['X-TC-Action'], headers['X-TC-Action']);
+  assert.equal(request.headers.Authorization, headers.Authorization);
+}
+
 const requests = [];
 const originalFetch = globalThis.fetch;
 let networkError = false;
 let modelResponse = { choices: [{ message: { content: '你好！\n世界。', reasoning_content: '思考译法' }, finish_reason: 'stop' }], id: 'translation-response' };
 globalThis.fetch = async (url, options) => {
   requests.push({ url, ...options, body: options.body ? JSON.parse(options.body) : undefined });
+  if (url === tencentUrl) return Response.json(tencentResponse, { status: tencentStatus });
   if (url.endsWith('/models')) return { ok: true, json: async () => ({ data: [{ id: 'any-text-model' }] }) };
   if (networkError) return Response.json({ error: { message: '翻译密钥无效' } }, { status: 401 });
   return Response.json(modelResponse);
@@ -211,19 +178,25 @@ try {
   assert.ok(requests.at(-1).body.messages[0].content.includes('源语言：自动识别；目标语言：zh'));
   networkError = true;
   await assert.rejects(() => translation.translateMessageText({ text: 'Hello' }), /翻译密钥无效/);
-  assert.equal(tencentCalls.length, 0);
+  assert.ok(requests.every(({ url }) => url !== tencentUrl), 'AI 翻译失败不切换服务');
   networkError = false;
   for (const [message, finish, error] of [[{ content: '' }, 'stop', /返回为空/], [{ content: '不完整' }, 'length', /截断/], [{ reasoning_content: '只有思考' }, 'stop', /返回为空/]]) {
     modelResponse = { choices: [{ message, finish_reason: finish }] };
     await assert.rejects(() => translation.translateMessageText({ text: 'Hello' }), error);
   }
   await selection.selectTranslationModel('translation_tencent');
-  await translation.translateMessageText({ text: '你好' });
-  assert.equal(tencentCalls[0].credentials.secretId, 'existing-id');
-  assert.equal(tencentCalls[0].credentials.secretKey, 'existing-key');
-  assert.equal(tencentCalls[0].options.region, 'ap-shanghai');
-  assert.equal(tencentCalls[0].options.projectId, 7);
-  assert.equal(tencentCalls[0].params.target, 'en');
+  assert.deepEqual(await translation.translateMessageText({ text: ' 你好 ' }), {
+    translatedText: 'hello', sourceLabel: 'Translated by Tencent Cloud',
+  });
+  assertTencentRequest(requests.at(-1), '你好');
+  tencentResponse = { Response: { Error: { Code: 'AuthFailure', Message: 'invalid credentials' } } };
+  await assert.rejects(() => translation.translateMessageText({ text: '你好' }), /AuthFailure: invalid credentials/);
+  tencentResponse = { Response: { TargetText: ' ' } };
+  await assert.rejects(() => translation.translateMessageText({ text: '你好' }), /返回为空/);
+  tencentStatus = 503;
+  await assert.rejects(() => translation.translateMessageText({ text: '你好' }), /HTTP 503/);
+  tencentStatus = 200;
+  tencentResponse = successfulTencentResponse;
   await selection.selectTranslationModel('translation_ai');
   modelResponse = { choices: [{ message: { content: '你好' }, finish_reason: 'stop' }] };
   const beforeTest = db.prepare('SELECT * FROM auxiliary_model_configs ORDER BY id').all();
@@ -434,7 +407,7 @@ try {
   assert.equal(await translationSettingsRepository.getModelId(), tencentAsset.id);
   assert.equal(navigated.length, navigationCount, '切换翻译配置无需页面跳转');
   await translation.translateMessageText({ text: '你好' });
-  assert.equal(tencentCalls.at(-1).credentials.secretKey, 'existing-key', '列表选择立即用于真实翻译调用');
+  assertTencentRequest(requests.at(-1), '你好');
   await renderer.act(async () => openSelection().props.onPress());
   await renderer.act(async () => screen.root.findByType('ModelPickerModal').props.onClear());
   assert.equal((await selection.getTranslationModelSettings()).status, 'unconfigured');
@@ -455,4 +428,4 @@ try {
   assert.equal(pushed.at(-1), '/auxiliary-models/capabilities/translation');
   await renderer.act(async () => screen.unmount());
 } finally { globalThis.fetch = originalFetch; db.close(); }
-console.log('翻译模型：共用资产列表与自动保存、明确选择、失效引用、旧配置迁移/回滚/快照恢复、草稿测试和真实客户端请求通过。');
+console.log('翻译模型：共用资产列表与自动保存、明确选择、失效引用、快照恢复、草稿测试和真实客户端请求通过。');

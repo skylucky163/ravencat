@@ -23,13 +23,21 @@ export interface ChatFavorite {
   category: ChatFavoriteCategory;
   savedAt: string;
   snapshot: ChatFavoriteSnapshot;
+  group?: { id: string; count: number; position: number; summary: boolean };
+}
+export interface ChatFavoriteGroup {
+  id: string;
+  sessionId: string;
+  runId: string;
+  savedAt: string;
+  items: Pick<ChatFavorite, 'sourceMessageId' | 'category' | 'snapshot'>[];
 }
 /** 列表批量判断展示状态所需的最小身份；正文快照不参与。 */
 export interface ChatFavoriteRef {
   id: string;
   sourceMessageId: number;
 }
-export interface ChatFavoriteCursor { savedAt: string; id: string }
+export interface ChatFavoriteCursor { savedAt: string; id: string; position?: number }
 export interface ChatFavoritePage { items: ChatFavorite[]; nextCursor: ChatFavoriteCursor | null }
 export interface ChatFavoriteListItem extends ChatFavorite { sourceName: string; authorName: string }
 export interface ChatFavoriteSearch {

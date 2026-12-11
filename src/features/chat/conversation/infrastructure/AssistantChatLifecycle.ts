@@ -21,7 +21,11 @@ export async function suspendAssistantChatInTransaction(tx: DatabaseTransactionE
 export async function purgeAssistantChatInTransaction(tx: DatabaseTransactionExecutor, assistantId: string): Promise<string[]> {
   const rows = await tx.getAllAsync<{ asset_id: string }>(`SELECT DISTINCT CAST(tree.value AS TEXT) AS asset_id
     FROM chat_favorites f, json_tree(f.snapshot_json) tree WHERE json_extract(f.snapshot_json, '$.sourceAssistantId') = ?
-    AND tree.type = 'text' AND tree.key IN ('mediaAssetId', 'thumbnailMediaAssetId')`, [assistantId]);
+    AND tree.type = 'text' AND tree.key IN ('mediaAssetId', 'thumbnailMediaAssetId')
+    UNION SELECT DISTINCT CAST(tree.value AS TEXT) FROM chat_favorite_groups g, json_tree(g.items_json) tree
+    WHERE json_extract(g.items_json, '$[0].snapshot.sourceAssistantId') = ?
+      AND tree.type = 'text' AND tree.key IN ('mediaAssetId', 'thumbnailMediaAssetId')`, [assistantId, assistantId]);
   await tx.runAsync("DELETE FROM chat_favorites WHERE json_extract(snapshot_json, '$.sourceAssistantId') = ?", [assistantId]);
+  await tx.runAsync("DELETE FROM chat_favorite_groups WHERE json_extract(items_json, '$[0].snapshot.sourceAssistantId') = ?", [assistantId]);
   return rows.map(row => row.asset_id);
 }

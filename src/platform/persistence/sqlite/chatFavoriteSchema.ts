@@ -9,10 +9,19 @@ export const CHAT_FAVORITES_SCHEMA = `
     saved_at TEXT NOT NULL,
     snapshot_json TEXT NOT NULL CHECK (json_valid(snapshot_json))
   );
+  CREATE TABLE IF NOT EXISTS chat_favorite_groups (
+    id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT NOT NULL,
+    reply_run_id TEXT NOT NULL,
+    saved_at TEXT NOT NULL,
+    items_json TEXT NOT NULL CHECK (json_valid(items_json) AND json_type(items_json) = 'array' AND json_array_length(items_json) > 0),
+    UNIQUE (session_id, reply_run_id)
+  );
 `;
 export const CHAT_FAVORITES_INDEXES = `
   CREATE INDEX IF NOT EXISTS idx_chat_favorites_saved ON chat_favorites(saved_at DESC, id DESC);
   CREATE INDEX IF NOT EXISTS idx_chat_favorites_category_saved ON chat_favorites(category, saved_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_chat_favorite_groups_saved ON chat_favorite_groups(saved_at DESC, id DESC);
 `;
 
 /** 旧收藏只存名称；仅由仍存在的原消息恢复身份，不能根据重名角色猜测归属。 */

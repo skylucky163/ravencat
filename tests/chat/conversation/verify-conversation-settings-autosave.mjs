@@ -87,7 +87,7 @@ function screen(kind = 'settings') {
     '@features/calls': {
       subscribeCallBackgroundChanged: () => () => {},
       loadCallBackgroundUri: async (id) => { backgroundReads.push(id); return backgrounds.get(id) ?? null; },
-      setCustomCallBackground: async (input) => { backgroundWrites.push(input); backgrounds.set(input.assistantId, input.sourceUri); return input.sourceUri; },
+      setCustomCallBackground: async (input) => { backgroundWrites.push(input); backgrounds.set(input.assistantId, input.sourceUri); },
       clearCallBackground: async (id) => { backgroundWrites.push({ clearedAssistantId: id }); backgrounds.delete(id); },
     },
     [kind === 'profile' ? '../../AIAssistantManagement' : '@features/assistants']: {

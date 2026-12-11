@@ -1,14 +1,14 @@
 package expo.modules.kimiphonenotifications
 
 import expo.modules.androidoverlayruntime.CallPresentationReturn
-import com.facebook.react.bridge.ReactContext
-import com.facebook.react.common.LifecycleState
 import android.Manifest
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
-import android.os.Build
+import android.hardware.display.DisplayManager
+import android.os.PowerManager
 import android.provider.Settings
+import android.view.Display
 import androidx.core.app.NotificationManagerCompat
 import expo.modules.interfaces.permissions.Permissions
 import expo.modules.kotlin.Promise
@@ -17,6 +17,14 @@ import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.lang.ref.WeakReference
+
+internal fun incomingCallUnavailableReason(context: Context): String? = when {
+  context.getSystemService(KeyguardManager::class.java).isKeyguardLocked -> "deviceLocked"
+  !context.getSystemService(PowerManager::class.java).isInteractive -> "screenInactive"
+  context.getSystemService(DisplayManager::class.java)
+    .getDisplay(Display.DEFAULT_DISPLAY)?.state == Display.STATE_OFF -> "screenInactive"
+  else -> null
+}
 
 class KimiPhoneNotificationsModule : Module() {
   private var responseObserver: ((Map<String, Any?>) -> Unit)? = null
@@ -122,14 +130,16 @@ class KimiPhoneNotificationsModule : Module() {
       NotificationPublisher.permissionStatus(context)
     }
 
+    AsyncFunction("getIncomingCallUnavailableReason") {
+      incomingCallUnavailableReason(context)
+    }
+
     AsyncFunction("postConversationNotification") Coroutine { payload: Map<String, Any?> ->
       NotificationPublisher.postConversation(context, payload)
     }
 
     AsyncFunction("postIncomingCallNotification") { payload: Map<String, Any?> ->
-      val reactContext = (appContext.reactContext ?: throw Exceptions.ReactContextLost()) as ReactContext
-      val activity = if (reactContext.lifecycleState == LifecycleState.RESUMED) appContext.currentActivity else null
-      NotificationPublisher.postIncomingCall(reactContext, payload, activity)
+      NotificationPublisher.postIncomingCall(context, payload, CallPresentationReturn.isAppVisible)
     }.runOnQueue(expo.modules.kotlin.functions.Queues.MAIN)
 
     AsyncFunction("upsertTogetherListeningPresentation") { payload: Map<String, Any?> ->
@@ -140,11 +150,6 @@ class KimiPhoneNotificationsModule : Module() {
     AsyncFunction("cancelTogetherListeningPresentation") { activityId: String? ->
       NotificationPublisher.dismissTogetherListening(context, activityId)
       null
-    }
-
-    AsyncFunction("getTogetherListeningPresentationDiagnostics") {
-      NotificationPublisher.permissionStatus(context) +
-        NotificationPublisher.togetherListeningDiagnostics(context)
     }
 
     /** 按会话聚合 key 撤销：direct = `ai:<aiId>`，group = `group:<groupId>`；null 撤销全部。 */
@@ -179,31 +184,12 @@ class KimiPhoneNotificationsModule : Module() {
       )
     }
 
-    /**
-     * 显式用户操作：Android 14+ 打开本应用的 full-screen intent 系统授权页。
-     * 不得在启动或授权关闭时自动调用；API < 34 无此系统页面，返回 false。
-     */
-    AsyncFunction("openFullScreenIntentSettings") {
-      if (Build.VERSION.SDK_INT < 34) {
-        return@AsyncFunction false
-      }
-      val intent = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
-        data = Uri.parse("package:${context.packageName}")
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      }
-      context.startActivity(intent)
-      true
-    }
-
-    /**
-     * 显式用户操作：打开来电 Channel 的系统通知设置页，便于检查 OEM 的锁屏/悬浮通知开关。
-     * 不得自动调用；不更换 Channel ID，不绕过或重置用户已有配置。
-     */
-    AsyncFunction("openIncomingCallNotificationSettings") {
+    AsyncFunction("openIncomingCallNotificationSettings") { banner: Boolean ->
       NotificationChannelRegistry.ensureChannels(context)
       val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
         putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-        putExtra(Settings.EXTRA_CHANNEL_ID, NotificationChannelRegistry.INCOMING_CALL_CHANNEL_ID)
+        putExtra(Settings.EXTRA_CHANNEL_ID, if (banner) NotificationChannelRegistry.INCOMING_CALL_BANNER_CHANNEL_ID
+          else NotificationChannelRegistry.INCOMING_CALL_CHANNEL_ID)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       }
       context.startActivity(intent)

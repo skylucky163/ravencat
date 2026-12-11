@@ -21,6 +21,9 @@ function load(file, mocks = {}) {
 
 const { BaseAIClient } = load('src/platform/ai/BaseAIClient.ts', {
   './OpenAIMessageDecoder': load('src/platform/ai/OpenAIMessageDecoder.ts'), './reasoning': load('src/platform/ai/reasoning.ts'),
+  './VisionRequestImages': load('src/platform/ai/VisionRequestImages.ts', {
+    '@shared/runtime/abortSignal': load('src/shared/runtime/abortSignal.ts'),
+    '@shared/runtime/RuntimeSlot': load('src/shared/runtime/RuntimeSlot.ts') }),
   './HttpExchangeCapture': { beginAIHttpCapture: async () => null },
   './errorMapping': load('src/platform/ai/errorMapping.ts'),
   './baseUrl': load('src/platform/ai/baseUrl.ts'),

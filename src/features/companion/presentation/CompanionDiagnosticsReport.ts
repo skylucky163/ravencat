@@ -8,7 +8,7 @@ const stages: Record<string, string> = {
   HOST_STARTED: '执行宿主开始', FOREGROUND_REQUESTED: '请求建立执行期前台服务',
   FOREGROUND_STARTED: '执行期前台服务已建立', FOREGROUND_REJECTED: '执行期前台服务被拒绝',
   HEADLESS_REQUESTED: '请求启动 JS 任务', HEADLESS_ACCEPTED: '系统接受 JS 任务启动',
-  HEADLESS_REJECTED: 'JS 任务启动被拒绝', RUNNER_COMPLETED: '收到 JS 终态回执',
+  HEADLESS_REJECTED: '后台宿主未接收本次任务', RUNNER_COMPLETED: '收到 JS 终态回执',
   CANCELLATION_REQUESTED: '宿主请求取消', HOST_FINISHED: '执行宿主收口',
 };
 

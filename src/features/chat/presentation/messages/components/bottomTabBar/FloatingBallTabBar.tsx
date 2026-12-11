@@ -47,7 +47,7 @@ export default function FloatingBallTabBar(props: BottomTabBarVariantProps) {
               importantForAccessibility="no-hide-descendants"
               style={[styles.floatIcon, { left: itemWidth / 2 - GLYPH_SIZE / 2,
                 top: FLOAT_CENTER_Y - GLYPH_SIZE / 2 }, floatStyle]}>
-              <ActiveTabGlyph activeTab={props.activeTab} unreadCount={props.unreadCount ?? 0}
+              <ActiveTabGlyph activeTab={props.activeTab} badgeCounts={props.badgeCounts}
                 color={theme.colors.brand.primary} />
             </Animated.View>
           </>

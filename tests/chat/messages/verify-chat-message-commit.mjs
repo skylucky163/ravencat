@@ -58,6 +58,7 @@ export function getChatMessageRuntimeDependencies() { return {}; }
 const timelineMetadataStubUrl = transpileToModuleUrl(`
 export function buildAttachmentMessageMetadata() { return null; }
 export function buildStickerMessageMetadata() { return null; }
+export function buildSessionPreviewTextFromMessage(message) { return message.text; }
 export function parseMessageMetadata(message) { return message.metadataJson ? JSON.parse(message.metadataJson) : null; }
 `);
 globalThis.__TEST_TIMELINE_EVENT_BUS__ = null;
@@ -897,6 +898,7 @@ export function getChatMessageRuntimeDependencies() {
 `);
   const commitCanonicalModuleUrl = transpileToModuleUrl(
     read('src/features/chat/messages/application/CommitCanonicalUserMessage.ts')
+      .replace("from '../domain/chatMessageMetadata'", `from '${timelineMetadataStubUrl}'`)
       .replace("from '../domain/SubstantiveUserMessage'", `from '${transpileToModuleUrl(
         read('src/features/chat/messages/domain/SubstantiveUserMessage.ts')
           .replace("from './chatMessageMetadata'", `from '${timelineMetadataStubUrl}'`)
@@ -918,6 +920,7 @@ export function getChatMessageRuntimeDependencies() {
   const { commitCanonicalUserMessage } = await import(commitCanonicalModuleUrl);
 
   const repository = {
+    isDirectChatBlockedInTransaction: async () => false,
     commitMessageInTransaction: async (_transaction, params) => makeEntity(params.message, 7),
   };
   const turns = {
@@ -952,6 +955,7 @@ export function getChatMessageRuntimeDependencies() {
   assert.equal(notifyAttempts, 1, 'UI 通知已经执行，只是失败被降级为报告');
 
   const failingTransactionRepository = {
+    ...repository,
     commitMessageInTransaction: async () => { throw new Error('injected message failure'); },
   };
   await assert.rejects(

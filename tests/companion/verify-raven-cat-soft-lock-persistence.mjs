@@ -134,8 +134,8 @@ function insertLock(database, lock) {
 async function readLock(database, id) {
   const row = database.prepare(
     'SELECT * FROM raven_cat_soft_app_locks WHERE id = ?',
-  ).get(id) ?? null;
-  return createSoftAppLockFromRow(row);
+  ).get(id);
+  return row ? createSoftAppLockFromRow(row) : null;
 }
 
 function createTestPort(database) {
@@ -441,36 +441,6 @@ function resolveExecution(overrides = {}) {
 // ---------------------------------------------------------------------------
 // 1. Domain：校验与行映射
 // ---------------------------------------------------------------------------
-// 测试入口退休迁移：解除包括永不过期锁在内的历史 active 测试锁，保留 AI 锁和终态。
-{
-  const database = createSoftAppLockDatabase();
-  const insert = database.prepare(`
-    INSERT INTO raven_cat_soft_app_locks
-      (id, target_package, source, source_ai_id, created_at, status)
-    VALUES (?, 'com.example.target', ?, ?, ?, ?)
-  `);
-  insert.run('manual-active', 'manual_test', null, NOW_MS, 'active');
-  insert.run('manual-expired', 'manual_test', null, NOW_MS, 'expired');
-  insert.run('manual-released', 'manual_test', null, NOW_MS, 'released');
-  insert.run('ai-active', 'ai_tool', 'ai-1', NOW_MS, 'active');
-  database.exec(schemaModule.RAVEN_CAT_RELEASE_MANUAL_TEST_LOCKS);
-  const rows = database.prepare('SELECT id, status FROM raven_cat_soft_app_locks ORDER BY id')
-    .all().map((row) => ({ ...row }));
-  assert.deepEqual(rows, [
-    { id: 'ai-active', status: 'active' },
-    { id: 'manual-active', status: 'released' },
-    { id: 'manual-expired', status: 'expired' },
-    { id: 'manual-released', status: 'released' },
-  ]);
-  database.exec(schemaModule.RAVEN_CAT_RELEASE_MANUAL_TEST_LOCKS);
-  assert.deepEqual(
-    database.prepare('SELECT id, status FROM raven_cat_soft_app_locks ORDER BY id')
-      .all().map((row) => ({ ...row })),
-    rows,
-    '重复初始化不改变历史或 AI 锁',
-  );
-}
-
 {
   assert.equal(isValidSoftAppLockTargetPackage('com.example.target'), true);
   for (const invalid of ['', '   ', 'com.example target', ' com.example.target']) {
@@ -566,7 +536,6 @@ function resolveExecution(overrides = {}) {
   assert.equal(mapped.reason, '测试 Soft Lock');
   assert.equal(mapped.expiresAtEpochMs, LATER_MS);
   assert.equal(mapped.status, 'expired');
-  assert.equal(createSoftAppLockFromRow(null), null);
   const mappedMinimal = createSoftAppLockFromRow({
     id: 'lock-min',
     target_package: 'com.example.target',
@@ -672,26 +641,21 @@ function resolveExecution(overrides = {}) {
     ['lock-active', 'lock-future']
   );
 
-  // expireDue：到期 active 明确转 expired，返回转换行；重复调用返回空。
-  const expired = await repository.expireDue(NOW_MS + 2);
-  assert.deepEqual(expired.map(({ id, status }) => ({ id, status })), [
-    { id: 'lock-due', status: 'expired' },
-  ]);
-  assert.deepEqual(await repository.expireDue(NOW_MS + 2), []);
-  assert.equal(
-    (await readLock(database, 'lock-due')).status,
-    'expired'
-  );
+  // 到期状态提交后，重复归一化保持锁的持久事实。
+  await repository.expireDue(NOW_MS + 2);
+  const expired = await readLock(database, 'lock-due');
+  assert.equal(expired.status, 'expired');
+  await repository.expireDue(NOW_MS + 2);
+  assert.deepEqual(await readLock(database, 'lock-due'), expired);
   // 未到期的 active 不受影响。
   assert.deepEqual(
     (await repository.listActive(NOW_MS + 2)).map(({ id }) => id),
     ['lock-active', 'lock-future']
   );
   // 到期后（时间推进过 LATER_MS）可再次明确转换。
-  assert.deepEqual(
-    (await repository.expireDue(LATER_MS + 1)).map(({ id }) => id),
-    ['lock-future']
-  );
+  await repository.expireDue(LATER_MS + 1);
+  assert.equal((await readLock(database, 'lock-future')).status, 'expired');
+  assert.deepEqual((await repository.listActive(LATER_MS + 1)).map(({ id }) => id), ['lock-active']);
 
 }
 
@@ -893,7 +857,6 @@ function resolveExecution(overrides = {}) {
   // reconcile：到期行先落 expired，再投影剩余 active。
   clockMs = LATER_MS + 1;
   const expireResult = await facade.reconcileDeviceControl();
-  assert.deepEqual(expireResult.expired.map(({ id }) => id), ['soft-lock-2']);
   assert.deepEqual(expireResult.active, []);
   assert.deepEqual(portSnapshots.at(-1).projection, []);
   assert.equal(expireResult.native.stop.status, 'stopped');
@@ -1513,8 +1476,7 @@ function resolveExecution(overrides = {}) {
   }));
   clockMs = LATER_MS + 1;
   calls.length = 0;
-  const expired = await facade.reconcileDeviceControl();
-  assert.deepEqual(expired.expired.map(({ id }) => id), ['soft-lock-due-startup']);
+  await facade.reconcileDeviceControl();
   assert.deepEqual(calls.map(({ method }) => method), ['reconcile', 'stop']);
   assert.equal((await readLock(database, 'soft-lock-due-startup')).status, 'expired');
 }
@@ -1853,8 +1815,6 @@ function resolveExecution(overrides = {}) {
     'src/platform/persistence/helpers.ts',
     {
       './sqlite/connection': {
-        closeDB: async () => undefined,
-        getActiveDbName: () => 'test.db',
       },
       'expo-sqlite': {},
       // helpers.ts 定位/清理 SQLite 目录时依赖 expo-file-system/legacy。

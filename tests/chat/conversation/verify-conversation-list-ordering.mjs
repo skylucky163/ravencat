@@ -285,40 +285,6 @@ function idsOf(items) {
 }
 
 // ============================================================================
-// 24：第一批与后台批次的边界
-// ============================================================================
-{
-  const many = Array.from({ length: 25 }, (_, index) => ({
-    kind: 'direct',
-    id: `c_${String(index).padStart(2, '0')}`,
-    sessionId: `session_${index}`,
-    isPinned: false,
-    lastActivityAt: new Date(Date.UTC(2026, 8, 26) - index * 60_000).toISOString(),
-    createdAt: '2026-01-01T00:00:00.000Z',
-  }));
-
-  const { firstTier, remaining } = preloadCandidates.sliceConversationPreloadTiers(
-    many,
-    preloadCandidates.CHAT_ENTRY_PRELOAD_FIRST_TIER,
-    preloadCandidates.CHAT_ENTRY_PRELOAD_TARGET,
-  );
-
-  assert.equal(firstTier.length, 6, '第一层预热 6 个会话');
-  assert.equal(
-    firstTier.length + remaining.length,
-    preloadCandidates.CHAT_ENTRY_PRELOAD_TARGET,
-    '总预热目标不超过 TARGET（不是一次性 20+）',
-  );
-  assert.equal(firstTier[0].id, 'c_00', '第一层从列表最前面开始');
-  assert.equal(remaining[0].id, 'c_06', '后台批次紧接第一层之后');
-
-  const few = many.slice(0, 3);
-  const shortTiers = preloadCandidates.sliceConversationPreloadTiers(few, 6, 16);
-  assert.equal(shortTiers.firstTier.length, 3);
-  assert.equal(shortTiers.remaining.length, 0, '候选不足时后台批次为空');
-}
-
-// ============================================================================
 // 不变量：预热目标不得超过 timeline cache 的 session 容量
 // ============================================================================
 {

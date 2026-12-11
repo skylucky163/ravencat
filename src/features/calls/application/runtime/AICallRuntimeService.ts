@@ -19,7 +19,7 @@ import {
 } from '@platform/device';
 import { saveCallStatusMessage } from '../events/CreateCallStatusMessage';
 import { appendCallErrorEvent } from '../events/AppendCallSystemEvent';
-import { runCallPreflight } from './CallPreflight';
+import { readPrivateCallBlockReason, runCallPreflight } from './CallPreflight';
 import { requestOutgoingCallDecision } from './OutgoingCallDecision';
 import { completeHostedCallExecution, refreshHostedCallMedia } from './CallMediaRuntimeRegistry';
 import { CallFailureRecorder } from './CallFailureRecorder';
@@ -65,6 +65,8 @@ export class AICallRuntimeService {
   private activeCallSnapshot: CallSession | null = null;
   private activeCallRevision = 0;
   private readonly activeCallListeners = new Set<() => void>();
+  private incomingPresentation: CallSession | null = null;
+  private readonly incomingPresentationListeners = new Set<() => void>();
   private readonly callRepoOverride?: ICallRepository;
   private readonly chatOverride?: CallChatWritePort;
   private readonly failureRecorder: CallFailureRecorder;
@@ -95,6 +97,21 @@ export class AICallRuntimeService {
   subscribeActiveCall(listener: () => void): () => void {
     this.activeCallListeners.add(listener);
     return () => { this.activeCallListeners.delete(listener); };
+  }
+
+  getIncomingPresentation(callId: string): CallSession | null {
+    return this.incomingPresentation?.id === callId ? this.incomingPresentation : null;
+  }
+
+  subscribeIncomingPresentation(listener: () => void): () => void {
+    this.incomingPresentationListeners.add(listener);
+    return () => { this.incomingPresentationListeners.delete(listener); };
+  }
+
+  private publishIncomingPresentation(call: CallSession): void {
+    if (call.direction !== 'incoming') return;
+    this.incomingPresentation = call;
+    for (const listener of this.incomingPresentationListeners) listener();
   }
 
   /** 接通标记只投影已提交的生命周期，不承担持久占用裁决。 */
@@ -134,12 +151,21 @@ export class AICallRuntimeService {
     abortSignal?: AbortSignal;
   }): Promise<RequestIncomingCallResult> {
     const requestedMode = params.payload.expectedMode || 'video';
+    throwIfAbortSignalAborted(params.abortSignal);
     const preflight = await this.preflightCall(params.aiConfig, 'incoming', {
+      requiresActiveDevice: true,
       requiresNotification: true,
     });
 
-    if (!preflight.ok) {
+    if (preflight.ok === false) {
       throwIfAbortSignalAborted(params.abortSignal);
+      if (preflight.deviceUnavailableReason || preflight.endReason === 'blocked') {
+        return {
+          status: 'skipped',
+          reason: preflight.deviceUnavailableReason ?? 'blocked',
+          errorMessage: preflight.errorMessage,
+        };
+      }
       console.warn('[AICallRuntime] incoming call preflight failed', {
         chatSessionId: params.chatSessionId,
         aiId: params.aiConfig.id,
@@ -203,7 +229,7 @@ export class AICallRuntimeService {
 
     const visibleMessages: ChatMessage[] = [];
 
-    const notificationSent = await sendAIIncomingCallNotification({
+    const notification = await sendAIIncomingCallNotification({
       callId: call.id,
       aiId: params.aiConfig.id,
       aiName: params.aiConfig.name,
@@ -214,16 +240,19 @@ export class AICallRuntimeService {
       ringDurationMs: INCOMING_CALL_RINGING_TIMEOUT_MS,
     });
 
-    if (!notificationSent) {
+    if (!notification.posted) {
       console.warn('[AICallRuntime] incoming call notification failed', {
         callId: call.id,
         chatSessionId: params.chatSessionId,
       });
       const failed = await this.failureRecorder.failExistingIncomingCall({
         call,
-        errorMessage: '系统通知发送失败，无法显示 AI 来电提示',
+        errorMessage: notification.status === 'banner_disabled'
+          ? '系统来电横幅已关闭，请检查来电横幅通知设置'
+          : '系统通知发送失败，无法显示 AI 来电提示',
         endReason: 'permissionDenied',
       });
+      this.publishIncomingPresentation(failed.call);
 
       return {
         status: 'failed',
@@ -259,7 +288,6 @@ export class AICallRuntimeService {
         visibleMessages: [],
       };
     }
-
     const connectingCall = await this.getCallRepository().updateSessionIfState(call.id, ['ringing', 'requested'], {
       state: 'connecting',
     });
@@ -268,6 +296,7 @@ export class AICallRuntimeService {
       if (!current) throw new Error(`Call ${call.id} disappeared while accepting`);
       return { call: current, visibleMessages: [] };
     }
+    this.publishIncomingPresentation(connectingCall);
     const activeCall = await this.connectCall(connectingCall);
     if (activeCall.state !== 'active') return { call: activeCall, visibleMessages: [] };
     await this.getCallRepository().appendEvent({
@@ -353,6 +382,7 @@ export class AICallRuntimeService {
       if (!current) throw new Error(`Call ${call.id} disappeared while rejecting`);
       return { call: current, visibleMessages: [] };
     }
+    this.publishIncomingPresentation(rejectedCall);
     await this.getCallRepository().appendEvent({
       callId: call.id,
       chatSessionId: call.chatSessionId,
@@ -396,7 +426,7 @@ export class AICallRuntimeService {
     const visibleMessages: ChatMessage[] = [];
     const preflight = await this.preflightCall(aiConfig, 'outgoing');
 
-    if (!preflight.ok) {
+    if (preflight.ok === false) {
       if (preflight.endReason === 'preflightFailed') {
         const missedCall = await this.failureRecorder.createMissedOutgoingCall({
           chatSessionId,
@@ -476,6 +506,11 @@ export class AICallRuntimeService {
       throw error;
     } finally {
       this.outgoingDecisions.delete(call.id);
+    }
+    const blockReason = await readPrivateCallBlockReason(call.aiAssistantId, 'outgoing');
+    if (blockReason !== null) {
+      const result = await this.endCall(call.id, 'blocked');
+      return { status: 'failed', ...result, errorMessage: blockReason };
     }
     if (decisionResult.success === false) {
       const errorMessage = decisionResult.errorMessage;
@@ -683,6 +718,7 @@ export class AICallRuntimeService {
       endReason: 'missedByUser',
     });
     if (!missedCall) return null;
+    this.publishIncomingPresentation(missedCall);
     await this.getCallRepository().appendEvent({
       callId: call.id,
       chatSessionId: call.chatSessionId,
@@ -765,6 +801,7 @@ export class AICallRuntimeService {
       };
     }
     this.clearActiveCallSnapshot(call.id);
+    this.publishIncomingPresentation(endedCall);
     // 终态先提交，再 abort 去电决策，取消消费者回读时不会看到仍在拨号的旧事实。
     this.outgoingDecisions.get(call.id)?.abort();
     try {
@@ -823,9 +860,15 @@ export class AICallRuntimeService {
 
   private async connectCall(call: CallSession): Promise<CallSession> {
     try {
+      if (await readPrivateCallBlockReason(call.aiAssistantId, call.direction)) {
+        return (await this.endCall(call.id, 'blocked')).call;
+      }
       await getCallRuntimeDependencies().native.execution.start(call);
       await refreshHostedCallMedia(call.id);
       await getCallRuntimeDependencies().native.audioPlayback.beginSession(call.id);
+      if (await readPrivateCallBlockReason(call.aiAssistantId, call.direction)) {
+        return (await this.endCall(call.id, 'blocked')).call;
+      }
       // AI/用户同意接听只领取连接流程；音频真正就绪后才提交接通时间和聊天占用标记。
       const connected = await this.getCallRepository().updateSessionIfState(call.id, ['connecting'], {
         state: 'active',
@@ -837,23 +880,18 @@ export class AICallRuntimeService {
         return current;
       }
       this.setActiveCallSnapshot(connected);
+      this.publishIncomingPresentation(connected);
       await refreshHostedCallMedia(call.id);
       return connected;
     } catch (error) {
-      try {
-        const current = await this.getCallRepository().getSessionById(call.id);
-        // 用户已挂断引起的激活取消不是故障；原生先收口的 runtimeError 仍需留下具体原因。
-        if (current && (!current.endedAt || current.endReason === 'runtimeError')) {
-          await appendCallErrorEvent({
-            callId: call.id,
-            text: `通话音频建立失败：${error instanceof Error ? error.message : String(error)}`,
-            payload: { type: 'nativeAudioSessionFailure' },
-          });
-        }
-      } finally {
-        // 错误记录失败也必须执行释放，不把持久化诊断放在资源释放的必经成功路径上。
-        await this.endCall(call.id, 'runtimeError');
-      }
+      // 原生音频等待可能因挂断而拒绝，结束操作返回的持久原因裁决是否属于故障。
+      const { call: endedCall } = await this.endCall(call.id, 'runtimeError');
+      if (endedCall.endReason !== 'runtimeError') return endedCall;
+      await appendCallErrorEvent({
+        callId: call.id,
+        text: `通话音频建立失败：${error instanceof Error ? error.message : String(error)}`,
+        payload: { type: 'nativeAudioSessionFailure' },
+      });
       throw error;
     }
   }

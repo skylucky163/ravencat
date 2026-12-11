@@ -15,8 +15,21 @@ export {
   ModernMcpClientAdapter,
 } from './modern/ModernMcpClientAdapter';
 export type { ModernMcpClientAdapterOptions } from './modern/ModernMcpClientAdapter';
-export { NegotiatingMcpClient } from './NegotiatingMcpClient';
-export type { NegotiatingMcpClientOptions } from './NegotiatingMcpClient';
+export {
+  beginMcpConnectionObservation,
+  getMcpConnectionFailure,
+  getMcpConnectionKey,
+  getMcpConnectionObservation,
+  getMcpConnectionObservationRevision,
+  MCP_CONNECTION_OBSERVATION_MAX_AGE_MS,
+  NegotiatingMcpClient,
+  subscribeMcpConnectionObservations,
+} from './NegotiatingMcpClient';
+export type {
+  McpConnectionObservationStatus,
+  McpVerifiedEndpoint,
+  NegotiatingMcpClientOptions,
+} from './NegotiatingMcpClient';
 export type {
   McpConnectionInfo,
   McpEndpointClass,
@@ -33,17 +46,10 @@ export type {
 } from './McpProtocolTypes';
 export { isSupportedMcpProtocolCombination } from './McpProtocolTypes';
 export {
-  classifyMcpProbeOutcome,
-  classifyProbeOutcome,
-  MCP_MODERN_PROTOCOL_VERSIONS,
-} from './ProbeClassifier';
-export type { ProbeClassifierContext, ProbeOutcome, ProbeVerdict } from './ProbeClassifier';
-export {
   assertNoMcpInternalNameCollision,
   assertValidToolInputSchema,
   buildMcpLocalToolName,
   computeMcpSchemaFingerprint,
-  findMcpNamespaceConflict,
   MCP_INPUT_SCHEMA_MAX_DEPTH,
   MCP_INPUT_SCHEMA_MAX_SERIALIZED_BYTES,
   sanitizeMcpToolName,

@@ -13,7 +13,6 @@ import type {
   AdoptExistingMediaAssetsResult,
   CommitAdoptedMediaAssetReferenceInput,
 } from './AdoptExistingMediaAssets';
-import type { MediaAssetCatalog } from './MediaAssetCatalog';
 import type { MediaAssetResolver, ResolvedMediaAsset } from './MediaAssetResolver';
 import type { PrepareMediaAssetBatch, PreparedMediaAssetBatch } from './PreparedMediaAssetBatch';
 import type {
@@ -23,7 +22,6 @@ import type {
 } from './MediaAssetLifecycle';
 
 export interface MediaAssetRuntimeDependencies {
-  catalog: MediaAssetCatalog;
   creator: CreateMediaAsset;
   adopter: AdoptExistingMediaAssets;
   resolver: MediaAssetResolver;
@@ -35,10 +33,6 @@ const mediaAssetRuntimeSlot = createRuntimeSlot<MediaAssetRuntimeDependencies>('
 
 export function configureMediaAssetRuntime(dependencies: MediaAssetRuntimeDependencies): void {
   mediaAssetRuntimeSlot.configure(dependencies);
-}
-
-export function getMediaAsset(assetId: string) {
-  return mediaAssetRuntimeSlot.get().catalog.getById(assetId);
 }
 
 export function createMediaAssetWithReference<T>(

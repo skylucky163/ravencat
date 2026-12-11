@@ -1,30 +1,29 @@
 package expo.modules.kimiphonenotifications
 
 import expo.modules.androidoverlayruntime.CallPresentationReturn
+import expo.modules.androidoverlayruntime.IncomingCallLaunchCover
 import android.app.Activity
-import android.app.KeyguardManager
+import android.content.ComponentName
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
 import org.junit.After
+import org.junit.Before
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.Implementation
-import org.robolectric.annotation.Implements
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33], shadows = [CallPresentationReturnTest.KeyguardShadow::class])
+@Config(sdk = [33])
 class CallPresentationReturnTest {
-  // 系统允许 null callback；Robolectric 自带 shadow 错误解引用它，设备边界在此替代。
-  @Implements(KeyguardManager::class)
-  class KeyguardShadow {
-    @Implementation
-    fun requestDismissKeyguard(activity: Activity, callback: KeyguardManager.KeyguardDismissCallback?) {}
-  }
-
   class TaskActivity : Activity() {
     var backgroundCount = 0
     override fun moveTaskToBack(nonRoot: Boolean): Boolean { backgroundCount++; return true }
@@ -33,8 +32,21 @@ class CallPresentationReturnTest {
   private val activities = mutableListOf<TaskActivity>()
   private fun mainActivity() = Robolectric.buildActivity(TaskActivity::class.java).get().also { activities.add(it) }
 
+  @Before
+  fun setup() {
+    val app = RuntimeEnvironment.getApplication()
+    val entry = ComponentName(app.packageName, TaskActivity::class.java.name)
+    val packages = shadowOf(app.packageManager)
+    packages.addActivityIfNotPresent(entry).exported = true
+    packages.addIntentFilterForActivity(entry, IntentFilter(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) })
+  }
+
   @After
-  fun cleanup() { activities.forEach { CallPresentationReturn.stopped(it) } }
+  fun cleanup() {
+    activities.forEach { CallPresentationReturn.stopped(it) }
+    IncomingCallLaunchCover.cancel()
+    NotificationStateStore.consumePendingResponses(RuntimeEnvironment.getApplication())
+  }
 
   @Test
   fun `in app calls preserve the foreground task`() {
@@ -67,36 +79,67 @@ class CallPresentationReturnTest {
     assertEquals(2, activity.backgroundCount)
   }
 
-  private fun incomingIntent(action: String) = Intent(RuntimeEnvironment.getApplication(), IncomingCallActivity::class.java)
+  private fun incomingIntent() = Intent(RuntimeEnvironment.getApplication(), IncomingCallOpenActivity::class.java)
     .putExtra("type", "ai-incoming-call")
     .putExtra("notificationId", "notification-call")
     .putExtra("callId", "incoming")
     .putExtra("aiName", "AI")
-    .putExtra("notificationAction", action)
+    .putExtra("notificationAction", "open")
 
   @Test
-  fun `foreground source is captured before the native shell covers the app`() {
+  fun `clicking the notification while in the app keeps the current task`() {
     val main = mainActivity()
     CallPresentationReturn.started(main)
-    val shell = Robolectric.buildActivity(IncomingCallActivity::class.java, incomingIntent("open")).create()
-    // 原生来电页已经盖住主界面，接听仍应保留进入前的来源。
-    CallPresentationReturn.stopped(main)
-    shell.newIntent(incomingIntent("accept"))
+    Robolectric.buildActivity(IncomingCallOpenActivity::class.java, incomingIntent()).create()
     CallPresentationReturn.leave("incoming", main)
     assertEquals(0, main.backgroundCount)
   }
 
   @Test
-  fun `native shell recreation preserves external source`() {
-    val controller = Robolectric.buildActivity(IncomingCallActivity::class.java, incomingIntent("open")).create()
-    val savedState = android.os.Bundle()
-    controller.saveInstanceState(savedState).destroy()
+  fun `opening externally keeps that source when the same banner is tapped again in the app`() {
+    Robolectric.buildActivity(IncomingCallOpenActivity::class.java, incomingIntent()).create()
     val main = mainActivity()
     CallPresentationReturn.started(main)
-    val restored = Robolectric.buildActivity(IncomingCallActivity::class.java, incomingIntent("open")).create(savedState)
-    restored.newIntent(incomingIntent("accept"))
+    Robolectric.buildActivity(IncomingCallOpenActivity::class.java, incomingIntent()).create()
     CallPresentationReturn.leave("incoming", main)
     assertEquals(1, main.backgroundCount)
     CallPresentationReturn.stopped(main)
+  }
+
+  @Test
+  fun `background launch covers the previous page until this call's frame or exit`() {
+    Robolectric.buildActivity(IncomingCallOpenActivity::class.java, incomingIntent()).create()
+    val main = Robolectric.buildActivity(TaskActivity::class.java).setup()
+    val activity = main.get()
+    val callPage = View(activity)
+    activity.setContentView(callPage)
+    val decor = activity.window.decorView as ViewGroup
+    val baseCount = decor.childCount
+    try {
+      IncomingCallLaunchCover.showBeforeWindowStart(activity)
+      assertEquals(baseCount + 1, decor.childCount)
+      IncomingCallLaunchCover.finishAfterDraw("old-call", callPage)
+      val looper = shadowOf(Looper.getMainLooper())
+      looper.idleFor(Duration.ofMillis(32))
+      assertEquals(baseCount + 1, decor.childCount)
+
+      IncomingCallLaunchCover.finishAfterDraw("incoming", callPage)
+      IncomingCallLaunchCover.finish("incoming")
+      IncomingCallLaunchCover.begin("incoming")
+      IncomingCallLaunchCover.showBeforeWindowStart(activity)
+      looper.idleFor(Duration.ofMillis(32))
+      assertEquals(baseCount + 1, decor.childCount)
+
+      IncomingCallLaunchCover.finishAfterDraw("incoming", callPage)
+      looper.idleFor(Duration.ofMillis(32))
+      assertEquals(baseCount, decor.childCount)
+
+      IncomingCallLaunchCover.begin("incoming")
+      IncomingCallLaunchCover.showBeforeWindowStart(activity)
+      CallPresentationReturn.leave("incoming", activity)
+      assertEquals(baseCount, decor.childCount)
+    } finally {
+      main.pause().stop().destroy()
+    }
   }
 }

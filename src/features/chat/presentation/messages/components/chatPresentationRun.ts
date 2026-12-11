@@ -65,11 +65,6 @@ export function resolvePresentationRunIdentity(
   return { key: null, source: null };
 }
 
-/** 便捷投影：只要 key。 */
-export function resolvePresentationRunKey(message: ChatMessage): string | null {
-  return resolvePresentationRunIdentity(message).key;
-}
-
 /** 该消息是否是"用户可见的 assistant 输出"（不含 reasoning / tool / system / user）。 */
 function isAssistantVisibleOutput(message: ChatMessage): boolean {
   return !message.isMe && ASSISTANT_OUTPUT_SENDER_TYPES.has(message.senderType);
@@ -78,18 +73,10 @@ function isAssistantVisibleOutput(message: ChatMessage): boolean {
 export interface PresentationRunTailFlags {
   /** 该 item 是否是该 run 中最后一个"用户可见 assistant 输出"。 */
   isAssistantOutputTail: boolean;
-  /** 该 item 是否是该 run 展示投影中的最后一个 item。 */
-  isRunTail: boolean;
 }
 
 /**
- * 为 run 计算出展示投影里的尾部归属。
- *
- * 语义区分（**不是同一个概念**）：
- * - `isAssistantOutputTail`：run 内最后一个用户可见 assistant 输出。
- *   Moon Kimi 操作栏、token footer 都挂在这里。
- * - `isRunTail`：run 内最后一个展示 item（可能是一条 reasoning / tool / system）。
- *   它表达"这个 run 的展示到此结束"，供后续需要 run 边界的能力使用。
+ * 将 Moon Kimi 操作栏与用量归到 run 内最后一个用户可见的助手输出。
  *
  * @param runMessages 已经按展示顺序排好序、且属于同一个 run 的消息列表。
  */
@@ -108,12 +95,9 @@ export function computePresentationRunTailFlags(
       break;
     }
   }
-  const runTail = runMessages[runMessages.length - 1];
-
   for (const message of runMessages) {
     flags.set(message, {
       isAssistantOutputTail: message === assistantOutputTail,
-      isRunTail: message === runTail,
     });
   }
   return flags;

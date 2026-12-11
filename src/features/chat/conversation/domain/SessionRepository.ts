@@ -1,4 +1,5 @@
 import type { DatabaseTransactionExecutor } from '@platform/persistence';
+import type { DirectChatBlock } from './DirectChatBlock';
 /** 定义聊天会话实体与仓储端口。 */
 
 /**
@@ -29,6 +30,7 @@ export interface ChatSession {
   visibleAfterMessageId: number | null;
   /** 只读取此时刻之后产生 / 追加的 CallEvent；null 表示从未清除过。 */
   visibleAfterAt: string | null;
+  block: DirectChatBlock;
 }
 
 /**
@@ -42,6 +44,13 @@ export interface ISessionRepository {
   resolveCanonicalConversationInTransaction(transaction: DatabaseTransactionExecutor, aiId: string, now: Date): Promise<ChatSession>;
   /** 按会话 ID 定位 canonical conversation；notification / recovery / turn 路径使用。 */
   getSession(sessionId: string): Promise<ChatSession | null>;
+  setBlockInTransaction(
+    transaction: DatabaseTransactionExecutor,
+    sessionId: string,
+    actor: 'user' | 'assistant',
+    blocked: boolean,
+    occurredAt: string,
+  ): Promise<boolean>;
   /** 原子删除全部消息、展示快照及重写版本，返回 commit 后需释放的媒体引用候选。 */
   clearConversationHistory(sessionId: string): Promise<string[]>;
   /**

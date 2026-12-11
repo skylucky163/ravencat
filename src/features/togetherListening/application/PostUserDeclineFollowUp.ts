@@ -101,6 +101,7 @@ export async function runPostUserDeclineFollowUp(
       disableThinking: aiConfig.disableThinking,
       reasoningEffort: aiConfig.reasoningEffort,
       maxTokens: aiConfig.maxTokens == null ? aiConfig.maxTokens : Math.max(aiConfig.maxTokens, 300),
+      maxTokensField: aiConfig.maxTokensField,
       systemPrompt: promptPack.systemPrompt,
     });
     const response = await client.chat(promptPack.modelMessages, {

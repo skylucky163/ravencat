@@ -33,6 +33,16 @@ const omitted = key => ({ key, title: key, content: '', required: false, status:
 factory.resolveUserIdentity = async () => ({ displayName: '枫渡', source: 'profile', profile: null });
 const history = [{ role: 'user', content: '先前的真实用户输入' }, { role: 'assistant', content: '先前回复' },
   { role: 'user', content: '最后一条真实用户发言，应用触发时也不能被删除' }];
+const unreadMail = { total: 1, messages: [{ id: 85, subject: 'AI 私信主题' }] };
+const queriedMailboxes = [];
+const { renderHostPromptProviderBlock: renderMail } = load('src/host/prompt/providers/HostPromptProviderRegistry.ts', {
+  '../catalog': { promptCatalog: { getById: () => ({ contentKind: 'provider', providerId: 'mail.social_inbox' }) } },
+  '../PromptPackBlockFactory': { promptPackBlockFactory: factory },
+  '@features/mail': { listAssistantUnreadMail: async assistantId => {
+    queriedMailboxes.push(assistantId);
+    return assistantId === 'self' ? unreadMail : { total: 0, messages: [] };
+  } },
+});
 const { promptPackAssembler: assembler } = load('src/host/prompt/PromptPackAssembler.ts', {
   '@features/companion': { loadAIScheduleContext: async () => '- 测试日程结果：错过任务已跳过，不补跑。' },
   './PromptPackBlockFactory': { promptPackBlockFactory: factory },
@@ -42,7 +52,8 @@ const { promptPackAssembler: assembler } = load('src/host/prompt/PromptPackAssem
     loadGroupSummaryContext: async () => ({ messages: history, summaryContent: '群摘要' }),
     loadBackgroundContext: async () => '跨会话背景', loadRecentMessages: async () => history,
   } },
-  './providers': { renderHostPromptProviderBlock: async (id, { params }) => {
+  './providers': { renderHostPromptProviderBlock: async (id, { params, scenario }) => {
+    if (id === 'context.mail_social_inbox') return renderMail(id, { params, scenario });
     if (id === 'context.assistant_nickname') return factory.createAssistantNicknameBlock(params.aiConfig.id);
     if (id === 'context.host_cooldown') return factory.createHostCooldownBlock(params.aiConfig);
     if (id === 'context.group_chat') return factory.createGroupChatContextBlock(params.runtimeContext);
@@ -100,10 +111,26 @@ const regenerated = await assembler.assembleChatPromptPack({ ...params,
 assert.doesNotMatch(regenerated.dynamicSystemPrompt, /错过任务已跳过/, '显式重写不消费新的日程交接');
 // 单聊、群聊与应用触发的本轮状态必须遵循中心顺序，不能被旧预设的排序数值覆盖。
 for (const pack of [chat, group, ledger, autonomous]) {
+  const mailBlock = pack.blocks.find(block => block.key === 'mail_social_inbox');
+  assert.deepEqual(JSON.parse(mailBlock.content.split('\n')[1]), unreadMail);
+  assert.equal(pack.omitHttpDiagnosticBodies, true);
+  assert.doesNotMatch(pack.stableSystemPrompt, /AI 私信主题/u);
+  assert.ok(pack.modelMessages.some(message => message.role === 'system' && message.content.includes(mailBlock.content)));
+  assert.ok(pack.dynamicSystemPrompt.indexOf('【未读邮件】') < pack.dynamicSystemPrompt.indexOf('【本轮交互环境】'));
   const stateKeys = ['interaction_environment', 'host_cooldown', 'time_awareness'];
   assert.deepEqual(pack.blocks.filter(block => stateKeys.includes(block.key)).map(block => block.key), stateKeys,
     `${pack.scenario} 应先读环境和当前身份，再读当前时间`);
 }
+const emptyMailbox = await assembler.assembleChatPromptPack({ ...params, aiConfig: { ...params.aiConfig, id: 'other' } });
+assert.deepEqual(queriedMailboxes.slice(-1), ['other']);
+assert.doesNotMatch(emptyMailbox.dynamicSystemPrompt, /未读邮件|AI 私信主题/u);
+assert.equal(emptyMailbox.omitHttpDiagnosticBodies, undefined);
+const priorQueries = queriedMailboxes.length;
+const mailReply = await assembler.assembleChatPromptPack({ ...params, runtimeContext: {
+  triggerSource: 'mail', mail: { history: [], userBlockedAssistant: false, assistantBlockedUser: false },
+} });
+assert.equal(queriedMailboxes.length, priorQueries, '用户寄信的回信回合不查询其他 AI 的未读来信');
+assert.doesNotMatch(mailReply.dynamicSystemPrompt, /未读邮件/u);
 // 真实 Wallet 入口只交付账目资料，Host 网关保留应用触发来源。
 let walletRequest;
 const { createWalletChatReplyGateway } = load('src/host/composition/createWalletChatReplyGateway.ts', {
@@ -150,6 +177,19 @@ const resolvedAssembler = load('src/host/prompt/ResolvedPromptPackAssembler.ts',
   './DeviceBatteryPromptBlock': { createDeviceBatteryPromptBlocks: async () => [] },
 });
 const closedPack = await resolvedAssembler.assembleResolvedChatPromptPack(params);
+const { AUTONOMOUS_SILENT_REPLY } = load('src/features/chat/reply/application/AutonomousReplyContract.ts');
+const { buildChatReplyDeclinePromptBlock } = load('src/features/chat/reply/application/ReplyTaskPromptBlocks.ts');
+const canDeclinePack = await resolvedAssembler.assembleResolvedChatPromptPack({ ...params,
+  additionalBlocks: [buildChatReplyDeclinePromptBlock()],
+});
+const hasDeclineInstruction = pack => pack.modelMessages.some(message =>
+  message.role === 'system' && message.content.includes(AUTONOMOUS_SILENT_REPLY));
+assert.equal(hasDeclineInstruction(canDeclinePack), true, '选择不回复的指令必须进入实际发给模型的消息');
+const ledgerDeclinePack = await resolvedAssembler.assembleResolvedLedgerPromptPack({ ...params,
+  additionalBlocks: [buildChatReplyDeclinePromptBlock('ledger.reply')],
+});
+assert.equal(hasDeclineInstruction(ledgerDeclinePack), true, '记账自动回复可以成功静默');
+assert.equal(hasDeclineInstruction(closedPack), false, '没有待回输入的召唤不应收到单聊静默指令');
 assert.equal(closedPack.blocks.some((block) => block.content.includes(paragraphOverride)), false);
 assert.equal(closedPack.blocks.some((block) => block.content.includes(actionOverride)), false);
 actionDescriptionEnabled = true;

@@ -578,14 +578,14 @@ function asset(overrides = {}) {
     null,
   );
 
-  const { PersistentMediaAssetBacking } = loadTypeScriptModuleWithMocks(
+  const { PersistentAssetBacking } = loadTypeScriptModuleWithMocks(
     'src/features/media/infrastructure/PersistentMediaAssetBackings.ts',
     {
       '../application/MediaAssetBacking': mediaAssetBackingModule,
     },
   );
   await assert.rejects(
-    new PersistentMediaAssetBacking({ resolveAssetStorageKey: async () => null })
+    new PersistentAssetBacking('persistent-media', { resolveAssetStorageKey: async () => null })
       .resolve('chat/images/missing.png'),
     MediaAssetBackingNotFoundError,
   );

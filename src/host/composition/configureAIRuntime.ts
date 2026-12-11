@@ -21,6 +21,7 @@ import {
   resolveCanonicalConversation,
   upsertCallTimelineEntry,
   conversationKeyOfDirect,
+  getDirectChatBlock,
 } from '@features/chat';
 import { recordAssistantNicknameChangeInTransaction, recordAssistantRecycleLifecycleInTransaction, resolveChatImageModelInput,
   suspendAssistantChatInTransaction, purgeAssistantChatInTransaction, abortGroupSpeechTasks,
@@ -29,7 +30,8 @@ import { recordAssistantNicknameChangeInTransaction, recordAssistantRecycleLifec
 } from '@features/chat/composition';
 import { purgeAssistantMomentsInTransaction } from '@features/moments/composition';
 import { getConversationTurnCoordinator } from '../runtime/ConversationTurnCoordinator';
-import { startHostRelationshipReplyExecution, dismissConversationNotifications } from '@platform/device';
+import { startHostRelationshipReplyExecution, dismissConversationNotifications, resizeVisionImageDataUrl } from '@platform/device';
+import { configureVisionRequestImageResizer } from '@platform/ai';
 import { purgeAssistantSchedulesInTransaction } from '@features/companion/composition';
 import {
   callAudioPlayback,
@@ -115,9 +117,12 @@ export function configureAIRuntime(): void {
     notifyAssistantVoiceModelsChanged();
     notifyTranslationModelsChanged();
   });
+  // 视觉请求缩放的执行能力属于设备层，请求组装只声明接口限制。
+  configureVisionRequestImageResizer((command, signal) => resizeVisionImageDataUrl(command, signal));
   configureCallBackgroundRuntime(callBackgroundRepository);
   configureCallRingtoneRuntime(callRingtoneRepository);
   configureCallRuntimeDependencies({
+    getPrivateContactBlock: getDirectChatBlock,
     agent: {
       run: runHostAgent,
       prepareTools: async (aiConfig) => {
@@ -173,6 +178,7 @@ export function configureAIRuntime(): void {
         disableThinking: assistant.disableThinking,
         reasoningEffort: assistant.reasoningEffort,
         maxTokens: assistant.maxTokens,
+        maxTokensField: assistant.maxTokensField,
         privateContextPrimaryLimit: assistant.privateContextPrimaryLimit,
         privateContextSecondaryLimit: assistant.privateContextSecondaryLimit,
         groupContextPrimaryLimit: assistant.groupContextPrimaryLimit,

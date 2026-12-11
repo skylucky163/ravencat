@@ -23,7 +23,6 @@ export async function deleteChatMessage(messageId: number): Promise<number[]> {
 
       const idsToDelete = new Set<number>([messageId]);
 
-      // 如果删除的是正文消息且有 logicalMessageId，检查是否是该批次最后一条正文
       if (target.logicalMessageId && target.senderType === 'assistant') {
         const related = await dependencies.messages.getMessagesByLogicalMessageId(
           target.sessionId,
@@ -31,12 +30,10 @@ export async function deleteChatMessage(messageId: number): Promise<number[]> {
           transaction,
         );
 
-        // 该批次下除当前消息外，是否还有其他正文消息
         const remainingSegments = related.filter(
           (m) => m.id !== target.id && m.senderType === 'assistant'
         );
 
-        // 如果这是最后一条正文，连带删除思维链
         if (remainingSegments.length === 0) {
           const reasoning = related.find((m) => m.senderType === 'reasoning');
           if (reasoning) {
@@ -48,7 +45,8 @@ export async function deleteChatMessage(messageId: number): Promise<number[]> {
       // 引用候选由删除原语从同一事务的实际 rows 收集，联删 reasoning 也不能漏掉引用。
       const deleted = await dependencies.messages.deleteMessagesWithMediaCandidatesInTransaction(
         transaction,
-        [...idsToDelete]
+        [...idsToDelete],
+        { replyVersions: 'selected' },
       );
       const latest = await dependencies.messages.getLatestPreviewMessageInTransaction(transaction, target.sessionId);
       const preview = latest ? buildSessionPreviewTextFromMessage(latest) : '';

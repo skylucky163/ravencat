@@ -293,6 +293,7 @@ assertContains(
 
 function createResetHarness({
   quiesceFailure = null,
+  clearVoiceRecording = async () => {},
   asyncStorageFailure = null,
   mediaFailure = null,
   speechFailure = null,
@@ -346,7 +347,10 @@ function createResetHarness({
             throw speechFailure;
           }
         },
-        clearVoiceRecordingDataForFactoryReset: async () => record('voiceRecordingCache'),
+        clearVoiceRecordingDataForFactoryReset: async () => {
+          record('voiceRecordingCache');
+          await clearVoiceRecording();
+        },
       },
       '@features/chat/composition': {
         clearSessionTimelineCache: () => record('timeline'),
@@ -431,16 +435,24 @@ function createResetHarness({
   assert.equal(calls.includes('deviceControlResume'), true, '失败后也必须释放 command gate');
 }
 
-// 原生清理失败必须先抛错，阻止 clearDB
 {
-  const flow = resetFacade.slice(
-    resetFacade.indexOf('export async function resetApplicationData'),
-  );
-  const abort = flow.indexOf('throwCleanupFailures(');
-  const clearDb = flow.indexOf('clearDB()');
-  if (abort < 0 || clearDb < 0 || abort >= clearDb) {
-    errors.push('原生清理失败时必须先抛错阻止 clearDB');
-  }
+  const started = Promise.withResolvers();
+  const cleanup = Promise.withResolvers();
+  const { calls, resetApplicationData: runReset } = createResetHarness({
+    clearVoiceRecording: () => {
+      started.resolve();
+      return cleanup.promise;
+    },
+  });
+
+  const reset = runReset();
+  await started.promise;
+  assert.equal(calls.includes('clearDB'), false, '录音清理完成前不得清空数据库');
+  const rejected = assert.rejects(reset, /voice recording cleanup failed/);
+  cleanup.reject(new Error('voice recording cleanup failed'));
+  await rejected;
+  assert.equal(calls.includes('clearDB'), false, '录音清理失败时不得清空数据库');
+  assert.equal(calls.includes('deviceControlResume'), true, '失败后也必须释放 command gate');
 }
 
 // clearDB 之后的独立清理必须全部尝试：任何一项失败都不能跳过其余清理。
@@ -550,12 +562,6 @@ assertContains(
   voiceAudioModule,
   'File(context.cacheDir, "voice-message").deleteRecursively()',
   '恢复出厂必须删除原生 voice-message 录音 cache',
-);
-
-assertContains(
-  voiceAudioModule,
-  'recordingSessionId?.let { stopRecording(it, true) }',
-  '删除原生录音 cache 前必须先结束活动录音',
 );
 
 assertContains(

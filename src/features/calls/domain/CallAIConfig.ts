@@ -14,6 +14,7 @@ export interface CallAIConfig {
   disableThinking?: boolean;
   reasoningEffort?: import('@platform/ai').ReasoningEffort;
   maxTokens?: number | null;
+  maxTokensField?: import('@platform/ai').MaxTokensField | null;
   /** 单聊上下文作为主场时的可见条数；缺失时由共享默认常量兜底。 */
   privateContextPrimaryLimit?: number;
   /** 单聊上下文作为客体注入时的可见条数；缺失时由共享默认常量兜底。 */

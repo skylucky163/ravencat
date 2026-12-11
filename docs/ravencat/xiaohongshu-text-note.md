@@ -51,7 +51,7 @@ Legacy adapter 在失败时只向模型投影 `error` 文本，所以页面事�
 
 部分机型与版本适配。内部设备条件为 vivo V2244A、1080×2400、480dpi、默认字号；外部说明不展示这些参数。已采集的小红书版本为 9.51.0 和 9.52.0，仅作维护记录，不设置精确版本、最低版本或未来版本范围。页面变化后更新本适配，不建设多版本策略或通用坐标执行器。
 
-Phone Tools 持有主理身份、单项权限、星标和 Protected Apps 准入；Registry 是唯一工具执行入口。原生适配借用 Device Observer 的同一窗口事实和无障碍服务，后台执行继续由现有 Agent run 宿主持有，不新增永久保活或 Overlay 依赖。
+Phone Tools 持有主理身份、单项权限、星标和 Protected Apps 准入；Registry 是唯一工具执行入口。原生适配复用 assistant-core 的同一套窗口事实与无障碍实现，按当前无障碍 Provider 在内置服务进程内执行或经独立助手跨进程转发（见[无障碍助手](accessibility-assistant.md)），后台执行继续由现有 Agent run 宿主持有，不新增永久保活或 Overlay 依赖。
 
 ## 发布凭据
 

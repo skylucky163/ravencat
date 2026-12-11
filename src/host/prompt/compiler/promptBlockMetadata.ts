@@ -24,6 +24,7 @@ const BLOCK_METADATA: Partial<Record<PromptPackBlock['key'], PromptBlockMetadata
   tool_context_explanation: { definitionId: 'context.tool_explanation', slot: 'capabilities', protection: 'locked' },
   agent_registry_summary: { definitionId: 'context.agent_registry', slot: 'user_rules', protection: 'overridable' },
   moments_social_inbox: { definitionId: 'context.moments_social_inbox', slot: 'dynamic_context', protection: 'locked' },
+  mail_social_inbox: { definitionId: 'context.mail_social_inbox', slot: 'dynamic_context', protection: 'locked' },
   assistant_nickname: { definitionId: 'context.assistant_nickname', slot: 'persona', protection: 'locked' },
   interaction_environment: { definitionId: 'context.interaction_environment', slot: 'dynamic_context', protection: 'locked' },
   application_trigger: { definitionId: 'context.application_trigger', slot: 'dynamic_context', protection: 'locked' },

@@ -60,6 +60,7 @@ const recycling = load('node_modules/@shopify/flash-list/src/recyclerview/hooks/
 });
 const expansion = load('src/features/chat/presentation/messages/components/reasoningExpansionState.ts', {
   react: React, '@shopify/flash-list': recycling,
+  '@platform/device': { releaseTextSelectionFocus: async () => {} },
 });
 const base = { react: React, 'react-native': native, '@shared/theme': themeApi };
 const styles = load(`${bubbleDir}styles.ts`, {
@@ -82,11 +83,15 @@ const quote = load(`${bubbleDir}ReplyQuote.tsx`, {
   '../components/chatMediaResolutionCache': { ChatMediaResolutionCacheContext: React.createContext(null) },
   './VoiceMessageCard': stub('Voice'),
 });
+const renderUtils = load('src/features/chat/presentation/messages/components/chatMessageRenderUtils.ts', {
+  './chatActionGrouping': {},
+});
 const contents = load(`${bubbleDir}MessageBubbleContent.tsx`, {
   './selectableMarkdownRenderer': { createSelectableMarkdownRenderer: () => () => null },
+  '../components/chatMessageRenderUtils': renderUtils,
   ...base, './styles': styles, './AttachmentCard': stub('Attachment'),
   '@shopify/flash-list': { useMappingHelper: () => ({ getMappingKey: (id) => id }) },
-  'react-native-markdown-renderer': { __esModule: true, default: 'Markdown', MarkdownIt: () => ({}), hasParents: () => false },
+  'react-native-markdown-renderer': { __esModule: true, default: 'Markdown', MarkdownIt: () => ({}) },
 });
 let skinSnapshot = { user: null, ai: null };
 const skinDrawing = load('src/features/chat/appearance/presentation/BubbleSkinDrawing.tsx', {
@@ -98,12 +103,11 @@ const decorations = load('src/features/chat/appearance/presentation/BubbleDecora
   ...base, 'react-native-gesture-handler': {},
   '../application/ChatBubbleSkinRuntime': { reportBubbleSkinLoadError: () => {} },
 });
-const Bubble = load(`${bubbleDir}index.tsx`, {
+const MessageBubble = load(`${bubbleDir}index.tsx`, {
   '../../../appearance/presentation/BubbleDecorationLayer': decorations,
   '../../../appearance/presentation/useChatBubbleSkins': { useChatBubbleSkins: () => skinSnapshot },
   '../../../appearance/presentation/BubbleSkinDrawing': skinDrawing,
   '../components/reasoningExpansionState': expansion,
-  '@platform/device': { releaseTextSelectionFocus: async () => {} },
   ...base, './styles': styles, './PaperNoteMessageFrame': frame, './ReplyQuote': quote,
   './MessageBubbleContent': contents, './Avatar': { Avatar: 'Avatar' },
   './TokenInfo': { TokenInfo: () => null }, './ReasoningHeader': { ReasoningHeader: 'Reasoning' },
@@ -112,9 +116,19 @@ const Bubble = load(`${bubbleDir}index.tsx`, {
   '../components/SharedChatRecordView': stub('SharedRecord'),
   '../components/ChatCodeCard': stub('CodeCard'),
   '../../../messages/domain/ChatCodeBlock': load('src/features/chat/messages/domain/ChatCodeBlock.ts'),
-  './layoutProbe': { isLayoutProbeEnabled: () => false },
+  '../components/chatMessageRenderUtils': renderUtils,
   '@shopify/flash-list': recycling,
 }).default;
+function Bubble(props) {
+  const renderState = renderUtils.buildMessageBubbleRenderState({
+    ...props,
+    attachments: props.attachments ?? [],
+    hasReplyQuote: Boolean(props.replyQuote),
+    isSharedRecord: Boolean(props.sharedRecord || props.sharedMoment),
+    isToolStatusMessage: false,
+  });
+  return React.createElement(MessageBubble, { ...props, renderState });
+}
 const Card = load('src/features/chat/presentation/messages/components/TogetherListeningActivityCard.tsx', {
   ...base, '@shared/ui': { showAppDialog: () => {} }, 'lucide-react-native': { Headphones: 'Headphones' },
   '../MessageBubble/Avatar': { Avatar: 'Avatar' }, '../MessageBubble/PaperNoteMessageFrame': frame,
@@ -201,6 +215,37 @@ for (theme of themes) {
     assert.ok(text(renderer, '枫渡：'));
     assert.equal(renderer.root.findAllByType('Avatar').length, 0);
   }
+  act(() => renderer.unmount());
+}
+
+for (theme of themes) {
+  let retryCount = 0;
+  const props = {
+    messageId: 1, text: '用户正文\n第二行', isMe: true, senderType: 'user',
+    onRetry: () => { retryCount++; }, onPreviewFile: () => {},
+  };
+  const renderer = render(Bubble, { ...props, messageStatus: 'failed' });
+  const retryButtons = () => renderer.root.findAllByType('Pressable').filter(
+    node => node.props.accessibilityLabel === '重新发送消息',
+  );
+  assert.equal(retryButtons().length, 1, `${theme.id} 发送失败应显示可操作的重发按钮`);
+  if (theme.id === 'paper-note') {
+    const retryButton = retryButtons()[0];
+    const retryStyle = flatten(retryButton.props.style);
+    const rowStyle = flatten(retryButton.parent.props.style);
+    const [content, trailingAccessory] = retryButton.parent.children;
+    assert.equal(rowStyle.flexDirection, 'row', '纸条正文与红点应在同一行排列');
+    assert.equal(retryStyle.position, 'relative', '纸条红点应跟随正文布局');
+    assert.equal(retryStyle.right, undefined, '纸条红点不应贴到屏幕右边缘');
+    assert.equal(retryStyle.marginLeft, theme.spacing.sm, '红点与正文之间保留间距');
+    assert.equal(trailingAccessory, retryButton, '红点应紧跟在用户正文后面');
+    assert.ok(content.findAllByType('Text').some(node => [node.props.children].flat().join('') === props.text),
+      '红点前一个元素应是完整用户正文');
+  }
+  act(() => retryButtons()[0].props.onPress());
+  assert.equal(retryCount, 1);
+  act(() => renderer.update(themedElement(Bubble, { ...props, messageStatus: 'sent' })));
+  assert.equal(retryButtons().length, 0, `${theme.id} 发送成功后应移除重发按钮`);
   act(() => renderer.unmount());
 }
 
@@ -474,7 +519,7 @@ act(() => livePreview.unmount());
 // 编辑页的单条预览必须能独立挂载真实 MessageBubble，所需上下文由预览自己持有。
 const editorStyles = load('src/features/chat/appearance/presentation/BubbleSkinEditor.styles.ts', base);
 const { BubbleSkinPreview } = load('src/features/chat/appearance/presentation/BubbleSkinPreview.tsx', {
-  ...base, '../../presentation/messages/MessageBubble': { __esModule: true, default: Bubble },
+  ...base, '../../presentation/messages/MessageBubble': { __esModule: true, default: MessageBubble },
   '../../presentation/messages/components/reasoningExpansionState': expansion,
   './BubbleSkinEditor.styles': editorStyles,
 });

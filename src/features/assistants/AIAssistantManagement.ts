@@ -142,24 +142,17 @@ export function subscribeAssistantLifecycleChanged(listener: (event: AssistantLi
   return () => assistantLifecycleListeners.delete(listener);
 }
 
-export async function createAIAssistant(aiAssistant: AIProfile): Promise<AIProfile> {
+export async function createAIAssistant(aiAssistant: AIProfile): Promise<void> {
   const insertedAI = await aiAssistantRepository.insert(aiAssistant);
 
   try {
-    const conversation = await requireAssistantRuntimeGateway()
-      .resolveCanonicalConversation(insertedAI.id);
-    return {
-      ...insertedAI,
-      canonicalConversationId: conversation.id,
-      lastTime: conversation.lastTime || insertedAI.lastTime,
-    };
+    await requireAssistantRuntimeGateway().resolveCanonicalConversation(insertedAI.id);
   } catch (error) {
     // 创建会话失败后回滚这条 AI 行：它的头像引用随行一起消失，候选由删除事务给出。
     const { mediaAssetCandidates } = await aiAssistantRepository.delete(insertedAI.id);
     await releaseMediaAssetCandidates(mediaAssetCandidates);
     throw error;
   }
-
 }
 
 export async function updateAIModelSettings(aiId: string, settings: AIModelSettingsUpdate): Promise<AIProfile> {

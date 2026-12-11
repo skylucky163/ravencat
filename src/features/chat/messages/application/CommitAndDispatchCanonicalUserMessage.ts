@@ -13,6 +13,7 @@ import {
 } from './ChatMessageRuntime';
 
 export interface CommitAndDispatchCanonicalUserMessageParams {
+  retryBlockedMessageId?: number;
   requestReply?: boolean;
   message: CreateMessageInput;
   precedingMessages?: readonly CommitMessageInput[];
@@ -46,7 +47,8 @@ export async function commitAndDispatchCanonicalUserMessage(
   let committedUserMessages: ChatMessage[] = [];
   const requestReply = params.requestReply ?? !params.aiConfig.manualReply;
   try {
-    const { message, messages, supersededRunId } = await commitCanonicalUserMessage({
+    const { message, messages, supersededRunId, blocked } = await commitCanonicalUserMessage({
+      retryBlockedMessageId: params.retryBlockedMessageId,
       requestReply,
       repository: params.repository,
       message: params.message,
@@ -58,6 +60,7 @@ export async function commitAndDispatchCanonicalUserMessage(
     });
     committedUserMessage = message;
     committedUserMessages = messages;
+    if (blocked) return { userMessage: message, userMessages: messages, success: false, error: '当前处于拉黑状态，消息未送达' };
 
     logTurnTimeline('user_message_committed', {
       sessionId: message.sessionId,

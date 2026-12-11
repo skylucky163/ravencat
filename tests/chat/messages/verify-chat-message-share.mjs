@@ -8,12 +8,14 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import ts from 'typescript';
 import { chatReplyVersionSql, chatMessageMutations, installChatTimelineSchema } from '../../helpers/chat-timeline-fixture.mjs';
+import { SCHEMAS } from '../../helpers/sqlite-bootstrap-fixture.mjs';
 
 
 const require = createRequire(import.meta.url);
 const db = new DatabaseSync(':memory:');
 db.exec(`CREATE TABLE chat_conversations (id TEXT PRIMARY KEY, kind TEXT);
-  CREATE TABLE sessions (id TEXT PRIMARY KEY, last_message TEXT, last_time TEXT, visible_after_message_id INTEGER, updated_at TEXT);
+  CREATE TABLE sessions (id TEXT PRIMARY KEY, last_message TEXT, last_time TEXT, visible_after_message_id INTEGER, updated_at TEXT,
+    ${SCHEMAS.sessions.match(/blocked_by_(?:user|assistant)_at TEXT/g).join(', ')});
   CREATE TABLE group_chats (id TEXT PRIMARY KEY, last_message TEXT, last_time TEXT, last_message_id INTEGER, updated_at TEXT);
   CREATE TABLE media_assets (id TEXT PRIMARY KEY);
   CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, text TEXT, sender_type TEXT,

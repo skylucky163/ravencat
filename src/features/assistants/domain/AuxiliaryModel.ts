@@ -22,6 +22,7 @@ export interface AuxiliaryModelConfig {
   temperature: number | null;
   topP: number | null;
   maxTokens: number | null;
+  maxTokensField: import('@platform/ai').MaxTokensField | null;
   metadataJson: string | null;
   createdAt: string;
   updatedAt: string;
@@ -37,6 +38,7 @@ export interface CreateAuxiliaryModelConfigInput {
   temperature?: number | null;
   topP?: number | null;
   maxTokens?: number | null;
+  maxTokensField?: import('@platform/ai').MaxTokensField | null;
   metadataJson?: string | null;
   createdAt?: string;
 }
@@ -51,5 +53,6 @@ export interface UpdateAuxiliaryModelConfigInput {
   temperature?: number | null;
   topP?: number | null;
   maxTokens?: number | null;
+  maxTokensField?: import('@platform/ai').MaxTokensField | null;
   metadataJson?: string | null;
 }

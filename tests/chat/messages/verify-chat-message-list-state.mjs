@@ -660,7 +660,6 @@ function userMessage(id = 20) {
     '../../../messages/domain/ChatMessageSelection': loadModule('src/features/chat/messages/domain/ChatMessageSelection.ts', () => metadata),
     '../../../messages/domain/DeepSeekImport': loadModule('src/features/chat/messages/domain/DeepSeekImport.ts'),
     './chatMessageRenderUtils': renderUtils,
-    '../MessageBubble/layoutProbe': { createLayoutProbeCellRenderer: () => undefined },
     './togetherListeningCardViewModel': togetherListening,
     './chatMessagePresentation': presentation,
     './chatToolStatusPresentation': toolStatus,
@@ -1168,14 +1167,16 @@ function userMessage(id = 20) {
   props = { sessionId: rewriteSession, messages: [originalReply], onPreviewFile: () => {} };
   act(() => { renderer = create(React.createElement(List, props)); });
   update({ regeneration: rewrite });
-  assert.deepEqual(messageData().map(item => item.msg.text), ['原回复'], '启动时原气泡留在原位');
+  assert.deepEqual(messageData(), [], '点击重写即整轮退出，原回复如同不存在');
   update({ regeneration: { sourceRunId: null, versionedRunIds: [] } });
-  assert.equal(versionTransitions, 0, '首字前失败无需切换或播放过渡');
+  assert.deepEqual(messageData().map(item => item.msg.text), ['原回复'], '首字前失败恢复原版');
+  assert.equal(versionTransitions, 0, '隐藏与恢复都不是版本交接，不播放过渡');
   update({ regeneration: rewrite });
+  assert.deepEqual(messageData(), [], '再次重写仍先隐藏原版');
   const delivered = { runId: 'rewrite', sequence: 1, stepIndex: 1, kind: 'assistant', status: 'streaming',
     text: '已显示的半句', createdAt: originalReply.createdAt, time: '12:00', clientMessageId: 'agent-timeline:rewrite:1:0' };
   act(() => transientStore.applyAgentTransientTimelineSnapshots({ sessionId: rewriteSession, snapshots: [delivered] }));
-  assert.deepEqual(messageData().map(item => item.msg.text), ['已显示的半句'], '新正文与旧版在同一次渲染交接');
+  assert.deepEqual(messageData().map(item => item.msg.text), ['已显示的半句'], '新正文逐段接替原位置');
   assert.equal(versionTransitions, 1);
   const sealedReply = { ...originalReply, id: 9501, turnRunId: 'rewrite', text: delivered.text, clientMessageId: delivered.clientMessageId };
   update({ messages: [sealedReply], regeneration: { sourceRunId: null, versionedRunIds: ['rewrite'] } });
@@ -1205,4 +1206,8 @@ function userMessage(id = 20) {
   act(() => renderer.unmount());
   flushFrames();
 }
+// 表格文本必须走 Markdown：判断逻辑与气泡层同源，避免列表路径漏渲染。
+const tableText = '| 表头甲 | 表头乙 |\n| --- | --- |\n| 内容甲 | 内容乙 |';
+assert.equal(renderUtils.shouldRenderMarkdownText(tableText), true, '表格文本在列表路径也必须启用 Markdown');
+assert.equal(renderUtils.shouldRenderMarkdownText('普通正文'), false, '纯文本不应被误判为 Markdown');
 console.log('Chat message list state verification passed.');

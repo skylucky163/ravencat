@@ -48,7 +48,6 @@ internal object NotificationStateStore {
   private const val KEY_CONVERSATION_KEY_MIGRATED = "conversation_key_migrated"
   private const val KEY_LEGACY_MERGED_CLEARED = "legacy_merged_notifications_cleared"
   private const val KEY_TOGETHER_DISMISSED_ACTIVITY_ID = "together_dismissed_activity_id"
-  private const val KEY_TOGETHER_DIAGNOSTICS = "together_diagnostics"
   private const val KEY_TOGETHER_CURRENT_ACTIVITY_ID = "together_current_activity_id"
   private const val MAX_CHILDREN = 8
   private const val MAX_PENDING_RESPONSES = 30
@@ -230,24 +229,6 @@ internal object NotificationStateStore {
     prefs(context).edit().remove(KEY_TOGETHER_CURRENT_ACTIVITY_ID).apply()
   }
 
-  fun recordTogetherListeningDiagnostics(context: Context, diagnostics: Map<String, Any?>) {
-    val value = JSONObject().apply {
-      diagnostics.forEach { (key, item) -> putNullable(key, item) }
-    }
-    check(prefs(context).edit().putString(KEY_TOGETHER_DIAGNOSTICS, value.toString()).commit()) {
-      "无法保存 Together Listening 通知诊断"
-    }
-  }
-
-  fun readTogetherListeningDiagnostics(context: Context): Map<String, Any?> {
-    val raw = prefs(context).getString(KEY_TOGETHER_DIAGNOSTICS, null) ?: return emptyMap()
-    return try {
-      JSONObject(raw).toResponseMap()
-    } catch (_: RuntimeException) {
-      emptyMap()
-    }
-  }
-
   /** 恢复出厂：清空全部原生通知状态，包括 pending response 与 diagnostics。 */
   fun clearAllForFactoryReset(context: Context) {
     check(prefs(context).edit().clear().commit()) {
@@ -350,7 +331,6 @@ internal object NotificationStateStore {
     sessionId: String?,
     shown: Boolean,
     error: String?,
-    fullScreenIntentAllowed: Boolean? = null,
     incomingCallChannelImportance: Int? = null,
     incomingCallChannelLockscreenVisibility: Int? = null,
     notificationsEnabled: Boolean? = null,
@@ -362,8 +342,6 @@ internal object NotificationStateStore {
       .putString("${prefix}aiId", aiId)
       .putString("${prefix}sessionId", sessionId)
       .putString("${prefix}error", error)
-    // 来电发布时刻的系统能力快照：排障时可区分“发布时 FSI 已关闭”与“通知发送失败”。
-    fullScreenIntentAllowed?.let { editor.putBoolean("${prefix}fsiAllowed", it) }
     incomingCallChannelImportance?.let { editor.putInt("${prefix}callChannelImportance", it) }
     incomingCallChannelLockscreenVisibility?.let {
       editor.putInt("${prefix}callChannelLockscreenVisibility", it)
@@ -381,8 +359,6 @@ internal object NotificationStateStore {
       "lastNotificationAIId" to preferences.getString("${prefix}aiId", null),
       "lastNotificationSessionId" to preferences.getString("${prefix}sessionId", null),
       "lastNotificationError" to preferences.getString("${prefix}error", null),
-      "lastNotificationFullScreenIntentAllowed" to
-        preferences.takeIf { it.contains("${prefix}fsiAllowed") }?.getBoolean("${prefix}fsiAllowed", false),
       "lastNotificationIncomingCallChannelImportance" to
         preferences.takeIf { it.contains("${prefix}callChannelImportance") }?.getInt("${prefix}callChannelImportance", 0),
       "lastNotificationIncomingCallChannelLockscreenVisibility" to

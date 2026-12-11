@@ -1,0 +1,21 @@
+// RavenCat 无障碍助手 IPC 契约：AIDL 接口、常量与 Bundle 编解码。
+// 主应用（expo 模块）与助手应用都依赖本模块，保证两端永远是同一份契约。
+apply plugin: "com.android.library"
+apply plugin: "org.jetbrains.kotlin.android"
+
+android {
+    namespace "com.skylucky.kimiphone.accessibility.contract"
+    compileSdk rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        minSdkVersion 33
+    }
+
+    buildFeatures {
+        aidl true
+    }
+
+    lintOptions {
+        abortOnError false
+    }
+}

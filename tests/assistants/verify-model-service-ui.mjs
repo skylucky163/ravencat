@@ -274,7 +274,7 @@ const group = { id: 'group', name: '中转站', baseUrl: keyA.baseUrl, authType:
   let selection, resolveA, resolveB;
   const requests = [];
   const useSelection = load('src/features/assistants/presentation/management/AIModelSettings/useModelSelection.ts', {
-    '../sharedModelConfig': { fetchModelsWithConfig: input => {
+    '../../../application/AIModelService': { fetchModelsWithConfig: input => {
       requests.push(input);
       return new Promise(resolve => { if (input.apiKey === 'a') resolveA = resolve; else resolveB = resolve; });
     } },
@@ -290,4 +290,70 @@ const group = { id: 'group', name: '中转站', baseUrl: keyA.baseUrl, authType:
   assert.deepEqual(selection.availableModels, [{ id: 'b-model' }]); assert.deepEqual(requests.map(request => request.apiKey), ['a','b']);
   await act(async () => screen.unmount());
 }
-console.log('模型连接 UI：多 Key、连接分组、地址筛选、官方只读地址、站点与业务空间联动、自定义地址编辑及 ASR 凭据入口验证通过');
+{
+  const requests = [], addDialogs = [];
+  const modelService = {
+    fetchModelsWithConfig: input => new Promise(resolve => { requests.push({ ...input, resolve }); }),
+  };
+  const useAddAIForm = load('src/features/assistants/presentation/management/useAddAIForm.ts', {
+    '@shared/ui': { showAppDialog: dialog => addDialogs.push(dialog) },
+    '@shared/prompt': {},
+    '../../AIAssistantManagement': {},
+    '../../application/AIModelService': modelService,
+    '../../../application/AIModelService': modelService,
+  }).default;
+  let form;
+  function AddHost() { form = useAddAIForm({}); return null; }
+  async function mountAdd() {
+    let screen;
+    await act(async () => { screen = renderer.create(React.createElement(AddHost)); });
+    await act(async () => form.handleFillServiceConnection(keyA));
+    return screen;
+  }
+  async function startFetch() {
+    let pending;
+    await act(async () => { pending = form.handleFetchModels(); });
+    return { request: requests.at(-1), pending };
+  }
+  async function completeFetch(job, result) {
+    await act(async () => { job.request.resolve(result); await job.pending; });
+  }
+  const modelA = { id: 'a-model', name: 'A' }, modelB = { id: 'b-model', name: 'B' };
+  const empty = { models: [], errorInfo: null };
+  const failed = { models: [], errorInfo: { title: '模型查询失败', message: '接口不可用' } };
+
+  const screen = await mountAdd();
+  const stale = await startFetch();
+  await act(async () => form.handleApiKeyChange(keyB.apiKey));
+  const current = await startFetch();
+  assert.deepEqual(requests.map(request => request.apiKey), [keyA.apiKey, keyB.apiKey]);
+  await completeFetch(stale, { models: [modelA], errorInfo: null });
+  assert.deepEqual(form.availableModels, []);
+  assert.equal(form.showModelPicker, false);
+  assert.equal(form.isLoadingModels, true, '旧请求结束不能解除当前查询的加载状态');
+  await completeFetch(current, { models: [modelB], errorInfo: null });
+  assert.deepEqual(form.availableModels, [modelB]);
+  assert.equal(form.showModelPicker, true);
+  assert.equal(form.isLoadingModels, false);
+  await act(async () => form.handleSelectModel(modelB.id));
+  assert.equal(form.selectedModel, modelB.id);
+
+  await completeFetch(await startFetch(), empty);
+  assert.equal(form.showModelPicker, false);
+  assert.equal(addDialogs.at(-1).title, '未获取到模型');
+  await completeFetch(await startFetch(), failed);
+  assert.equal(addDialogs.at(-1).message, failed.errorInfo.message);
+
+  const exiting = await startFetch();
+  await act(async () => screen.unmount());
+  const dialogCount = addDialogs.length;
+  await completeFetch(exiting, failed);
+  assert.equal(addDialogs.length, dialogCount, '卸载后返回的错误不应弹到其他页面');
+
+  const nextScreen = await mountAdd();
+  const exitingEmpty = await startFetch();
+  await act(async () => nextScreen.unmount());
+  await completeFetch(exitingEmpty, empty);
+  assert.equal(addDialogs.length, dialogCount, '卸载后返回的空列表不应弹到其他页面');
+}
+console.log('模型连接 UI：多 Key、连接分组、地址筛选、官方只读地址、站点与业务空间联动、ASR 凭据入口及迟到型号查询隔离验证通过');

@@ -46,6 +46,10 @@ const groupChat = {
   ],
 };
 const contextBlock = factory.createGroupChatContextBlock({ groupChat, userDisplayName: '橙子' });
+const declineSpeechInstruction = '要略过本轮，最终正文只输出 [[NO_MESSAGE]]。';
+const declineContextBlock = factory.createGroupChatContextBlock({ groupChat: { ...groupChat, declineSpeechInstruction } });
+assert.ok(declineContextBlock.content.includes(declineSpeechInstruction));
+assert.ok(!contextBlock.content.includes('[[NO_MESSAGE]]'));
 assert.match(contextBlock.content, /你自己，显示名“同名成员”/);
 assert.equal((contextBlock.content.match(/你自己，显示名/g) || []).length, 1, '群上下文只能按 assistant ID 标记一个当前 AI');
 assert.equal((contextBlock.content.match(/其他成员，显示名/g) || []).length, 2);
@@ -80,6 +84,10 @@ const { PromptHistoryBuilder } = loadTypeScriptModule(
     '@shared/prompt': loadTypeScriptModule('src/shared/prompt/messageTimestamp.ts', {}),
     '@features/chat': {
       ...loadTypeScriptModule('src/features/chat/messages/domain/ChatCodeBlock.ts'),
+      ...loadTypeScriptModule('src/features/chat/reply/agent/ReplyToMessageIntent.ts'),
+      buildReplyToMessageNotice: loadTypeScriptModule('src/features/chat/reply/application/ChatReplyUtils.ts', {
+        '@shared/prompt': {},
+      }).buildReplyToMessageNotice,
       getChatSummaryContext: async () => ({
         settings: { generationEnabled: false, fixedMessageId: null }, contextSegments: [],
         raw: globalThis.__GROUP_PROMPT_TIMELINE__.map((message) => {
@@ -92,6 +100,7 @@ const { PromptHistoryBuilder } = loadTypeScriptModule(
       }),
       getMessageSharedRecord: chatMetadata.getMessageSharedRecord,
       getMessageSharedMoment: chatMetadata.getMessageSharedMoment,
+      hasChatSummaryFixedStart: loadTypeScriptModule('src/features/chat/summary/domain/ChatSummaryRepository.ts').hasChatSummaryFixedStart,
       buildChatSystemEventModelText: chatMetadata.buildChatSystemEventModelText,
       buildReplyQuoteModelText: chatMetadata.buildReplyQuoteModelText,
       buildChatUserMessageModelInput: async (message) => {
@@ -293,6 +302,7 @@ const ai2Timeline = await historyBuilder.loadRecentMessages('chat.group_member_r
   currentInput: '本轮发言请求',
   aiConfig: { id: 'ai-secret-2' },
   toolContext: {},
+  allowedToolNames: ['reply_to_message'],
   runtimeContext: {
     userDisplayName: '橙子',
     recentWindowLimit: 30,
@@ -306,6 +316,10 @@ const ai2Timeline = await historyBuilder.loadRecentMessages('chat.group_member_r
   },
 });
 assert.deepEqual(ai2Timeline.map((message) => message.sourceMessageId), [9, 10, 11, 12]);
+for (const message of ai2Timeline.slice(0, 3)) {
+  assert.match(message.systemNotice, new RegExp(`message_id=${message.sourceMessageId}\\b`));
+}
+assert.equal(ai2Timeline[3].systemNotice, undefined, '其他 AI 映射到 user 角色后仍不可作为用户引用目标');
 assert.match(ai2Timeline[0].content, /文件：history\.md；messageId=9；attachmentId=history-md/);
 assert.doesNotMatch(ai2Timeline[0].content, /这是历史消息中持久化的 Markdown 正文/);
 assert.match(ai2Timeline[1].content, /当前需要回应的“橙子”发来的消息/);
@@ -388,7 +402,10 @@ const baseAIClientGatewayModule = loadTypeScriptModule(
 );
 const { ChatAgentModelGateway } = loadTypeScriptModule(
   'src/features/chat/reply/agent/ChatAgentModelGateway.ts',
-  { '@platform/agentRuntime': baseAIClientGatewayModule },
+  {
+    '@platform/agentRuntime': { ...baseAIClientGatewayModule, ...loadTypeScriptModule('src/platform/agentRuntime/AgentRunState.ts') },
+    '../application/AutonomousReplyContract': loadTypeScriptModule('src/features/chat/reply/application/AutonomousReplyContract.ts'),
+  },
 );
 const gateway = new ChatAgentModelGateway({
   client: {

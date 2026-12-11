@@ -65,8 +65,8 @@ const themes = ['defaultLight', 'defaultDark', 'liquidGlass', 'paperNote'].map(n
 const BottomTabBar = load('src/features/chat/presentation/messages/components/BottomTabBar.tsx').default;
 const changes = [];
 let renderer;
-const render = (activeTab, unreadCount) => React.createElement(BottomTabBar, {
-  activeTab, unreadCount, onTabChange: value => changes.push(value),
+const render = (activeTab, unreadCount, mailUnreadCount = 0) => React.createElement(BottomTabBar, {
+  activeTab, badgeCounts: { ai: unreadCount, settings: mailUnreadCount }, onTabChange: value => changes.push(value),
 });
 const controls = () => renderer.root.findAllByProps({ accessibilityRole: 'tab' });
 const selected = () => controls().map(item => item.props.accessibilityState.selected);
@@ -74,14 +74,16 @@ const selected = () => controls().map(item => item.props.accessibilityState.sele
 theme = themes[0];
 await act(async () => { renderer = create(render('apps', 120)); });
 for (theme of [...themes, themes[0]]) {
-  await act(async () => { renderer.update(render('apps', 120)); });
+  await act(async () => { renderer.update(render('apps', 120, 7)); });
   // 模拟原生布局；宽度来自容器，不依赖全屏尺寸或固定四等分像素。
   const layout = renderer.root.findAllByType('View').find(node => node.props.onLayout);
   if (layout) await act(async () => { layout.props.onLayout({ nativeEvent: { layout: { width: 320 } } }); });
   assert.equal(controls().length, 4);
   assert.deepEqual(selected(), [false, false, true, false]);
   assert.match(controls()[0].props.accessibilityLabel, /120/);
+  assert.match(controls()[3].props.accessibilityLabel, /7/);
   assert.ok(renderer.root.findAllByType('Text').some(node => node.props.children === '99+'));
+  assert.ok(renderer.root.findAllByType('Text').some(node => node.props.children === 7));
   if (theme.id === 'paper-note') {
     assert.deepEqual(renderer.root.findAllByType('Icon').map(node => node.props.name),
       ['chatbubble-outline', 'albums-outline', 'grid-outline', 'person-outline']);
@@ -91,12 +93,14 @@ for (theme of [...themes, themes[0]]) {
   assert.deepEqual(changes.splice(0), ['ai', 'moments', 'apps', 'settings']);
   assert.deepEqual(selected(), [false, false, true, false], '视觉层等待导航所有者更新受控选择');
   for (const tab of ['settings', 'ai', 'moments', 'apps', 'ai']) {
-    await act(async () => { renderer.update(render(tab, 3)); });
+    await act(async () => { renderer.update(render(tab, 3, 7)); });
     assert.equal(selected().filter(Boolean).length, 1);
     assert.equal(selected()[['ai', 'moments', 'apps', 'settings'].indexOf(tab)], true);
+    assert.match(controls()[3].props.accessibilityLabel, /7/);
+    assert.ok(renderer.root.findAllByType('Text').some(node => node.props.children === 7));
   }
   await act(async () => { renderer.update(render('ai', 0)); });
-  assert.ok(!renderer.root.findAllByType('Text').some(node => /99\+|3/.test(String(node.props.children))));
+  assert.ok(!renderer.root.findAllByType('Text').some(node => /99\+|3|7/.test(String(node.props.children))));
 }
 await act(async () => { renderer.unmount(); });
 console.log('底栏验证通过：四主题来回切换、受控导航、四个入口顺序、纸张图标和未读角标。');

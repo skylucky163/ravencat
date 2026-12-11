@@ -13,7 +13,9 @@ class DeviceWindowObservationSourceTest {
   fun cancelSubscriptions() {
     subscriptions.forEach(DeviceWindowObservationSubscription::cancel)
     subscriptions.clear()
-    DeviceWindowObservationSource.registerSnapshotProvider(null)
+    DeviceWindowObservationSource.registerSnapshotProvider(DeviceWindowFactOrigin.LOCAL, null)
+    DeviceWindowObservationSource.registerSnapshotProvider(DeviceWindowFactOrigin.REMOTE, null)
+    DeviceWindowObservationSource.setActiveOrigin(DeviceWindowFactOrigin.LOCAL)
   }
 
   @Test
@@ -24,7 +26,7 @@ class DeviceWindowObservationSourceTest {
     subscribeWindow(receivedByB::add)
 
     val state = windowState("com.example.target")
-    DeviceWindowObservationSource.publishWindowState(state)
+    publishLocalWindow(state)
 
     assertEquals(listOf(state), receivedByA)
     assertEquals(listOf(state), receivedByB)
@@ -38,7 +40,7 @@ class DeviceWindowObservationSourceTest {
     subscribeWindow(receivedByB::add)
 
     subscriptionA.cancel()
-    DeviceWindowObservationSource.publishWindowState(windowState("com.example.target"))
+    publishLocalWindow(windowState("com.example.target"))
 
     assertTrue(receivedByA.isEmpty())
     assertEquals(1, receivedByB.size)
@@ -50,9 +52,9 @@ class DeviceWindowObservationSourceTest {
     val subscription = subscribeWindow(received::add)
 
     val first = windowState("com.example.first")
-    DeviceWindowObservationSource.publishWindowState(first)
+    publishLocalWindow(first)
     subscription.cancel()
-    DeviceWindowObservationSource.publishWindowState(windowState("com.example.second"))
+    publishLocalWindow(windowState("com.example.second"))
 
     assertEquals(listOf(first), received)
   }
@@ -66,7 +68,7 @@ class DeviceWindowObservationSourceTest {
     subscribeWindow(receivedBySecond::add)
 
     val state = windowState("com.example.target")
-    DeviceWindowObservationSource.publishWindowState(state)
+    publishLocalWindow(state)
 
     assertEquals(listOf(state), receivedByFirst)
     assertEquals(listOf(state), receivedBySecond)
@@ -80,7 +82,7 @@ class DeviceWindowObservationSourceTest {
     subscribeConnection(receivedByB::add)
 
     val disconnect = DeviceObserverConnectionState(connected = false, changedAtEpochMs = 42L)
-    DeviceWindowObservationSource.publishConnectionState(disconnect)
+    DeviceWindowObservationSource.publishConnectionState(DeviceWindowFactOrigin.LOCAL, disconnect)
 
     assertEquals(listOf(disconnect), receivedByA)
     assertEquals(listOf(disconnect), receivedByB)
@@ -93,6 +95,7 @@ class DeviceWindowObservationSourceTest {
 
     subscription.cancel()
     DeviceWindowObservationSource.publishConnectionState(
+      DeviceWindowFactOrigin.LOCAL,
       DeviceObserverConnectionState(connected = true, changedAtEpochMs = 42L),
     )
 
@@ -110,7 +113,7 @@ class DeviceWindowObservationSourceTest {
     subscribeWindow(runtimeStates::add)
 
     val state = windowState("com.example.target")
-    DeviceWindowObservationSource.publishWindowState(state)
+    publishLocalWindow(state)
 
     assertEquals(1, bridgePayloads.size)
     assertEquals(state.packageName, bridgePayloads.single()["packageName"])
@@ -124,15 +127,13 @@ class DeviceWindowObservationSourceTest {
 
     subscription.cancel()
     subscription.cancel()
-    DeviceWindowObservationSource.publishWindowState(windowState("com.example.target"))
+    publishLocalWindow(windowState("com.example.target"))
 
     assertTrue(received.isEmpty())
   }
 
   @Test
   fun `currentWindowState returns unknown without provider`() {
-    DeviceWindowObservationSource.registerSnapshotProvider(null)
-
     val state = DeviceWindowObservationSource.currentWindowState()
 
     assertNull(state.packageName)
@@ -141,27 +142,98 @@ class DeviceWindowObservationSourceTest {
   }
 
   @Test
-  fun `currentWindowState reads registered provider snapshot`() {
-    val state = windowState("com.example.target")
-    DeviceWindowObservationSource.registerSnapshotProvider { state }
+  fun `currentWindowState reads active origin provider snapshot`() {
+    val local = windowState("com.example.local")
+    val remote = windowState("com.example.remote")
+    DeviceWindowObservationSource.registerSnapshotProvider(DeviceWindowFactOrigin.LOCAL) { local }
+    DeviceWindowObservationSource.registerSnapshotProvider(DeviceWindowFactOrigin.REMOTE) { remote }
 
-    assertEquals(state, DeviceWindowObservationSource.currentWindowState())
+    assertEquals(local, DeviceWindowObservationSource.currentWindowState())
+
+    DeviceWindowObservationSource.setActiveOrigin(DeviceWindowFactOrigin.REMOTE)
+    assertEquals(remote, DeviceWindowObservationSource.currentWindowState())
+  }
+
+  @Test
+  fun `while switching neither source is visible and switching back restores the local snapshot`() {
+    val local = windowState("com.example.local")
+    val remote = windowState("com.example.remote")
+    val windows = mutableListOf<DeviceWindowState>()
+    val connections = mutableListOf<Boolean>()
+    subscribeWindow(windows::add)
+    subscribeConnection { connections.add(it.connected) }
+    DeviceWindowObservationSource.registerSnapshotProvider(DeviceWindowFactOrigin.LOCAL) { local }
+    DeviceWindowObservationSource.registerSnapshotProvider(DeviceWindowFactOrigin.REMOTE) { remote }
+    DeviceWindowObservationSource.setActiveOrigin(DeviceWindowFactOrigin.REMOTE)
+
+    DeviceWindowObservationSource.suspendOrigin()
+    DeviceWindowObservationSource.publishWindowState(DeviceWindowFactOrigin.REMOTE, remote)
+    DeviceWindowObservationSource.publishWindowState(DeviceWindowFactOrigin.LOCAL, local)
+    assertEquals("unknown", DeviceWindowObservationSource.currentWindowState().source)
+    assertTrue(windows.isEmpty())
+    assertEquals(listOf(false), connections)
+
+    DeviceWindowObservationSource.setActiveOrigin(DeviceWindowFactOrigin.LOCAL)
+    assertEquals(local, DeviceWindowObservationSource.currentWindowState())
   }
 
   @Test
   fun `provider unregistration falls back to unknown`() {
-    DeviceWindowObservationSource.registerSnapshotProvider { windowState("com.example.target") }
+    DeviceWindowObservationSource.registerSnapshotProvider(DeviceWindowFactOrigin.LOCAL) {
+      windowState("com.example.target")
+    }
 
-    DeviceWindowObservationSource.registerSnapshotProvider(null)
+    DeviceWindowObservationSource.registerSnapshotProvider(DeviceWindowFactOrigin.LOCAL, null)
 
     assertEquals("unknown", DeviceWindowObservationSource.currentWindowState().source)
   }
 
   @Test
   fun `provider returning null snapshot falls back to unknown`() {
-    DeviceWindowObservationSource.registerSnapshotProvider { null }
+    DeviceWindowObservationSource.registerSnapshotProvider(DeviceWindowFactOrigin.LOCAL) { null }
 
     assertEquals("unknown", DeviceWindowObservationSource.currentWindowState().source)
+  }
+
+  @Test
+  fun `non-selected origin window events are dropped`() {
+    // Provider 切换后，旧服务迟到的发布不得覆盖新服务的事实。
+    val received = mutableListOf<DeviceWindowState>()
+    subscribeWindow(received::add)
+
+    DeviceWindowObservationSource.publishWindowState(
+      DeviceWindowFactOrigin.REMOTE,
+      windowState("com.example.remote"),
+    )
+    assertTrue(received.isEmpty())
+
+    DeviceWindowObservationSource.setActiveOrigin(DeviceWindowFactOrigin.REMOTE)
+    val remote = windowState("com.example.remote")
+    DeviceWindowObservationSource.publishWindowState(DeviceWindowFactOrigin.REMOTE, remote)
+    DeviceWindowObservationSource.publishWindowState(
+      DeviceWindowFactOrigin.LOCAL,
+      windowState("com.example.local"),
+    )
+
+    assertEquals(listOf(remote), received)
+  }
+
+  @Test
+  fun `non-selected origin connection events are dropped`() {
+    val received = mutableListOf<DeviceObserverConnectionState>()
+    subscribeConnection(received::add)
+
+    DeviceWindowObservationSource.publishConnectionState(
+      DeviceWindowFactOrigin.REMOTE,
+      DeviceObserverConnectionState(connected = true, changedAtEpochMs = 1L),
+    )
+    assertTrue(received.isEmpty())
+
+    DeviceWindowObservationSource.setActiveOrigin(DeviceWindowFactOrigin.REMOTE)
+    val connected = DeviceObserverConnectionState(connected = true, changedAtEpochMs = 2L)
+    DeviceWindowObservationSource.publishConnectionState(DeviceWindowFactOrigin.REMOTE, connected)
+
+    assertEquals(listOf(connected), received)
   }
 
   @Test
@@ -171,7 +243,7 @@ class DeviceWindowObservationSourceTest {
     subscribeWindow(receivedByB::add)
 
     val state = windowState("com.example.target")
-    DeviceWindowObservationSource.publishWindowState(state)
+    publishLocalWindow(state)
 
     assertEquals(listOf(state), receivedByB)
   }
@@ -183,9 +255,13 @@ class DeviceWindowObservationSourceTest {
     subscribeConnection(receivedByB::add)
 
     val disconnect = DeviceObserverConnectionState(connected = false, changedAtEpochMs = 42L)
-    DeviceWindowObservationSource.publishConnectionState(disconnect)
+    DeviceWindowObservationSource.publishConnectionState(DeviceWindowFactOrigin.LOCAL, disconnect)
 
     assertEquals(listOf(disconnect), receivedByB)
+  }
+
+  private fun publishLocalWindow(state: DeviceWindowState) {
+    DeviceWindowObservationSource.publishWindowState(DeviceWindowFactOrigin.LOCAL, state)
   }
 
   private fun subscribeWindow(listener: (DeviceWindowState) -> Unit): DeviceWindowObservationSubscription {

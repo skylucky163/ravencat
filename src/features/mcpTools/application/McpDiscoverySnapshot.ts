@@ -1,13 +1,17 @@
 /** MCP 工具发现快照的严格解析与授权交集计算；损坏或非法数据不静默删减。 */
 
 import {
+  assertNoMcpInternalNameCollision,
   assertValidToolInputSchema,
+  buildMcpLocalToolName,
+  isMcpClientError,
   isSupportedMcpProtocolCombination,
   normalizeMcpServerInfo,
   type McpProtocolEra,
   type McpServerInfo,
   type StandardizedMcpTool,
 } from '@platform/mcp';
+import type { McpServerConfig } from '../domain/McpServerConfig';
 import { McpConfigError } from './McpConfigError';
 
 export interface McpDiscoverySnapshot {
@@ -25,9 +29,10 @@ export interface McpDiscoverySnapshot {
  *   整个快照无效，不返回静默删减后的部分工具；
  * - serverInfo 只是展示元数据，缺失或类型异常统一归一化为 null；
  * - protocolVersion / protocolEra 纳入快照语义，缺失即无效。
+ * - 工具内部名取自当前服务身份和远端名，存档中的派生字段不参与读取。
  */
 export function parseMcpDiscoverySnapshot(
-  json: string | null | undefined
+  { id: serverId, toolSnapshotJson: json }: Pick<McpServerConfig, 'id' | 'toolSnapshotJson'>
 ): McpDiscoverySnapshot | null {
   if (!json || json === '{}') {
     return null;
@@ -55,7 +60,13 @@ export function parseMcpDiscoverySnapshot(
     throw new McpConfigError('DISCOVERY_SNAPSHOT_INVALID', 'MCP 发现快照缺少 tools 数组');
   }
   // 任一工具项非法即整个快照无效，不允许 filter 静默丢弃。
-  const tools = candidate.tools.map((tool) => assertValidStandardizedTool(tool));
+  const tools = candidate.tools.map((tool) => readSnapshotTool(serverId, tool));
+  try {
+    assertNoMcpInternalNameCollision(tools);
+  } catch (error) {
+    if (!isMcpClientError(error)) throw error;
+    throw new McpConfigError('DISCOVERY_SNAPSHOT_INVALID', error.message);
+  }
   const serverInfo = normalizeMcpServerInfo(candidate.serverInfo);
   // 版本-era 组合校验（单一事实源在 @platform/mcp）：
   // legacy ↔ 2025-06-18/2025-11-25；modern ↔ 2026-07-28。
@@ -81,13 +92,12 @@ export function parseMcpDiscoverySnapshot(
   };
 }
 
-function assertValidStandardizedTool(value: unknown): StandardizedMcpTool {
+function readSnapshotTool(serverId: string, value: unknown): StandardizedMcpTool {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new McpConfigError('DISCOVERY_SNAPSHOT_INVALID', 'MCP 发现快照包含非法工具项');
   }
   const item = value as {
     remoteName?: unknown;
-    localName?: unknown;
     description?: unknown;
     inputSchema?: unknown;
     schemaFingerprint?: unknown;
@@ -95,9 +105,6 @@ function assertValidStandardizedTool(value: unknown): StandardizedMcpTool {
   };
   if (typeof item.remoteName !== 'string' || item.remoteName.length === 0) {
     throw new McpConfigError('DISCOVERY_SNAPSHOT_INVALID', 'MCP 发现快照工具缺少 remoteName');
-  }
-  if (typeof item.localName !== 'string' || item.localName.length === 0) {
-    throw new McpConfigError('DISCOVERY_SNAPSHOT_INVALID', 'MCP 发现快照工具缺少 localName');
   }
   if (typeof item.description !== 'string') {
     throw new McpConfigError('DISCOVERY_SNAPSHOT_INVALID', 'MCP 发现快照工具 description 非法');
@@ -118,7 +125,7 @@ function assertValidStandardizedTool(value: unknown): StandardizedMcpTool {
   }
   return {
     remoteName: item.remoteName,
-    localName: item.localName,
+    localName: buildMcpLocalToolName(serverId, item.remoteName),
     description: item.description,
     inputSchema: item.inputSchema,
     schemaFingerprint: item.schemaFingerprint,

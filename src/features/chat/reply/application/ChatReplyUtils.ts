@@ -2,6 +2,10 @@
 import type { ChatContextMessage } from './ChatReplyTypes';
 import { renderPromptMessageWithTimestamp } from '@shared/prompt';
 
+export function buildReplyToMessageNotice(messageId: number): string {
+  return `下一条用户消息的引用标识：message_id=${messageId}。`;
+}
+
 export function formatMessageTime(date: Date | string): string {
   const d = typeof date === 'string' ? new Date(date) : date;
   const hours = d.getHours().toString().padStart(2, '0');
@@ -18,6 +22,7 @@ export function applyRuntimeModelInput(
   batchModelInput?: ChatContextMessage['content'],
   turnInputMessages?: ChatContextMessage[],
   messageTimestampsEnabled = false,
+  replyToMessageEnabled = false,
 ): ChatContextMessage[] {
   const requestMessages: ChatContextMessage[] = modelMessages.map((message) => ({
     role: message.role,
@@ -30,7 +35,10 @@ export function applyRuntimeModelInput(
     if (lastIndex >= 0 && requestMessages[lastIndex].role === 'user') {
       requestMessages.splice(lastIndex, 1);
     }
-    requestMessages.push(...turnInputMessages.flatMap((message) => renderPromptMessageWithTimestamp(message, messageTimestampsEnabled)));
+    requestMessages.push(...turnInputMessages.flatMap(({ sourceMessageId, ...message }) => {
+      const systemNotice = replyToMessageEnabled && sourceMessageId !== undefined ? buildReplyToMessageNotice(sourceMessageId) : undefined;
+      return renderPromptMessageWithTimestamp({ ...message, systemNotice }, messageTimestampsEnabled);
+    }));
     return requestMessages;
   }
 

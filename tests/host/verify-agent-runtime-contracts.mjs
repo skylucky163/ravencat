@@ -329,6 +329,10 @@ const builtInTools = [
   { module: '@features/chat', symbol: 'SearchChatMessagesTool', name: 'search_chat_messages', owner: 'chat', ...PRIVATE_READ },
   { module: '@features/chat', symbol: 'ReadChatMessageContextTool', name: 'read_chat_message_context', owner: 'chat', ...PRIVATE_READ },
   { module: '@features/chat', symbol: 'ReadChatFileTool', name: 'read_chat_file', owner: 'chat', ...PRIVATE_READ },
+  { module: '@features/chat', symbol: 'SetDirectChatBlockTool', name: 'set_private_chat_block', owner: 'chat', ...REVERSIBLE_ACTION },
+  { module: '@features/mail', symbol: 'SearchInAppMailTool', name: 'search_in_app_mail', owner: 'mail', ...PRIVATE_READ },
+  { module: '@features/mail', symbol: 'ReadInAppMailTool', name: 'read_in_app_mail', owner: 'mail', ...PRIVATE_READ },
+  { module: '@features/mail', symbol: 'SendInAppMailTool', name: 'send_in_app_mail', owner: 'mail', ...EXTERNAL_SIDE_EFFECT, idempotency: 'key_required' },
   { module: '@features/calls', symbol: 'ReadCallHistoryTool', name: 'read_call_history', owner: 'calls', ...PRIVATE_READ },
   { module: '@features/chat', symbol: 'GetSecondarySummaryTool', name: 'get_secondary_summary', owner: 'chat', ...PRIVATE_READ },
   { module: '@features/chat', symbol: 'EditSecondarySummaryTool', name: 'edit_secondary_summary', owner: 'chat', ...REVERSIBLE_WRITE },
@@ -337,6 +341,7 @@ const builtInTools = [
   { module: '@features/chat', symbol: 'SendVoiceMessageTool', name: 'send_voice_message', owner: 'chat', ...EXTERNAL_SIDE_EFFECT },
   { module: './ShareMomentTool', symbol: 'ShareMomentTool', name: 'share_moment', owner: 'moments', ...EXTERNAL_SIDE_EFFECT },
   { module: '@features/chat', symbol: 'SendImageTool', name: 'send_image', owner: 'chat', ...EXTERNAL_SIDE_EFFECT },
+  { module: '@features/chat', symbol: 'ReplyToMessageTool', name: 'reply_to_message', owner: 'chat', ...EXTERNAL_SIDE_EFFECT },
   { module: '@features/stickers', symbol: 'SearchStickersTool', name: 'search_stickers', owner: 'stickers', ...SAFE_READ },
   { module: '@features/stickers', symbol: 'ListStickerGroupsTool', name: 'list_sticker_groups', owner: 'stickers', ...SAFE_READ },
   { module: '@features/stickers', symbol: 'ListStickersInGroupTool', name: 'list_stickers_in_group', owner: 'stickers', ...SAFE_READ },
@@ -382,6 +387,7 @@ featureMocks['@shared/aiTools'] = loadTypeScriptModule('src/shared/aiTools/ToolC
 for (const tool of builtInTools) {
   featureMocks[tool.module][tool.symbol] = (
     tool.module === '@features/companion'
+    || tool.module === '@features/mail'
     || tool.module === '@features/webTools'
     || tool.module === '@features/media'
     || tool.module === '@features/stickers'
@@ -393,10 +399,12 @@ for (const tool of builtInTools) {
     || tool.module === './ShareMomentTool'
     || tool.symbol === 'SendVoiceMessageTool'
     || tool.symbol === 'SendImageTool'
+    || tool.symbol === 'ReplyToMessageTool'
     || tool.symbol === 'SearchChatSummariesTool'
     || tool.symbol === 'SearchChatMessagesTool'
     || tool.symbol === 'ReadChatMessageContextTool'
     || tool.symbol === 'ReadChatFileTool'
+    || tool.symbol === 'SetDirectChatBlockTool'
     || tool.symbol === 'ReadCallHistoryTool'
     || tool.symbol === 'GetSecondarySummaryTool'
     || tool.symbol === 'EditSecondarySummaryTool'
@@ -519,7 +527,7 @@ assert.equal(
   'Agent-native Built-in Tool 不得创建 Legacy ToolContext',
 );
 const {
-  getAuthorizedToolDefinitionsForAI,
+  getRuntimeAllowedToolNamesForAI,
   getToolPermissionDescriptors,
   resolveAllowedToolNames,
 } = loadTypeScriptModule(
@@ -592,11 +600,11 @@ assert.match(appState.exposure.instructions().catalog, /netease_search_songs/u);
 delete appToolPackages.xiaohongshu;
 delete appToolPackages.neteaseMusic;
 
-const availableNames = (config) => getAuthorizedToolDefinitionsForAI({
+const availableNames = (config) => getRuntimeAllowedToolNamesForAI({
   enableTools: true,
   allowedToolNames: allToolNames,
   ...config,
-}).map((definition) => definition.function.name);
+});
 
 const regularChatNames = availableNames({ triggerSource: 'chat' });
 const callNames = availableNames({ triggerSource: 'call', memoryParticipation: 'read_write' });
@@ -618,6 +626,23 @@ const settingsRegistry = createAgentToolRegistry({ createLegacyContext: () => le
 const settingsBindings = getToolPackageRuntimeBindings(settingsRegistry).filter(binding => binding.packageId === 'applicationSettings');
 assert.deepEqual(settingsBindings.map(binding => binding.tool.descriptor.name).sort(), [...settingsNames].sort(), '不同 owner 的设置工具归入同一产品工具包');
 const { registerToolPackagesForHostRun } = loadTypeScriptModule('src/host/composition/agent/ToolPackageExposure.ts', {});
+const mailRegistry = createAgentToolRegistry({ createLegacyContext: () => legacyContext });
+const mailToolNames = ['search_in_app_mail', 'read_in_app_mail', 'send_in_app_mail'];
+const mailExposure = registerToolPackagesForHostRun({ registry: mailRegistry,
+  allowedToolNames: mailToolNames, bindings: getToolPackageRuntimeBindings(mailRegistry), openPackageIds: [],
+});
+assert.deepEqual(mailExposure.visibleToolNames(), []);
+await mailRegistry.get('open_tool_package').execute({ package_id: 'mail' }, executionContext);
+assert.deepEqual(new Set(mailExposure.visibleToolNames()), new Set(mailToolNames));
+const chatRegistry = createAgentToolRegistry({ createLegacyContext: () => legacyContext });
+const chatToolNames = ['reply_to_message', 'send_voice_message', 'set_private_chat_block'];
+const chatExposure = registerToolPackagesForHostRun({ registry: chatRegistry,
+  allowedToolNames: chatToolNames, bindings: getToolPackageRuntimeBindings(chatRegistry), openPackageIds: [],
+});
+assert.match(chatExposure.instructions().catalog, /解除.*拉黑/, '收起聊天包也应说明 AI 可以解除拉黑');
+assert.deepEqual(chatExposure.visibleToolNames(), []);
+await chatRegistry.get('open_tool_package').execute({ package_id: 'chat' }, executionContext);
+assert.deepEqual(new Set(chatExposure.visibleToolNames()), new Set(chatToolNames));
 const imageRegistry = createAgentToolRegistry({ createLegacyContext: () => legacyContext });
 const imageToolNames = ['download_image', 'generate_image', 'query_downloaded_images', 'query_generated_images',
   'rename_own_image', 'delete_own_image', 'view_image', 'send_image'];
@@ -676,11 +701,12 @@ for (const { toolName: name } of featureMocks['@features/phoneTools'].getPhoneTo
 }
 assert.ok(availableNames({ triggerSource: 'chat', isHostAI: true }).includes('read_clipboard'), '已授权主理 AI 可以读取剪贴板');
 assert.ok(!availableNames({ triggerSource: 'chat', isHostAI: true, allowedToolNames: [] }).includes('read_clipboard'), '主理身份不能绕过剪贴板单项授权');
-assert.ok(availableNames({ triggerSource: 'chat', isHostAI: true }).includes('get_current_location'), '已授权主理 AI 必须获得定位 schema');
+assert.ok(availableNames({ triggerSource: 'chat', isHostAI: true }).includes('get_current_location'), '主理 AI 获得定位工具的授权');
 assert.ok(!availableNames({ triggerSource: 'chat', isHostAI: true, allowedToolNames: [] }).includes('get_current_location'), '主理身份不能绕过定位调用授权');
 assert.ok(regularChatNames.includes('search_stickers'), '普通单聊必须暴露 Sticker 搜索工具');
 assert.ok(regularChatNames.includes('select_sticker'), '普通单聊必须暴露 Sticker 选择工具');
 assert.ok(regularChatNames.includes('send_voice_message'), '普通单聊必须暴露语音消息工具');
+assert.ok(regularChatNames.includes('reply_to_message'), '普通单聊可引用回复');
 assert.ok(regularChatNames.includes('send_image'), '普通单聊必须暴露图片消息工具');
 const autonomousNames = availableNames({ triggerSource: 'raven_cat_wake', capabilities: ['raven_cat.autonomous'] });
 assert.ok(autonomousNames.includes('send_voice_message'), '自主执行已接入同事务媒体存档，必须使用正常授权的语音工具');
@@ -689,7 +715,7 @@ assert.ok(autonomousNames.includes('send_image'), '自主执行必须使用正�
 const groupNames=availableNames({triggerSource:'group_chat',memoryParticipation:'read_write'});
 assert.ok(groupNames.includes('send_image'), '群聊必须提供已授权的图片消息工具');
 assert.ok(!availableNames({ triggerSource: 'chat', allowedToolNames: [] }).includes('send_image'), '图片发送不能绕过工具授权');
-for(const name of ['search_stickers','select_sticker','send_voice_message','search_chat_messages','read_chat_message_context','search_chat_summaries','get_secondary_summary','edit_secondary_summary','edit_primary_summary','delete_primary_summary','download_image','view_image','set_ai_avatar','add_own_sticker','maintain_own_sticker','recall_memory','update_memory','forget_memory']) {
+for(const name of ['search_stickers','select_sticker','send_voice_message','reply_to_message','set_private_chat_block','search_chat_messages','read_chat_message_context','search_chat_summaries','get_secondary_summary','edit_secondary_summary','edit_primary_summary','delete_primary_summary','download_image','view_image','set_ai_avatar','add_own_sticker','maintain_own_sticker','recall_memory','update_memory','forget_memory']) {
   assert.ok(groupNames.includes(name),`群聊应提供已授权工具：${name}`);
 }
 assert.ok(!groupNames.includes('requestVideoCall'),'群聊不能发起视频通话');
@@ -701,6 +727,7 @@ for (const triggerSource of ['call', 'ledger', 'internal_feature', 'raven_cat_wa
   assert.ok(!names.includes('search_stickers'), `${triggerSource} 不得暴露 Sticker 搜索工具`);
   assert.ok(!names.includes('select_sticker'), `${triggerSource} 不得暴露 Sticker 选择工具`);
   assert.ok(!names.includes('send_voice_message'), `${triggerSource} 不得暴露语音消息工具`);
+  assert.ok(!names.includes('reply_to_message'), `${triggerSource} 不得暴露引用回复工具`);
   assert.ok(!names.includes('send_image'), `${triggerSource} 不得暴露图片消息工具`);
 }
 for (const forbiddenName of [
@@ -742,17 +769,17 @@ assert.deepEqual(
   'Memory 工具只能在 read_write 时暴露'
 );
 assert.deepEqual(
-  getAuthorizedToolDefinitionsForAI({
+  getRuntimeAllowedToolNamesForAI({
     enableTools: true,
     isHostAI: true,
     triggerSource: 'chat',
     allowedToolNames: ['blockAIAssistant'],
-  }).map((definition) => definition.function.name),
+  }),
   ['blockAIAssistant'],
-  'Host-only 工具必须仅向 Host 暴露且遵守 allowlist'
+  'Host-only 工具仅向 Host 授权且遵守 allowlist'
 );
 assert.deepEqual(
-  getAuthorizedToolDefinitionsForAI({
+  getRuntimeAllowedToolNamesForAI({
     enableTools: true,
     triggerSource: 'chat',
     allowedToolNames: ['blockAIAssistant'],
@@ -761,128 +788,128 @@ assert.deepEqual(
   '普通 AI 不得获得 Host-only 工具'
 );
 assert.deepEqual(
-  getAuthorizedToolDefinitionsForAI({
+  getRuntimeAllowedToolNamesForAI({
     enableTools: true,
     isHostAI: true,
     triggerSource: 'chat',
     allowedToolNames: ['soft_lock_app'],
-  }).map((definition) => definition.function.name),
+  }),
   ['soft_lock_app'],
-  '当前主理 AI 必须能看到 soft_lock_app schema',
+  '当前主理 AI 必须获准使用 soft_lock_app',
 );
 assert.deepEqual(
-  getAuthorizedToolDefinitionsForAI({
+  getRuntimeAllowedToolNamesForAI({
     enableTools: true,
     triggerSource: 'chat',
     allowedToolNames: ['soft_lock_app'],
   }),
   [],
-  '普通 AI 即使 allowlist 包含 soft_lock_app 也不得看到 schema',
+  '普通 AI 即使 allowlist 包含 soft_lock_app 也不得获得授权',
 );
 assert.deepEqual(
-  getAuthorizedToolDefinitionsForAI({
+  getRuntimeAllowedToolNamesForAI({
     enableTools: true,
     isHostAI: true,
     triggerSource: 'chat',
     allowedToolNames: ['open_app'],
-  }).map((definition) => definition.function.name),
+  }),
   ['open_app'],
-  '当前主理 AI 必须能看到 open_app schema',
+  '当前主理 AI 必须获准使用 open_app',
 );
 assert.deepEqual(
-  getAuthorizedToolDefinitionsForAI({
+  getRuntimeAllowedToolNamesForAI({
     enableTools: true,
     triggerSource: 'chat',
     allowedToolNames: ['open_app'],
   }),
   [],
-  '普通 AI 即使 allowlist 包含 open_app 也不得看到 schema',
+  '普通 AI 即使 allowlist 包含 open_app 也不得获得授权',
 );
 assert.deepEqual(
-  getAuthorizedToolDefinitionsForAI({
+  getRuntimeAllowedToolNamesForAI({
     enableTools: true,
     isHostAI: true,
     triggerSource: 'chat',
     allowedToolNames: ['get_foreground_app'],
-  }).map((definition) => definition.function.name),
+  }),
   ['get_foreground_app'],
-  '当前主理 AI 必须能看到 get_foreground_app schema',
+  '当前主理 AI 必须获准使用 get_foreground_app',
 );
 assert.deepEqual(
-  getAuthorizedToolDefinitionsForAI({
+  getRuntimeAllowedToolNamesForAI({
     enableTools: true,
     triggerSource: 'chat',
     allowedToolNames: ['get_foreground_app'],
   }),
   [],
-  '普通 AI 即使 allowlist 包含 get_foreground_app 也不得看到 schema',
+  '普通 AI 即使 allowlist 包含 get_foreground_app 也不得获得授权',
 );
 assert.deepEqual(
-  getAuthorizedToolDefinitionsForAI({
+  getRuntimeAllowedToolNamesForAI({
     enableTools: true,
     isHostAI: true,
     triggerSource: 'chat',
     allowedToolNames: ['read_screen_accessibility'],
-  }).map((definition) => definition.function.name),
+  }),
   ['read_screen_accessibility'],
-  '当前主理 AI 必须能看到 read_screen_accessibility schema',
+  '当前主理 AI 必须获准使用 read_screen_accessibility',
 );
 assert.deepEqual(
-  getAuthorizedToolDefinitionsForAI({
+  getRuntimeAllowedToolNamesForAI({
     enableTools: true,
     triggerSource: 'chat',
     allowedToolNames: ['read_screen_accessibility'],
   }),
   [],
-  '普通 AI 即使 allowlist 包含 read_screen_accessibility 也不得看到 schema',
+  '普通 AI 即使 allowlist 包含 read_screen_accessibility 也不得获得授权',
 );
 assert.deepEqual(
-  getAuthorizedToolDefinitionsForAI({
+  getRuntimeAllowedToolNamesForAI({
     enableTools: true,
     isHostAI: true,
     triggerSource: 'chat',
     allowedToolNames: ['read_screen_ocr'],
-  }).map((definition) => definition.function.name),
+  }),
   ['read_screen_ocr'],
-  '当前主理 AI 必须能看到 read_screen_ocr schema',
+  '当前主理 AI 必须获准使用 read_screen_ocr',
 );
 assert.deepEqual(
-  getAuthorizedToolDefinitionsForAI({
+  getRuntimeAllowedToolNamesForAI({
     enableTools: true,
     triggerSource: 'chat',
     allowedToolNames: ['read_screen_ocr'],
   }),
   [],
-  '普通 AI 即使 allowlist 包含 read_screen_ocr 也不得看到 schema',
+  '普通 AI 即使 allowlist 包含 read_screen_ocr 也不得获得授权',
 );
 assert.deepEqual(
-  getAuthorizedToolDefinitionsForAI({
+  getRuntimeAllowedToolNamesForAI({
     enableTools: true,
     isHostAI: true,
     triggerSource: 'chat',
     allowedToolNames: ['create_ai_schedule'],
-  }).map((definition) => definition.function.name),
+  }),
   ['create_ai_schedule'],
-  '当前主理 AI 的普通聊天任务必须能看到 create_ai_schedule schema',
+  '当前主理 AI 的普通聊天任务必须获准使用 create_ai_schedule',
 );
 assert.deepEqual(
-  getAuthorizedToolDefinitionsForAI({
+  getRuntimeAllowedToolNamesForAI({
     enableTools: true,
     triggerSource: 'chat',
     allowedToolNames: ['create_ai_schedule'],
   }),
   [],
-  '普通 AI 即使 allowlist 包含 create_ai_schedule 也不得看到 schema',
+  '普通 AI 即使 allowlist 包含 create_ai_schedule 也不得获得授权',
 );
 assert.deepEqual(
-  getAuthorizedToolDefinitionsForAI({
+  getRuntimeAllowedToolNamesForAI({
     enableTools: true,
     isHostAI: true,
     triggerSource: 'raven_cat_wake',
     allowedToolNames: ['getProtocols'],
-  }).map((definition) => definition.function.name),
+  }),
   ['getProtocols'],
-  'autonomous Self Wake 必须能通过普通 Registry 与 allowlist 获得正常 Host Tool schema',
+  'autonomous Self Wake 必须能通过普通 Registry 与 allowlist 获得 Host Tool 授权',
 );
 const descriptors = getToolPermissionDescriptors();
 assert.deepEqual(

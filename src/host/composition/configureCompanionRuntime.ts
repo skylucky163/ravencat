@@ -40,7 +40,6 @@ import {
 } from '@platform/device';
 import {
   assembleResolvedChatPromptPack,
-  assembleResolvedStandalonePromptPack,
 } from '@host/prompt';
 import { ToolContext } from '@shared/aiTools';
 import {
@@ -149,7 +148,6 @@ export function configureCompanionRuntime(): void {
     },
     prompt: {
       assembleChatPromptPack: assembleResolvedChatPromptPack,
-      assembleStandalonePromptPack: assembleResolvedStandalonePromptPack,
     },
     native: {
       companion: companionNativeAdapter,

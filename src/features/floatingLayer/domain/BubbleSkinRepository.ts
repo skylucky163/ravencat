@@ -8,10 +8,10 @@ import type {
 
 export interface IBubbleSkinRepository {
   list(): Promise<BubbleSkin[]>;
-  import(input: ImportBubbleSkinInput): Promise<BubbleSkin>;
-  updateImage(input: UpdateBubbleSkinImageInput): Promise<BubbleSkin>;
-  rename(id: string, name: string): Promise<BubbleSkin>;
+  import(input: ImportBubbleSkinInput): Promise<void>;
+  updateImage(input: UpdateBubbleSkinImageInput): Promise<void>;
+  rename(id: string, name: string): Promise<void>;
   delete(id: string): Promise<void>;
-  select(id: string): Promise<BubbleSkin>;
+  select(id: string): Promise<void>;
   setSize(id: string, sizeDp: number): Promise<BubbleSkin>;
 }

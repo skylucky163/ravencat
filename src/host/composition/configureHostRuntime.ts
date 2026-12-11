@@ -4,27 +4,11 @@ import { getActiveCallSnapshot, subscribeActiveCall, startOutgoingCall } from '@
 import { configureWalletRuntime } from '@features/wallet';
 
 import { createWalletChatReplyGateway } from './createWalletChatReplyGateway';
-import { configureAIRuntime } from './configureAIRuntime';
+import { configureBackgroundExecutionRuntime } from './configureBackgroundExecutionRuntime';
 import { configureAuxiliaryModelInitializationRuntime } from './configureAuxiliaryModelInitialization';
-import { configureChatRuntime } from './configureChatRuntime';
-import { configureMemoryRuntime } from './configureMemoryRuntime';
-import { configureChatSummary } from './configureChatSummaryRuntime';
-import { configureCompanionRuntime } from './configureCompanionRuntime';
-import { configurePromptingRuntime } from './configurePromptingRuntime';
-import { configureMcpToolsRuntime } from './configureMcpToolsRuntime';
-import { configureMediaRuntime } from './configureMediaRuntime';
-import { configureAIImageTools } from './configureAIImageTools';
-import { configureDeviceControlRuntime } from './configureDeviceControlRuntime';
-import { configureFloatingLayerRuntime } from './configureFloatingLayerRuntime';
-import { configurePhoneToolsRuntime } from './configurePhoneToolsRuntime';
-import { configureTogetherListeningRuntime } from './configureTogetherListeningRuntime';
-import { configureStickerRuntime } from '@features/stickers/composition';
-import { recognizeSticker } from './StickerAnnotationModelGateway';
-import { assertImageToolRunCurrent } from './agent/assertImageToolRunCurrent';
 import { configureStickerAnnotationQueue } from '../runtime/StickerAnnotationQueueCoordinator';
-import { configureStickerEmbeddingQueue, updateStickerEmbeddingModel } from '../runtime/StickerEmbeddingQueueCoordinator';
+import { configureStickerEmbeddingQueue } from '../runtime/StickerEmbeddingQueueCoordinator';
 import { configureMomentsRuntime } from './configureMomentsRuntime';
-import { configureWebToolsRuntime, sqliteSearchSettingsRepository, secureSearchCredentialStore } from '@features/webTools/composition';
 
 let configured = false;
 
@@ -34,36 +18,17 @@ export function configureHostRuntime(): void {
   }
   configured = true;
 
-  configureWebToolsRuntime({ settings: sqliteSearchSettingsRepository, credentials: secureSearchCredentialStore });
+  // 自定义 JS 入口已在路由加载前装配共用能力。这里复用同一入口，再补齐界面所需依赖。
+  configureBackgroundExecutionRuntime();
 
   configureAuxiliaryModelInitializationRuntime();
-
-  configurePhoneToolsRuntime();
-  configureTogetherListeningRuntime();
-  configureDeviceControlRuntime();
-  configureFloatingLayerRuntime();
-  configureMediaRuntime();
-  configureAIImageTools();
   configureMomentsRuntime();
-  configureStickerRuntime(recognizeSticker, assertImageToolRunCurrent, updateStickerEmbeddingModel);
   configureStickerAnnotationQueue();
   configureStickerEmbeddingQueue();
   configureChatCallGateway({
     getActiveCallSnapshot,
     subscribeActiveCall,
-    startOutgoingCall: (params) => startOutgoingCall({
-      ...params,
-      onCallCreated: params.onCallCreated
-        ? (call) => params.onCallCreated?.(call)
-        : undefined,
-    }),
+    startOutgoingCall,
   });
-  configurePromptingRuntime();
-  configureChatRuntime();
-  configureAIRuntime();
-  configureMemoryRuntime();
-  configureChatSummary();
-  configureCompanionRuntime();
-  configureMcpToolsRuntime();
   configureWalletRuntime(createWalletChatReplyGateway());
 }

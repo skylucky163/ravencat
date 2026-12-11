@@ -4,6 +4,7 @@ import type { ModelFinishReason } from '@platform/ai';
 import type { ConversationTurnCommitItem } from '../../reply/domain/ConversationTurn';
 import type { ChatMessage } from '../../messages/domain/ChatMessage';
 import { buildSessionPreviewTextFromMessage } from '../../messages/domain/chatMessageMetadata';
+import { isAutonomousSilentReply } from '../../reply/application/AutonomousReplyContract';
 import { deliverCommittedAssistantSegment } from '../../reply/application/CommittedAssistantSegmentDelivery';
 import { assertChatReplyNotAborted , ChatReplyRunCancelledError } from '../../reply/application/ChatReplyAbort';
 import type { AssistantTurnCommitPort } from '../../reply/application/AssistantTurnCommit';
@@ -32,6 +33,7 @@ export function createGroupSegmentedReplyPersistence(params: {
   getReplyOutput: () => {
     visibleReplyCommitted: boolean;
     reasoningCommitted: boolean;
+    declined: boolean;
     finishReason: ModelFinishReason | null;
   };
 } {
@@ -39,6 +41,7 @@ export function createGroupSegmentedReplyPersistence(params: {
   const output = {
     visibleReplyCommitted: false,
     reasoningCommitted: false,
+    declined: false,
     finishReason: null as ModelFinishReason | null,
   };
   return {
@@ -72,6 +75,24 @@ export function createGroupSegmentedReplyPersistence(params: {
     },
     async commitAgentTimeline(commitParams) {
       const items = commitParams.items;
+      if (commitParams.runtimeContext?.groupChat?.declineSpeechInstruction
+        && isAutonomousSilentReply(commitParams.response.text)) {
+        const committed = await databaseCoordinator.transaction(
+          { name: 'chat.decline-group-speech', feature: 'chat', priority: 'interactive' },
+          async (transaction) => {
+            const { groups } = getChatGroupRuntimeDependencies();
+            if (!await groups.isSpeechTaskCommitEligibleInTransaction(transaction, params.task.planId, params.task.id)) {
+              return false;
+            }
+            await groups.markSpeechTaskDeclinedInTransaction(transaction, params.task.id);
+            return true;
+          },
+        );
+        if (!committed) return { outcome: 'fence_failed', messages: [] };
+        output.declined = true;
+        commitParams.callbacks?.notifyUI?.(params.task.groupId);
+        return { outcome: 'committed', messages: [] };
+      }
       if (items.length === 0) return { outcome: 'empty_items', messages: [] };
       const mentions = parseGroupMessageMentions({ text: items.filter((item) => item.message.senderType === 'assistant').map((item) => item.message.text).join('\n'),
         directory: params.directory, actorAssistantId: params.task.aiAssistantId });

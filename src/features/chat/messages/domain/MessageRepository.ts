@@ -1,14 +1,3 @@
-/**
- * @fileoverview IMessageRepository 接口定义
- * 
- * 这是消息仓储的接口契约，定义了消息数据访问的所有操作。
- * 领域层只依赖此接口，不依赖具体实现。
- * 
- * 实现类：同一 feature 的 SQLiteMessageRepository。
- * 
- * 归属：Chat messages 领域层。
- */
-
 import type {
   ChatMessage,
   CreateMessageInput,
@@ -18,7 +7,7 @@ import type {
 } from './ChatMessage';
 import type { DatabaseReadExecutor, DatabaseTransactionExecutor } from '@platform/persistence';
 import type { ChatRecordStatistics } from './ChatRecordStatistics';
-import type { CallTranscriptSearch, ChatMessageSearchInput, ChatMessageSearchPage } from './ChatMessageSearch';
+import type { CallTranscriptSearch, ChatConversationSearchInput, ChatConversationSearchPage, ChatMessageSearchInput, ChatMessageSearchPage } from './ChatMessageSearch';
 import type { ChatAttachment } from './ChatAttachment';
 import type { ChatMessageContext, ChatMessageContextInput } from './ChatMessageContext';
 
@@ -35,6 +24,7 @@ export interface CommitMessagesInput {
   previewText: string | null;
   /** 导入历史只能填入空白单聊。与批量写入共用事务，以免覆盖正在产生的聊天。 */
   requireEmptyConversation?: boolean;
+  requireDirectChatOpen?: boolean;
 }
 
 /** Stateful timeline entry 的幂等提交输入。 */
@@ -98,21 +88,9 @@ export interface ChatTimelineAnchorRecord {
   runId: string;
 }
 
-/**
- * 消息仓储接口
- * 
- * 这是消息模块数据访问的唯一入口。所有对消息数据的 CRUD 操作
- * 都必须通过此接口定义的方法进行。
- * 
- * 实现原则：
- * 1. 所有方法返回 Promise（异步操作）
- * 2. 查询方法失败返回空数组/null，不抛出异常
- * 3. 修改方法失败抛出异常，由调用方处理
- * 4. 所有返回的 ChatMessage 都是不可变对象（建议深拷贝）
- */
 export interface IMessageRepository {
   /** 用户搜索当前会话的可见原文，不套用 AI 的成员资格。 */
-  searchMessagesForUser(input: ChatMessageSearchInput, calls?: CallTranscriptSearch): Promise<ChatMessageSearchPage>;
+  searchMessagesForUser(input: ChatConversationSearchInput, calls?: CallTranscriptSearch): Promise<ChatConversationSearchPage>;
   /** 消息必须属于指定会话，附近原文沿用相同可见边界。 */
   readMessageContextForUser(conversationId: string, input: Required<ChatMessageContextInput>): Promise<ChatMessageContext | null>;
   /** 原文搜索不受摘要游标影响；身份授权、可见范围与结果来自同一数据库快照，读取失败抛出。 */
@@ -125,24 +103,14 @@ export interface IMessageRepository {
   interruptInactiveAgentActivities(activeRunIds: readonly string[], occurredAt: string): Promise<string[]>;
   /** 仍保存的已发送原文及真实调用用量；读取失败抛出，不把失败伪装成零统计。 */
   getChatRecordStatistics(sessionId: string): Promise<ChatRecordStatistics>;
-  // ============================================================================
-  // 查询操作（Query Operations）
-  // ============================================================================
+  // 查询操作
   
-  /**
-   * 根据ID获取单条消息
-   * 
-   * @param messageId - 消息ID
-   * @returns 消息对象，不存在返回 null
-   * @example
-   * const message = await messageRepository.getMessageById(123);
-   * if (message) {
-   *   console.log(message.text);
-   * }
-   */
   getMessageById(messageId: number): Promise<ChatMessage | null>;
+
+  getQuotableUserMessage(sessionId: string, messageId: number): Promise<ChatMessage | null>;
   /** 在业务写事务的同一快照中读取待操作消息。 */
   getMessageByIdInTransaction(transaction: DatabaseTransactionExecutor, messageId: number): Promise<ChatMessage | null>;
+  isDirectChatBlockedInTransaction(transaction: DatabaseTransactionExecutor, sessionId: string): Promise<boolean>;
 
   /** 根据会话内的客户端稳定标识获取消息。 */
   getMessageByClientMessageId(
@@ -153,23 +121,7 @@ export interface IMessageRepository {
   /** 重读已加载身份覆盖的持久窗口；没有持久身份时按首屏读取，乐观 ID 不作为数据库边界。 */
   getReloadWindowMessages(sessionId: string, loadedMessageIds: readonly number[]): Promise<ChatMessage[]>;
   
-  /**
-   * 分页获取历史消息
-   * 使用 Cursor-based 分页，适合无限滚动加载
-   * 
-   * @param sessionId - 会话ID
-   * @param params - 分页参数
-   * @returns 分页结果，包含消息列表和游标信息
-   * @example
-   * // 首次加载
-   * const result = await messageRepository.getMessages('session_001', { limit: 20 });
-   * 
-   * // 加载更多
-   * const more = await messageRepository.getMessages('session_001', {
-   *   limit: 15,
-   *   cursor: result.nextCursor
-   * });
-   */
+  /** 按游标分页读取历史消息。 */
   getMessages(
     sessionId: string,
     params: MessagePaginationParams
@@ -178,14 +130,7 @@ export interface IMessageRepository {
   /** 读取最近的可展示消息，排除推理、工具及尚未到达的分段，按旧到新返回。 */
   getRecentPreviewMessages(sessionId: string, limit: number, excludedMessageIds: readonly number[]): Promise<ChatMessage[]>;
   
-  /**
-   * 获取比指定消息更新的消息
-   * 用于检查新消息（如从后台返回时）
-   * 
-   * @param sessionId - 会话ID
-   * @param afterId - 参考消息ID（加载比此ID大的消息）
-   * @returns 消息列表（按时间升序排列）
-   */
+  /** 读取持久化 ID 大于 afterId 的可见消息，按时间线顺序返回。 */
   getNewerMessages(sessionId: string, afterId: number): Promise<ChatMessage[]>;
 
   /**
@@ -211,7 +156,8 @@ export interface IMessageRepository {
   /** 删除事务内读取最新可见正文，预览与删除事实一起提交。 */
   getLatestPreviewMessageInTransaction(transaction: DatabaseTransactionExecutor, sessionId: string): Promise<ChatMessage | null>;
   /** 按选择单位读取完整记录，不受展示分页影响；不包含工具产生的独立业务卡片。 */
-  getMessagesInSelectionUnitInTransaction(transaction: DatabaseTransactionExecutor, sessionId: string, selectionKey: string): Promise<ChatMessage[]>;
+  getMessagesInSelectionUnitInTransaction(transaction: DatabaseReadExecutor, sessionId: string, selectionKey: string): Promise<ChatMessage[]>;
+  deleteTurnPresentationInTransaction(transaction: DatabaseTransactionExecutor, sessionId: string, runId: string): Promise<void>;
   /** 删除后重设单聊预览；空会话的活动时间为 null。 */
   updateSessionPreviewInTransaction(transaction: DatabaseTransactionExecutor, sessionId: string, text: string, time: string | null): Promise<void>;
 
@@ -266,12 +212,6 @@ export interface IMessageRepository {
     params: ListChatAttachmentMetadataCandidatesParams,
   ): Promise<ChatAttachmentMetadataCandidate[]>;
   
-  /**
-   * 获取会话消息总数
-   * 
-   * @param sessionId - 会话ID
-   * @returns 消息数量
-   */
   getMessageCount(sessionId: string): Promise<number>;
 
   /**
@@ -288,9 +228,7 @@ export interface IMessageRepository {
    */
   getUnreadCountByGroup(groupId: string, excludedMessageIds?: readonly number[]): Promise<number>;
   
-  // ============================================================================
-  // 写入操作（Command Operations）
-  // ============================================================================
+  // 写入操作
   
   /**
    * 统一消息提交：在同一 exclusive transaction 中插入消息并使用最终 previewText 更新 session。
@@ -363,19 +301,7 @@ export interface IMessageRepository {
     input: UpsertStatefulTimelineEntryInput,
   ): Promise<UpsertStatefulTimelineEntryResult>;
 
-  /**
-   * 更新消息
-   * 
-   * @param messageId - 消息ID
-   * @param updates - 更新内容
-   * @returns 是否成功
-   * @throws 数据库操作失败时抛出异常
-   * @example
-   * await messageRepository.updateMessage(123, {
-   *   status: 'sent',
-   *   apiMessageId: 'msg_abc123'
-   * });
-   */
+  /** @throws 数据库操作失败时抛出异常。 */
   updateMessage(messageId: number, updates: UpdateMessageInput): Promise<boolean>;
 
   /** 调用方已在同一事务验证可编辑性和正文版本，仓储只写正文与当前预览。 */
@@ -384,18 +310,10 @@ export interface IMessageRepository {
     input: { messageId: number; text: string; previewText: string },
   ): Promise<ChatMessage>;
   
-  /**
-   * 将某个会话中的 assistant 未读消息批量标记为已读
-   *
-   * @returns 实际更新的消息条数
-   */
+  /** 批量标记会话中的 assistant 未读消息，返回实际更新条数。 */
   markMessagesAsRead(sessionId: string): Promise<number>;
 
-  /**
-   * 按正式消息或运行正文身份精确标记已读，T3 身份交接期间保持原子与幂等。
-   *
-   * @returns 实际更新的消息条数
-   */
+  /** 按正式消息或运行正文身份精确标记已读；身份交接期间保持原子与幂等，返回实际更新条数。 */
   markMessagesAsReadByIds(messageIds: string[], clientMessageIds?: string[]): Promise<number>;
   /** 读取同一正文在正式消息与展示表中的持久阅读事实。 */
   isAssistantMessageRead(identity: { messageId?: number; clientMessageId?: string }): Promise<boolean>;
@@ -403,17 +321,9 @@ export interface IMessageRepository {
   /** 首次播放开始时写入；已写入的消息保持原时间并返回 false。 */
   markVoiceMessagePlayed(messageId: number, playedAt: string): Promise<boolean>;
   
-  // ============================================================================
-  // 删除操作（Delete Operations）
-  // ============================================================================
+  // 删除操作
   
-  /**
-   * 删除单条消息
-   * 
-   * @param messageId - 消息ID
-   * @returns 是否成功
-   * @throws 数据库操作失败时抛出异常
-   */
+  /** @throws 数据库操作失败时抛出异常。 */
   deleteMessage(messageId: number): Promise<boolean>;
 
   /**
@@ -444,22 +354,12 @@ export interface IMessageRepository {
   deleteMessagesWithMediaCandidatesInTransaction(
     transaction: DatabaseTransactionExecutor,
     messageIds: readonly number[],
-    options?: { preserveReplyVersions: boolean },
+    options?: { replyVersions: 'selected' | 'all' | 'preserve' },
   ): Promise<DeleteMessagesWithMediaCandidatesResult>;
 
-  // ============================================================================
-  // 会话相关操作（Session Operations）
-  // ============================================================================
+  // 会话操作
   
-  /**
-   * 更新会话预览信息
-   * 保存最后一条消息和最后活跃时间
-   * 
-   * @param sessionId - 会话ID
-   * @param lastMessage - 最后消息文本预览
-   * @param lastTime - 最后一条可见消息时间（ISO格式）；当前可见时间线为空时传 null
-   * @returns 是否成功
-   */
+  /** 更新会话预览；当前可见时间线为空时 lastTime 传 null。 */
   updateSessionPreview(
     sessionId: string,
     lastMessage: string,

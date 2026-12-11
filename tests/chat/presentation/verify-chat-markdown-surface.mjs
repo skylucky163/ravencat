@@ -80,7 +80,7 @@ const bubbleContent = loadTypeScriptModule(
           TouchableOpacity: noopComponent,
         };
       case 'react-native-markdown-renderer':
-        return { default: noopComponent, MarkdownIt: () => ({}), hasParents: () => false };
+        return { default: noopComponent, MarkdownIt: () => ({}) };
       case '@shopify/flash-list':
         return { useMappingHelper: () => ({ getMappingKey: (id) => id }) };
       case '@shared/theme':
@@ -91,6 +91,8 @@ const bubbleContent = loadTypeScriptModule(
         return { createMessageBubbleStyles: () => ({}) };
       case './selectableMarkdownRenderer':
         return { createSelectableMarkdownRenderer: () => () => null };
+      case '../components/chatMessageRenderUtils':
+        return { shouldRenderMarkdownText: () => false };
       default:
         throw new Error(`未预期的运行时依赖: ${specifier}`);
     }

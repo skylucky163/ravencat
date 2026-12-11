@@ -109,8 +109,8 @@ export interface ConversationTurnCoordinator {
   runAutonomousFromHost<T>(
     sessionId: string,
     runId: string,
-    priority: AutonomousPriority,
-    execute: (context: { signal: AbortSignal; displacedRunId?: string }) => Promise<T>,
+    priority: AutonomousPriority | undefined,
+    execute: (context: { run: ConversationTurnRun; signal: AbortSignal; displacedRunId?: string }) => Promise<T>,
     signal?: AbortSignal,
   ): Promise<AutonomousConversationResult<T>>;
   /**
@@ -375,8 +375,8 @@ export function createConversationTurnCoordinator(
   }
 
   return {
-    async runAutonomousFromHost<T>(sessionId: string, runId: string, priority: AutonomousPriority,
-      execute: (context: { signal: AbortSignal; displacedRunId?: string }) => Promise<T>,
+    async runAutonomousFromHost<T>(sessionId: string, runId: string, priority: AutonomousPriority | undefined,
+      execute: (context: { run: ConversationTurnRun; signal: AbortSignal; displacedRunId?: string }) => Promise<T>,
       sourceSignal?: AbortSignal): Promise<AutonomousConversationResult<T>> {
       const controller = new AbortController();
       const forwardAbort = () => controller.abort(sourceSignal!.reason);
@@ -398,7 +398,9 @@ export function createConversationTurnCoordinator(
         const active = activeHandles.get(sessionId);
         if (sessionFlights.has(sessionId) || (active && active.kind !== 'autonomous')) return { status: 'chat_busy' };
         if (active) {
-          const previous = active.priority!;
+          const previous = active.priority;
+          // 即时事件只领取空闲会话，与日程均不互相抢占。
+          if (!priority || !previous) return { status: 'chat_busy' };
           const byKind = Number(priority.triggerKind === 'scheduled') - Number(previous.triggerKind === 'scheduled');
           const byTime = Date.parse(priority.plannedAt) - Date.parse(previous.plannedAt);
           const byVersion = priority.updatedAt.localeCompare(previous.updatedAt);
@@ -412,6 +414,7 @@ export function createConversationTurnCoordinator(
           let displacedRunId: string | undefined;
           const previous = await deps.turns.getActiveRun(sessionId);
           if (previous?.kind === 'autonomous') {
+            if (!priority) return null;
             // 先撤销持久 fence，再发协作式取消；旧网络返回不能取得新回合提交资格。
             await deps.turns.revoke(previous, 'cancelled', 'newer_schedule');
             const oldHandle = activeHandles.get(sessionId);
@@ -435,12 +438,13 @@ export function createConversationTurnCoordinator(
           const completion = Promise.resolve().then(async () => {
             try {
               assertActive();
-              const value = await execute({ signal: controller.signal, displacedRunId });
+              const value = await execute({ run, signal: controller.signal, displacedRunId });
               if (controller.signal.aborted) await deps.turns.revoke(run, 'cancelled', 'autonomous_cancelled');
               else await deps.turns.finishAutonomous(run);
               return value;
             } catch (error) {
-              await deps.turns.revoke(run, controller.signal.aborted ? 'cancelled' : 'failed', reasonOf(error));
+              const cancelled = controller.signal.aborted || (!priority && isChatReplyRunCancellationError(error));
+              await deps.turns.revoke(run, cancelled ? 'cancelled' : 'failed', reasonOf(error));
               throw error;
             } finally {
               if (activeHandles.get(sessionId)?.runId === runId) activeHandles.delete(sessionId);
@@ -626,6 +630,12 @@ async function resolveSessionAIConfig(sessionId: string): Promise<AIConfig | nul
   if (!assistant) {
     return null;
   }
+  return toHostChatReplyConfig(assistant);
+}
+
+type HostReplyAssistant = NonNullable<Awaited<ReturnType<typeof aiAssistantRepository.getById>>>;
+
+export async function toHostChatReplyConfig(assistant: HostReplyAssistant): Promise<AIConfig> {
   const interactionProfile = getChatInteractionProfile(getThemeById(await loadStoredThemeId()));
   return {
     id: assistant.id,
@@ -641,6 +651,7 @@ async function resolveSessionAIConfig(sessionId: string): Promise<AIConfig | nul
     disableThinking: assistant.disableThinking,
     reasoningEffort: assistant.reasoningEffort,
     maxTokens: assistant.maxTokens,
+    maxTokensField: assistant.maxTokensField,
     privateContextPrimaryLimit: assistant.privateContextPrimaryLimit,
     privateContextSecondaryLimit: assistant.privateContextSecondaryLimit,
     groupContextPrimaryLimit: assistant.groupContextPrimaryLimit,

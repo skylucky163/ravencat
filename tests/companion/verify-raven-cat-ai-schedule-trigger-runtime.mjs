@@ -716,6 +716,7 @@ const runnerCalls = [];
 let admissionGate = null;
 
 const runnerMocks = {
+  '@platform/ai': loadModule('src/platform/ai/errorMapping.ts'),
   '@features/assistants': {
     runAsCurrentHostAuthority: async (actorAIId, action) => {
       runnerCalls.push(['authority', actorAIId]);
@@ -829,6 +830,14 @@ assert.deepEqual(runnerCalls.find(([kind]) => kind === 'complete'), [
 ]);
 
 runnerCalls.length = 0;
+claimOutcomes.push(claimedOutcome);
+runResult = { ...terminal('MODEL_REQUEST_FAILED'), error: new Error('Network request failed: Software caused connection abort') };
+const failedRequest = await runHeadlessAISchedule(callback);
+assert.equal(failedRequest.result.terminalCode, 'MODEL_REQUEST_FAILED');
+assert.equal(runnerCalls.find(([kind]) => kind === 'consume')[1].failureCode, 'MODEL_REQUEST_FAILED:network');
+runResult = terminal('COMPLETED');
+
+runnerCalls.length = 0;
 dispatchAvailable = false;
 assert.deepEqual(await runHeadlessAISchedule(callback), { status: 'ignored', reason: 'expired_or_merged' });
 assert.equal(runnerCalls.some(([kind]) => kind === 'claim' || kind === 'run'), false,
@@ -907,6 +916,7 @@ claimOutcomes.push(claimedOutcome);
 runError = new Error('model failed');
 await assert.rejects(runHeadlessAISchedule(callback), /model failed/);
 assert.equal(runnerCalls.filter(([kind]) => kind === 'consume').length, 1);
+assert.equal(runnerCalls.find(([kind]) => kind === 'consume')[1].failureCode, 'execution_failed');
 assert.deepEqual(runnerCalls.find(([kind]) => kind === 'complete'), [
   'complete', 'generated-run', 'interrupted',
 ]);

@@ -19,11 +19,10 @@ export * from './runtime';
 // 数据库辅助工具
 // ============================================================================
 
-export { clearDB, cleanupLegacyDatabases, getDBInfo } from './helpers';
+export { clearDB, cleanupLegacyDatabases } from './helpers';
 export {
   closeDatabaseForRestoreRollback,
   initDatabase,
-  initDatabaseWithMigration,
 } from './sqlite/initialization';
 export {
   DATABASE_BACKUP_CONTRACT_VERSION,

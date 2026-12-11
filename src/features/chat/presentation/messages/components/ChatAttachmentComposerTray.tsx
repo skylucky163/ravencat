@@ -34,20 +34,7 @@ function getStatusText(attachment: AttachmentDraftItem): string {
     case 'failed':
       return attachment.errorMessage || '处理失败';
     case 'ready':
-    default:
-      if (attachment.type === 'image') {
-        return '图片已就绪';
-      }
-      if (attachment.parseStatus === 'success') {
-        return '文件已解析';
-      }
-      if (attachment.parseStatus === 'skipped') {
-        return '文件已就绪（暂不解析）';
-      }
-      if (attachment.parseStatus === 'failed') {
-        return attachment.parseError || '文件解析失败，将按文件发送';
-      }
-      return '文件已就绪';
+      return attachment.type === 'image' ? '图片已就绪' : '文件已解析';
   }
 }
 

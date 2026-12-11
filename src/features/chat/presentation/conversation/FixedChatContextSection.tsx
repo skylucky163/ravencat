@@ -7,7 +7,7 @@ import { showAppDialog } from '@shared/ui';
 import { getChatSummaryContext, setFixedChatContextStart } from '../../summary/application/ChatSummary';
 import { subscribeChatSummaryChanged } from '../../summary/application/ChatSummaryRuntime';
 import { setChatEventBus } from '../../messages/events/ChatEvents';
-import type { ChatSummarySnapshot } from '../../summary/domain/ChatSummaryRepository';
+import { hasChatSummaryFixedStart, type ChatSummarySnapshot } from '../../summary/domain/ChatSummaryRepository';
 import { createStyles } from './chatSettingsStyles';
 
 export default function FixedChatContextSection({ conversationId, onChoose, onFixedChange }: {
@@ -27,7 +27,7 @@ export default function FixedChatContextSection({ conversationId, onChoose, onFi
         const snapshot = await getChatSummaryContext(conversationId);
         if (active && current === revision) {
           setFixedStart(snapshot.fixedStart); setLoaded(true); setError(null);
-          onFixedChange(snapshot.settings.fixedMessageId !== null);
+          onFixedChange(hasChatSummaryFixedStart(snapshot.settings));
         }
       } catch (failure) {
         if (active && current === revision) setError(failure instanceof Error ? failure.message : '读取固定起点失败');

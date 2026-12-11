@@ -127,6 +127,7 @@ async function callAdminScheduler(params: {
       temperature: adminConfig.temperature,
       topP: adminConfig.topP,
       maxTokens: adminConfig.maxTokens,
+      maxTokensField: adminConfig.maxTokensField,
       systemPrompt: promptPack.systemPrompt,
     });
     const response = await client.chat(promptPack.modelMessages, { signal: params.abortSignal });
@@ -211,11 +212,9 @@ export async function prepareGroupSpeechPlan(
   ) {
     const recentMessages = details.adminConfig.contextMessageCount === 0
       ? []
-      : (await getChatMessageRuntimeDependencies().messages.getMessages(details.group.id, {
-          limit: details.adminConfig.contextMessageCount,
-          cursor: null,
-          order: 'DESC',
-        })).messages;
+      : await getChatMessageRuntimeDependencies().messages.getRecentPreviewMessages(
+          details.group.id, details.adminConfig.contextMessageCount, [],
+        );
     const schedulerResult = await callAdminScheduler({
       adminConfig: details.adminConfig,
       details,

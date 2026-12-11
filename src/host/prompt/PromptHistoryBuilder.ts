@@ -8,6 +8,8 @@ import {
   getMessageSharedMoment,
   getMessageSharedRecord,
   buildChatUserMessageModelInput,
+  buildReplyToMessageNotice,
+  REPLY_TO_MESSAGE_TOOL_NAME,
   buildGroupMentionModelText,
   buildStickerModelText,
   buildSessionPreviewTextFromMessage,
@@ -18,6 +20,7 @@ import {
   getMessageAttachments,
   getMessageSticker,
   getMessageVoice,
+  hasChatSummaryFixedStart,
   isCallStatusMessageMetadata,
   isTogetherListeningMessageMetadata,
   type ChatMessage,
@@ -46,6 +49,7 @@ type RuntimeHistoryEntry = { kind: 'message'; createdAt: string; message: ChatMe
 
 export class PromptHistoryBuilder {
   async loadBackgroundContext(params: AssemblePromptPackParams): Promise<string> {
+    if (params.runtimeContext?.mail?.assistantBlockedUser) return '';
     const group = params.runtimeContext?.groupChat;
     const upperBound = params.runtimeContext?.historyUpperBound;
     const sources = await getChatBackgroundContexts(params.aiConfig.id, params.sessionId, {
@@ -72,7 +76,7 @@ export class PromptHistoryBuilder {
       if (item.message!.isMe && item.message!.senderType === 'user') return false;
       return item.groupPlanId === runtime.groupChat!.planId;
     });
-    if (!snapshot.settings.generationEnabled && snapshot.settings.fixedMessageId === null) {
+    if (!snapshot.settings.generationEnabled && !hasChatSummaryFixedStart(snapshot.settings)) {
       const seen = new Set<string>();
       const allowed = new Set<number>(currentIds);
       const limit = runtime.groupChat!.recentWindowLimit;
@@ -90,7 +94,8 @@ export class PromptHistoryBuilder {
     }
     const messages = await this.buildRecentMessages(items.map((item) => ({ kind: 'message', createdAt: item.timestamp,
       message: { ...item.message!, metadataJson: JSON.stringify({ ...parseMessageMetadata(item.message!), actorName: item.actor!.name }) } })),
-    true, runtime, params.aiConfig.id, params.aiConfig.agentId);
+    true, runtime, params.aiConfig.id, params.aiConfig.agentId,
+    params.allowedToolNames?.includes(REPLY_TO_MESSAGE_TOOL_NAME));
     const summaryContent = snapshot.contextSegments.length ? SUMMARY_HISTORY_NOTICE + snapshot.contextSegments.map((segment) => JSON.stringify({
       content: segment.content, discussionStart: segment.sourceStartAt, discussionEnd: segment.sourceEndAt, timeZone: segment.timeZone,
     })).join('\n') : '';
@@ -101,7 +106,12 @@ export class PromptHistoryBuilder {
   async loadPrivateSummaryContext(params: AssemblePromptPackParams) {
     const protectedIds = params.runtimeContext?.batchedUserMessageIds ?? [];
     const recentLimit = params.runtimeContext?.recentWindowLimit ?? params.recentWindowLimit ?? DEFAULT_RECENT_WINDOW_LIMIT;
-    const snapshot = await getChatSummaryContext(params.sessionId, protectedIds, { importedHistoryLimit: recentLimit });
+    const snapshot = await getChatSummaryContext(params.sessionId, protectedIds, {
+      importedHistoryLimit: recentLimit,
+      consumedUserMessagesOnly: Boolean(params.runtimeContext?.mail),
+      includePrivateDeclineReason: !params.runtimeContext?.mail
+        && !['call', 'call_outgoing_decision'].includes(params.runtimeContext?.triggerSource ?? ''),
+    });
     let timeline = snapshot.timeline.filter((item) => item.eventId === undefined
       || item.eventId !== params.runtimeContext?.currentCallEventId);
     const upperBound = params.runtimeContext?.historyUpperBound;
@@ -116,7 +126,7 @@ export class PromptHistoryBuilder {
       && last?.source === 'chat' && last.kind === 'dialogue' && last.speaker === 'user') {
       timeline = timeline.slice(0, -1);
     }
-    if (!snapshot.settings.generationEnabled && snapshot.settings.fixedMessageId === null) {
+    if (!snapshot.settings.generationEnabled && !hasChatSummaryFixedStart(snapshot.settings)) {
       const identities = new Set<string>();
       let start = 0;
       for (let index = timeline.length - 1; index >= 0; index -= 1) {
@@ -130,7 +140,7 @@ export class PromptHistoryBuilder {
     const fromInputId = timeline.reduce((min, item) => item.messageId !== undefined ? Math.min(min, item.messageId) : min, Number.MAX_SAFE_INTEGER);
     // 未消费输入区间由 Chat 的固定输入组装器拥有；查询前就排除它，不重复读取后再丢弃。
     const toInputId = protectedIds.reduce((min, id) => Math.min(min, id), upperBound?.messageId ?? Number.MAX_SAFE_INTEGER);
-    const interrupted = fromInputId >= toInputId ? []
+    const interrupted = params.runtimeContext?.mail || fromInputId >= toInputId ? []
       : await getChatInterruptedTurnContext(params.sessionId, fromInputId, toInputId, 'history');
     const contextByInput = new Map<number, typeof interrupted>();
     for (const run of interrupted) {
@@ -144,7 +154,10 @@ export class PromptHistoryBuilder {
       ...(item.source === 'call' && item.callBoundary === undefined ? {
         systemNotice: '下一条来自通话历史记录，来源字段仅作定位，不代表当前通话状态。\n'
           + JSON.stringify({ callId: item.callId, speaker: item.speaker }),
-      } : item.isVoiceMessage && item.speaker === 'assistant' ? { systemNotice: AI_VOICE_HISTORY_NOTICE } : {}),
+      } : item.isVoiceMessage && item.speaker === 'assistant' ? { systemNotice: AI_VOICE_HISTORY_NOTICE }
+        : item.source === 'chat' && item.kind === 'dialogue' && item.speaker === 'user' && item.messageId !== undefined
+          && params.allowedToolNames?.includes(REPLY_TO_MESSAGE_TOOL_NAME)
+          ? { systemNotice: buildReplyToMessageNotice(item.messageId) } : {}),
       createdAt: item.timestamp,
       ...(item.messageId !== undefined ? { sourceMessageId: item.messageId } : {}),
       ...(item.eventId !== undefined ? { sourceCallEventId: item.eventId } : {}),
@@ -193,6 +206,7 @@ export class PromptHistoryBuilder {
       runtimeContext,
       params.aiConfig.id,
       params.aiConfig.agentId,
+      params.allowedToolNames?.includes(REPLY_TO_MESSAGE_TOOL_NAME),
     );
   }
 
@@ -284,6 +298,7 @@ export class PromptHistoryBuilder {
     runtimeContext: PromptPackRuntimeContext = {},
     assistantId = '',
     currentAgentId = '',
+    replyToMessageEnabled = false,
   ): Promise<PromptPackMessage[]> {
     const messages: PromptPackMessage[] = [];
 
@@ -325,7 +340,9 @@ export class PromptHistoryBuilder {
         ...(sourceMessageId ? { sourceMessageId } : {}),
         ...(sourceCallEventId ? { sourceCallEventId } : {}),
         ...(logicalMessageId ? { logicalMessageId } : {}),
-        ...(systemNotice !== undefined ? { systemNotice } : {}),
+        ...(systemNotice !== undefined ? { systemNotice }
+          : replyToMessageEnabled && entry.message.senderType === 'user'
+            ? { systemNotice: buildReplyToMessageNotice(entry.message.id) } : {}),
       });
     }
 
@@ -462,7 +479,9 @@ export class PromptHistoryBuilder {
     const isCurrentAI = actor.aiAssistantId === groupChat.currentAIId;
     const displayName = actor.name.trim() || 'AI';
 
-    return isCurrentAI ? text : `${displayName}：${text}`;
+    const quote = buildReplyQuoteModelText(message, currentAgentId);
+    const reply = quote ? `${quote}\n${text}` : text;
+    return isCurrentAI ? reply : `${displayName}：${reply}`;
   }
 
   private resolveAssistantMessageRole(

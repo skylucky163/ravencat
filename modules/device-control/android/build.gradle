@@ -22,6 +22,10 @@ android {
 
 dependencies {
   implementation "androidx.core:core-ktx:1.13.1"
+  // 无障碍助手 AIDL 契约：小红书步骤经 Binder 转发到助手进程
+  implementation project(':assistant-contract')
+  // 无障碍共享实现：内置服务进程内执行小红书步骤
+  implementation project(':assistant-core')
   // Device Observer 稳定事实源与 DTO（多订阅者事件源，只消费不 publish）
   implementation project(':device-observer')
   // 通用 Overlay primitive；只复用 Window/permission/launch intent，不复用 Floating lifecycle

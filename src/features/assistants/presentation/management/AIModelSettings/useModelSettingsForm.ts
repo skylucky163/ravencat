@@ -34,9 +34,10 @@ export default function useModelSettingsForm({ aiAssistant, onUpdated }: {
     temperature: temperatureInput.value,
     topP: topPInput.value,
     maxTokens: maxTokensInput.value,
+    maxTokensField: draft.maxTokensField,
     disableThinking: draft.disableThinking,
     reasoningEffort: draft.reasoningEffort,
-  }), [temperatureInput.value, topPInput.value, maxTokensInput.value, draft.disableThinking, draft.reasoningEffort]);
+  }), [temperatureInput.value, topPInput.value, maxTokensInput.value, draft.maxTokensField, draft.disableThinking, draft.reasoningEffort]);
   return {
     ...editor, ...draft,
     // 无效草稿保留原输入，滑杆只接受已保存的合法投影。
@@ -51,8 +52,9 @@ export default function useModelSettingsForm({ aiAssistant, onUpdated }: {
     handleTempChange: (value: string, immediate = false) => setField('tempInput', value, immediate),
     handleTopPChange: (value: string, immediate = false) => setField('topPInput', value, immediate),
     handleMaxTokensChange: (value: string) => setField('maxTokens', value),
+    setMaxTokensField: (value: ModelSettingsDraft['maxTokensField']) => setField('maxTokensField', value, true),
     getConnectionParams,
     fillServiceConnection: (service: { id: string; baseUrl: string; apiKey: string }) => change({ serviceConfigId: service.id, apiBaseUrl: service.baseUrl, apiKey: service.apiKey }, true),
-    handleReset: () => change({ tempInput: '', topPInput: '', maxTokens: '', reasoningEffort: 'auto' }, true),
+    handleReset: () => change({ tempInput: '', topPInput: '', maxTokens: '', maxTokensField: null, reasoningEffort: 'auto' }, true),
   };
 }

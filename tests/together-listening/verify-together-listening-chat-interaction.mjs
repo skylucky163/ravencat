@@ -172,7 +172,7 @@ const panelCapability = require(path.join(
   tempRoot,
   'src/features/chat/presentation/messages/components/chatToolPanelCapability.js',
 ));
-const gateway = createChatTogetherListeningGateway();
+const gateway = createChatTogetherListeningGateway(globalThis.__listenInteraction.together.runPostUserDeclineFollowUp);
 const hostContext = { chatSessionId: 'chat-1', aiConfig: { id: 'host-1', isHostAI: true } };
 
 assert.equal(entryPolicy.shouldShowTogetherListeningChatEntry({ isHostAI: true }), true);

@@ -21,7 +21,8 @@ export interface WalletChatReplyRequest {
 
 export interface WalletChatReplyResult {
   sessionId: string | null;
-  text: string;
+  /** null 表示模型成功完成回合并选择静默。 */
+  text: string | null;
   error: string | null;
 }
 
@@ -65,7 +66,7 @@ export async function triggerLedgerAIReply(
     };
   }
 
-  if (!chatReply.text.trim()) {
+  if (chatReply.text !== null && !chatReply.text.trim()) {
     return {
       success: false,
       error: '记账 AI 未生成可用回复',

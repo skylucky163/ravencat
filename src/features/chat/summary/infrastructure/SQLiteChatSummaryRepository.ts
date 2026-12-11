@@ -4,11 +4,11 @@ import { estimateTextTokens } from '@shared/prompt';
 import type { ChatMessage } from '../../messages/domain/ChatMessage';
 import { DEEPSEEK_HISTORY_IMPORT_SOURCE } from '../../messages/domain/DeepSeekImport';
 import { buildGroupMentionModelText } from '../../group/application/GroupMentionModelText';
-import { timelineOrderedMessagesCte, timelineProjectionOrderBy, timelineCursorCondition } from '../../messages/infrastructure/ChatTimelineSql';
+import { CHAT_NON_TOOL_MESSAGE_SQL, timelineOrderedMessagesCte, timelineProjectionOrderBy, timelineCursorCondition, toolHistoryCreatedAtSql } from '../../messages/infrastructure/ChatTimelineSql';
 import { parseChatContextCursor, projectChatContextMessage, type ChatCanonicalCursor, type ChatContextItem } from '../domain/ChatContext';
-import { editChatSummaryText, ChatSummaryEditError, type ChatSummaryTextEdit, CHAT_SUMMARY_MAX_AUTOMATIC_ATTEMPTS, DEFAULT_CHAT_SUMMARY_SETTINGS, type ChatSummaryAddition, type ChatSummaryCallBoundary, type ChatSummaryClaim, type ChatSummaryRepository, type ChatSummarySegment, type ChatSummarySettings, type ChatSummarySettingsPatch, type SecondaryChatSummaryClaim, type ChatSummarySearchInput, type ChatSummaryTask, type ChatSummaryTaskClaim, type ChatSummaryFailure, type ChatSummaryCallDiagnostics, type ChatSummaryLevel, type ChatSummaryContextOptions, ChatBackgroundContextOptions, ChatBackgroundContext } from '../domain/ChatSummaryRepository';
+import { editChatSummaryText, ChatSummaryEditError, type ChatSummaryTextEdit, CHAT_SUMMARY_MAX_AUTOMATIC_ATTEMPTS, DEFAULT_CHAT_SUMMARY_SETTINGS, hasChatSummaryFixedStart, type ChatFixedStartTarget, type ChatSummaryAddition, type ChatSummaryCallBoundary, type ChatSummaryClaim, type ChatSummaryRepository, type ChatSummarySegment, type ChatSummarySettings, type ChatSummarySettingsPatch, type SecondaryChatSummaryClaim, type ChatSummarySearchInput, type ChatSummaryTask, type ChatSummaryTaskClaim, type ChatSummaryFailure, type ChatSummaryCallDiagnostics, type ChatSummaryLevel, type ChatSummaryContextOptions, ChatBackgroundContextOptions, ChatBackgroundContext } from '../domain/ChatSummaryRepository';
 import type { CallSummarySource } from '@features/calls';
-import { buildConversationTimeline, selectSummaryRange, type ConversationContextItem } from '../domain/ChatSummaryTimeline';
+import { buildConversationTimeline, isArchivedGroupToolEvent, selectSummaryRange, type ConversationContextItem } from '../domain/ChatSummaryTimeline';
 
 async function isRecycledConversation(db: DatabaseReadExecutor, conversationId: string): Promise<boolean> {
   return await db.getFirstAsync(`SELECT 1 FROM sessions direct JOIN ai_assistants a ON a.id = direct.ai_assistant_id
@@ -154,12 +154,13 @@ function mapSegment(row: SegmentRow): ChatSummarySegment {
     sourceEndAt: row.source_end_at, timeZone: row.time_zone, createdAt: row.created_at, updatedAt: row.updated_at };
 }
 async function readSettings(db: DatabaseReadExecutor, conversationId: string): Promise<ChatSummarySettings> {
-  const row = await db.getFirstAsync<{ enabled: number; inject_enabled: number; fixed_message_id: number | null; secondary_enabled: number; secondary_token_threshold: number }>(
+  const row = await db.getFirstAsync<{ enabled: number; inject_enabled: number; fixed_message_id: number | null; fixed_turn_id: string | null; secondary_enabled: number; secondary_token_threshold: number }>(
     'SELECT * FROM chat_summary_settings WHERE conversation_id = ?', [conversationId]);
   const request = await db.getFirstAsync<{ timeout_seconds: number; max_output_tokens: number | null; model_config_id: string | null; group_trigger_count: number; primary_limit: number | null }>(
     'SELECT * FROM chat_summary_request_settings WHERE conversation_id = ?', [conversationId]);
   return { ...DEFAULT_CHAT_SUMMARY_SETTINGS, ...(row ? { generationEnabled: row.enabled === 1, injectEnabled: row.inject_enabled === 1,
-    fixedMessageId: row.fixed_message_id, secondaryEnabled: row.secondary_enabled === 1, secondaryTokenThreshold: row.secondary_token_threshold } : {}),
+    fixedMessageId: row.fixed_message_id, fixedTurnId: row.fixed_turn_id ?? null,
+    secondaryEnabled: row.secondary_enabled === 1, secondaryTokenThreshold: row.secondary_token_threshold } : {}),
     ...(request ? { requestTimeoutSeconds: request.timeout_seconds, maxOutputTokens: request.max_output_tokens,
       modelConfigId: request.model_config_id, groupTriggerCount: request.group_trigger_count, primaryLimit: request.primary_limit } : {}) };
 }
@@ -181,17 +182,24 @@ function claimKey(claim: ChatSummaryClaim): string {
 }
 interface ReadItemsOptions {
   visibleOnly?: boolean; after?: ChatCanonicalCursor | null; includeMessageId?: number; messageId?: number;
+  fixedTurnRunId?: string;
   importedHistoryLimit?: number;
+  includePrivateDeclineReason?: boolean;
+  throughReplyCursor?: number;
 }
+type ReadContextItem = ChatContextItem & { fixedPreview?: string };
 const isImportedHistory = `json_extract(CASE WHEN json_valid(m.metadata_json) THEN m.metadata_json END, '$.importSource') IS '${DEEPSEEK_HISTORY_IMPORT_SOURCE}'`;
-async function readItems(db: DatabaseReadExecutor, conversationId: string, options: ReadItemsOptions = {}): Promise<ChatContextItem[]> {
+const fixedTurnCandidates = `AND m.turn_run_id = ? AND m.turn_item_index IS NOT NULL
+  AND (m.sender_type = 'assistant' OR (m.sender_type = 'system'
+    AND json_extract(CASE WHEN json_valid(m.metadata_json) THEN m.metadata_json END, '$.phase') = 'replyDeclined'))`;
+async function readItems(db: DatabaseReadExecutor, conversationId: string, options: ReadItemsOptions = {}): Promise<ReadContextItem[]> {
   return (await readItemPage(db, conversationId, options)).items;
 }
 async function readItemPage(
   db: DatabaseReadExecutor,
   conversationId: string,
-  { visibleOnly = true, after = null, includeMessageId, messageId, limit, importedHistoryLimit }: ReadItemsOptions & { limit?: number },
-): Promise<{ items: ChatContextItem[]; nextCursor: ChatCanonicalCursor | null; hasMore: boolean }> {
+  { visibleOnly = true, after = null, includeMessageId, messageId, fixedTurnRunId, limit, importedHistoryLimit, includePrivateDeclineReason, throughReplyCursor }: ReadItemsOptions & { limit?: number },
+): Promise<{ items: ReadContextItem[]; nextCursor: ChatCanonicalCursor | null; hasMore: boolean }> {
   const group = await db.getFirstAsync<{ id: string }>('SELECT id FROM group_chats WHERE id = ?', [conversationId]);
   const members = group ? await db.getAllAsync<{ aiAssistantId: string; agentId: string; name: string }>(`SELECT m.ai_assistant_id AS aiAssistantId,
     m.agent_id AS agentId, a.name FROM group_chat_members m JOIN ai_assistants a ON a.id = m.ai_assistant_id WHERE m.group_id = ?`, [conversationId]) : [];
@@ -205,11 +213,20 @@ async function readItemPage(
         SELECT m.id FROM messages m WHERE m.session_id = ? AND ${isImportedHistory}
           AND m.sender_type IN ('user', 'assistant') ORDER BY m.id DESC LIMIT ?
       ))`;
+  const toolHistoryFilter = group ? CHAT_NON_TOOL_MESSAGE_SQL
+    : `(${CHAT_NON_TOOL_MESSAGE_SQL} OR ${toolHistoryCreatedAtSql(
+      'CASE WHEN json_valid(m.metadata_json) THEN m.metadata_json END', 'm.created_at',
+    )} > COALESCE((SELECT h.cleared_at FROM chat_tool_history_cutoffs h
+      JOIN sessions s ON s.ai_assistant_id = h.assistant_id WHERE s.id = ?), ''))`;
   // 已处理历史在 SQL 边界排除，避免每次 claim 都在独占事务中解析、排序并传回整段历史。
+  // 当前会话、跨会话背景和摘要共用原文边界，清理后旧工具记录不会进入新的私聊摘要输入。
   // 自主 run 状态按会话聚合一次；共享回合由展示状态裁决，旧记录仍读取自身终态。
   const rows = await db.getAllAsync<ContextRow>(`${timelineOrderedMessagesCte(`m.session_id = ?
+    AND ${toolHistoryFilter}
     ${messageId !== undefined ? 'AND m.id = ?' : ''}
+    ${fixedTurnRunId === undefined ? '' : fixedTurnCandidates}
     ${importedHistoryFilter}
+    ${throughReplyCursor === undefined ? '' : `AND (m.sender_type <> 'user' OR m.id <= ? OR ${isImportedHistory})`}
     ${visibleOnly ? 'AND m.id > COALESCE((SELECT visible_after_message_id FROM sessions WHERE id = m.session_id), 0)' : ''}`)}
     , pending_activity_runs AS (
       SELECT turn_run_id FROM messages
@@ -225,17 +242,28 @@ async function readItemPage(
     FROM ordered_messages o
     LEFT JOIN pending_activity_runs p ON p.turn_run_id = o.turn_run_id
     ${condition ? `WHERE ${condition.sql}${includeMessageId !== undefined ? ' OR id = ?' : ''}` : ''}
-    ORDER BY ${timelineProjectionOrderBy('ASC')}${limit === undefined ? '' : ' LIMIT ?'}`, [conversationId, ...(messageId !== undefined ? [messageId] : []),
+    ORDER BY ${timelineProjectionOrderBy('ASC')}${limit === undefined ? '' : ' LIMIT ?'}`, [conversationId, ...(group ? [] : [conversationId]), ...(messageId !== undefined ? [messageId] : []),
+      ...(fixedTurnRunId === undefined ? [] : [fixedTurnRunId]),
       ...(importedHistoryLimit === undefined || importedHistoryLimit === 0 ? [] : [conversationId, importedHistoryLimit]),
-      conversationId, ...(condition?.params ?? []), ...(condition && includeMessageId !== undefined ? [includeMessageId] : []), ...(limit === undefined ? [] : [limit])]);
-  const items = rows.flatMap((row) => {
+      ...(throughReplyCursor === undefined ? [] : [throughReplyCursor]), conversationId,
+      ...(condition?.params ?? []), ...(condition && includeMessageId !== undefined ? [includeMessageId] : []), ...(limit === undefined ? [] : [limit])]);
+  const items = rows.flatMap((row): ReadContextItem[] => {
     const cursor: ChatCanonicalCursor = [row.timeline_order_created_at, row.timeline_order_anchor_id, row.timeline_order_item_index, row.id];
     const message: ChatMessage = { id: row.id, sessionId: row.session_id, text: row.text,
       agentId: row.agent_id,
       isMe: row.is_me === 1, isRead: true, senderType: row.sender_type, time: row.time, createdAt: row.created_at,
       showTimeSeparatorBefore: false, status: row.status, deliveryStatus: row.delivery_status,
       metadataJson: row.metadata_json, replyToText: row.reply_to_text, logicalMessageId: row.logical_message_id };
-    const item = projectChatContextMessage(message, cursor);
+    const item = projectChatContextMessage(message, cursor, !group && includePrivateDeclineReason);
+    if (fixedTurnRunId !== undefined) {
+      if (!item || row.agent_activity_pending) return [];
+      if (message.senderType === 'assistant' && item.kind === 'dialogue') return [item];
+      if (message.senderType === 'system' && item.kind === 'app_event') {
+        // 静默仍可作为上下文起点，设置页使用用户在聊天中看到的提示。
+        return [{ ...item, fixedPreview: message.text }];
+      }
+      return [];
+    }
     if (item && group) {
       const metadata = row.metadata_json === null ? {} : JSON.parse(row.metadata_json);
       const member = members.find((candidate) => candidate.aiAssistantId === metadata.actorAIId || candidate.agentId === (metadata.actorAgentId ?? row.agent_id));
@@ -252,6 +280,16 @@ async function readItemPage(
   const last = rows.at(-1);
   return { items, hasMore: limit !== undefined && rows.length === limit,
     nextCursor: last ? [last.timeline_order_created_at, last.timeline_order_anchor_id, last.timeline_order_item_index, last.id] : null };
+}
+
+/** 当前版本从首个答复气泡开始，只有明确静默时才以静默提示作为起点。 */
+async function resolveFixedTurnStart(db: DatabaseReadExecutor, conversationId: string, fixedTurnId: string) {
+  const versionSet = await db.getFirstAsync<{ current_run_id: string }>(
+    'SELECT current_run_id FROM chat_reply_version_sets WHERE id = ?', [fixedTurnId]);
+  const currentRunId = versionSet?.current_run_id ?? fixedTurnId;
+  const items = await readItems(db, conversationId, { fixedTurnRunId: currentRunId });
+  const item = items.find(candidate => candidate.kind === 'dialogue') ?? items[0];
+  return item === undefined ? null : { item, currentRunId };
 }
 
 async function readPrimaryRange(db: DatabaseReadExecutor, conversationId: string, fromCursor: ChatCanonicalCursor | null,
@@ -283,12 +321,13 @@ async function readPrimaryRange(db: DatabaseReadExecutor, conversationId: string
 async function saveSettings(tx: DatabaseTransactionExecutor, conversationId: string, settings: ChatSummarySettings) {
   await readState(tx, conversationId);
   await tx.runAsync(`INSERT INTO chat_summary_settings
-    (conversation_id, enabled, inject_enabled, fixed_message_id, secondary_enabled, secondary_token_threshold)
-    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(conversation_id) DO UPDATE SET enabled = excluded.enabled,
+    (conversation_id, enabled, inject_enabled, fixed_message_id, fixed_turn_id, secondary_enabled, secondary_token_threshold)
+    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(conversation_id) DO UPDATE SET enabled = excluded.enabled,
     inject_enabled = excluded.inject_enabled, fixed_message_id = excluded.fixed_message_id,
+    fixed_turn_id = excluded.fixed_turn_id,
     secondary_enabled = excluded.secondary_enabled, secondary_token_threshold = excluded.secondary_token_threshold`,
   [conversationId, Number(settings.generationEnabled), Number(settings.injectEnabled), settings.fixedMessageId,
-    Number(settings.secondaryEnabled), settings.secondaryTokenThreshold]);
+    settings.fixedTurnId, Number(settings.secondaryEnabled), settings.secondaryTokenThreshold]);
   await tx.runAsync(`INSERT INTO chat_summary_request_settings (conversation_id,timeout_seconds,max_output_tokens,model_config_id,group_trigger_count,primary_limit)
     VALUES (?,?,?,?,?,?) ON CONFLICT(conversation_id) DO UPDATE SET timeout_seconds = excluded.timeout_seconds,
     max_output_tokens = excluded.max_output_tokens, model_config_id = excluded.model_config_id,
@@ -321,6 +360,11 @@ async function insertSegment(tx: DatabaseTransactionExecutor, conversationId: st
 }
 export class SQLiteChatSummaryRepository implements ChatSummaryRepository {
   constructor(private readonly readCalls: CallSourceReader) {}
+  async clearToolHistory(assistantId: string): Promise<void> {
+    await executor('clearToolHistory', 'interactive').runAsync(`INSERT INTO chat_tool_history_cutoffs (assistant_id, cleared_at)
+      VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      ON CONFLICT(assistant_id) DO UPDATE SET cleared_at = MAX(cleared_at, excluded.cleared_at)`, [assistantId]);
+  }
   async captureGroupHistoryInTransaction(tx: DatabaseTransactionExecutor, groupId: string, groupName: string): Promise<ChatBackgroundContext> {
     const settings = await readSettings(tx, groupId);
     const raw = (await readItems(tx, groupId)).filter(item => item.pending !== true);
@@ -396,7 +440,8 @@ export class SQLiteChatSummaryRepository implements ChatSummaryRepository {
         for (const row of histories) {
           if (options.upperBound && row.exited_at > options.upperBound.createdAt) continue;
           const frozen: ChatBackgroundContext = JSON.parse(row.context_json);
-          const timeline = frozen.timeline.filter(item => !options.upperBound || item.messageId! <= options.upperBound.messageId);
+          const timeline = frozen.timeline.filter(item => !isArchivedGroupToolEvent(item)
+            && (!options.upperBound || item.messageId! <= options.upperBound.messageId));
           const seen = new Set<string>();
           let start = 0;
           for (let index = timeline.length - 1; index >= 0; index--) {
@@ -414,16 +459,30 @@ export class SQLiteChatSummaryRepository implements ChatSummaryRepository {
     });
   }
 
-  async readContext(conversationId: string, protectedMessageIds: readonly number[], { importedHistoryLimit }: ChatSummaryContextOptions = {}) {
+  async readContext(conversationId: string, protectedMessageIds: readonly number[], { importedHistoryLimit, includePrivateDeclineReason, consumedUserMessagesOnly }: ChatSummaryContextOptions = {}) {
     return executor('context', 'interactive').withExclusiveTransactionAsync(async (tx) => {
       const state = await readState(tx, conversationId);
       const settings = await readSettings(tx, conversationId);
       const segments = await readSegments(tx, conversationId);
-      const fixed = settings.fixedMessageId === null ? null : (await readItems(tx, conversationId, { messageId: settings.fixedMessageId }))[0];
-      if (settings.fixedMessageId !== null && !fixed) throw new Error('固定起点不在当前可见的对话范围内');
+      let fixed: ReadContextItem | null = null;
+      if (settings.fixedTurnId !== null) {
+        const resolved = await resolveFixedTurnStart(tx, conversationId, settings.fixedTurnId);
+        if (resolved === null) {
+          // 固定那一轮的消息已被删空：同事务清掉悬空引用，从本次读取起按未固定继续。
+          await tx.runAsync('UPDATE chat_summary_settings SET fixed_turn_id = NULL WHERE conversation_id = ?', [conversationId]);
+          settings.fixedTurnId = null;
+        } else fixed = resolved.item;
+      } else if (settings.fixedMessageId !== null) {
+        fixed = (await readItems(tx, conversationId, { messageId: settings.fixedMessageId }))[0] ?? null;
+        if (!fixed) throw new Error('固定起点不在当前可见的对话范围内');
+      }
+      // 邮件本轮只拥有邮件输入，未召唤的私聊仍由 Chat 的用户输入游标保护。
+      const turn = consumedUserMessagesOnly ? await tx.getFirstAsync<{ reply_cursor: number }>(
+        'SELECT reply_cursor FROM conversation_turn_state WHERE session_id = ?', [conversationId]) : null;
       const raw = await readItems(tx, conversationId, { after: fixed ? fixed.cursor
         : settings.generationEnabled ? parseChatContextCursor(state.processed_cursor) : null,
-        ...(fixed ? { includeMessageId: fixed.messageId } : { importedHistoryLimit }) });
+        ...(fixed ? { includeMessageId: fixed.messageId } : { importedHistoryLimit }), includePrivateDeclineReason,
+        throughReplyCursor: turn?.reply_cursor });
       const protectedIds = new Set(protectedMessageIds);
       // 未消费输入及其已封存的中断正文由固定输入组装器按原任务顺序提供，普通历史不再重复注入。
       const protectedReplies = protectedMessageIds.length ? await tx.getAllAsync<{ id: number }>(`SELECT m.id FROM messages m
@@ -440,7 +499,7 @@ export class SQLiteChatSummaryRepository implements ChatSummaryRepository {
       const tasks = (await tx.getAllAsync<TaskRow>('SELECT * FROM chat_summary_tasks WHERE conversation_id = ? ORDER BY created_at,id', [conversationId])).map(mapTask);
       return { tasks, segments, settings, contextSegments: selectContextSegments(segments, settings), raw: visible,
         pendingCalls: calls, timeline: buildTimeline(visible), fixedStart: fixed ? { messageId: fixed.messageId,
-          content: fixed.content, messageCount: new Set(buildTimeline(raw).flatMap((item) => item.logicalIdentity === null ? [] : [item.logicalIdentity])).size } : null };
+          content: fixed.fixedPreview ?? fixed.content, messageCount: new Set(buildTimeline(raw).flatMap((item) => item.logicalIdentity === null ? [] : [item.logicalIdentity])).size } : null };
     });
   }
   async prepareConversations(now: string, conversationIds?: readonly string[]) {
@@ -542,7 +601,7 @@ export class SQLiteChatSummaryRepository implements ChatSummaryRepository {
   async updateSettings(conversationId: string, patch: ChatSummarySettingsPatch) {
     await executor('settings').withExclusiveTransactionAsync(async (tx) => {
       const settings = { ...await readSettings(tx, conversationId), ...patch };
-      if (settings.fixedMessageId !== null && settings.generationEnabled) throw new Error('请先取消固定消息起点，再开启一级摘要');
+      if (hasChatSummaryFixedStart(settings) && settings.generationEnabled) throw new Error('请先取消固定消息起点，再开启一级摘要');
       await saveSettings(tx, conversationId, settings);
       if (patch.requestTimeoutSeconds !== undefined || patch.maxOutputTokens !== undefined || patch.modelConfigId !== undefined
         || patch.primaryLimit !== undefined) {
@@ -553,13 +612,37 @@ export class SQLiteChatSummaryRepository implements ChatSummaryRepository {
   }
   async setFixedStart(conversationId: string, messageId: number | null) {
     await executor('fixedStart').withExclusiveTransactionAsync(async (tx) => {
+      let fixedTurnId: string | null = null;
       if (messageId !== null) {
         const item = (await readItems(tx, conversationId, { messageId }))[0];
         if (!item || item.kind !== 'dialogue' || item.pending === true) throw new Error('只能固定当前会话已发送的对话消息');
+        // 回合条目固定到源回合：版本集的 id 永远是最初的 run id，重写只换 current_run_id。
+        const origin = await tx.getFirstAsync<{ turn_run_id: string | null; turn_item_index: number | null }>(
+          'SELECT turn_run_id, turn_item_index FROM messages WHERE id = ?', [messageId]);
+        if (origin?.turn_run_id != null && origin.turn_item_index != null) {
+          const versionSet = await tx.getFirstAsync<{ id: string }>(
+            'SELECT id FROM chat_reply_version_sets WHERE current_run_id = ?', [origin.turn_run_id]);
+          fixedTurnId = versionSet?.id ?? origin.turn_run_id;
+        }
       }
       const settings = await readSettings(tx, conversationId);
-      await saveSettings(tx, conversationId, { ...settings, fixedMessageId: messageId,
+      await saveSettings(tx, conversationId, { ...settings,
+        fixedMessageId: fixedTurnId === null ? messageId : null, fixedTurnId,
         ...(messageId !== null ? { generationEnabled: false } : {}) });
+    });
+  }
+  async readFixedStartTarget(conversationId: string): Promise<ChatFixedStartTarget | null> {
+    return executor('fixedTarget', 'interactive').withExclusiveTransactionAsync(async (tx) => {
+      const settings = await readSettings(tx, conversationId);
+      if (settings.fixedTurnId !== null) {
+        const resolved = await resolveFixedTurnStart(tx, conversationId, settings.fixedTurnId);
+        if (resolved === null) {
+          await tx.runAsync('UPDATE chat_summary_settings SET fixed_turn_id = NULL WHERE conversation_id = ?', [conversationId]);
+          return null;
+        }
+        return { kind: 'turn', runId: resolved.currentRunId };
+      }
+      return settings.fixedMessageId === null ? null : { kind: 'user', messageId: settings.fixedMessageId };
     });
   }
   async claimSecondary(conversationId: string, claimId: string, now: string, expiresAt: string, timeZone: string): Promise<SecondaryChatSummaryClaim | null> {

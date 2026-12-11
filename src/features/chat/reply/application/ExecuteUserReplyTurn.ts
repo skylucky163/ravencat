@@ -16,6 +16,7 @@ import { processAIReply } from './ProcessAIReply';
 import { createSingleTransactionTurnCommit } from './SingleTransactionTurnCommit';
 import { ChatTurnPresentation } from './ChatTurnPresentationRuntime';
 import { USER_SUMMON_INTENT } from '../domain/UserSummonIntent';
+import { buildChatReplyDeclinePromptBlock } from './ReplyTaskPromptBlocks';
 import type {
   AIReplyConfig,
   AIReplyRuntimeContext,
@@ -76,7 +77,6 @@ export async function executeUserReplyTurn(
       // 区间内没有用户消息（例如已被其它路径消费）：没有可回复输入，安静结束。
       return 'empty_reply';
     }
-
     await processAIReply(
       run.sessionId,
       isCompanionshipSummon ? USER_SUMMON_INTENT : input.displayText,
@@ -96,6 +96,8 @@ export async function executeUserReplyTurn(
         triggerReason: run.kind === 'summon' ? 'user_summon' : 'user_message',
         relatedEntityType: isCompanionshipSummon ? 'conversation' : 'message',
         relatedEntityId: isCompanionshipSummon ? run.sessionId : String(lastUserMessage!.id),
+        canDeclineUserReply: true,
+        promptBlocks: [buildChatReplyDeclinePromptBlock()],
         ...(isCompanionshipSummon ? { forceAppendUserText: true, memoryParticipation: 'read_write' as const } : {}),
         batchedUserMessageIds: input.userMessages.map((message) => message.id),
         batchedUserMessageCount: input.userMessages.length,

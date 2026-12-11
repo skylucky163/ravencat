@@ -18,14 +18,9 @@ const runLoopModule = loadTypeScriptModule('src/platform/agentRuntime/AgentRunLo
   './AgentRunState': runStateModule,
   './AgentToolExecutor': toolExecutorModule,
 });
-const runtimeControlModule = loadTypeScriptModule(
-  'src/platform/agentRuntime/AgentRuntimeControl.ts',
-  { './AgentRunState': runStateModule },
-);
 const runtimeModule = loadTypeScriptModule('src/platform/agentRuntime/AgentRuntime.ts', {
   './AgentRuntimeGuards': guardsModule,
   './AgentRunState': runStateModule,
-  './AgentRuntimeControl': runtimeControlModule,
   './AgentRunLoop': runLoopModule,
   './AgentToolExecutor': toolExecutorModule,
 });
@@ -63,7 +58,8 @@ const baseAIClientGatewayModule = loadTypeScriptModule(
 const chatGatewayModule = loadTypeScriptModule(
   'src/features/chat/reply/agent/ChatAgentModelGateway.ts',
   {
-    '@platform/agentRuntime': baseAIClientGatewayModule,
+    '@platform/agentRuntime': { ...baseAIClientGatewayModule, ...runStateModule },
+    '../application/AutonomousReplyContract': loadTypeScriptModule('src/features/chat/reply/application/AutonomousReplyContract.ts'),
   },
 );
 const genericGatewaySource = read(
@@ -173,6 +169,7 @@ const imageToolModule = loadTypeScriptModule('src/features/chat/reply/agent/Send
 const timelineModule = loadTypeScriptModule(
   'src/features/chat/reply/agent/ChatAgentTimeline.ts',
   {
+    '@shared/aiTools/mailToolNames': loadTypeScriptModule('src/shared/aiTools/mailToolNames.ts'),
     '../application/AutonomousReplyContract': autonomousReplyContract,
     '@features/stickers': {
       isStickerSendIntent: (value) => value?.discriminator === 'ravencat.sticker.send.v1',
@@ -182,6 +179,7 @@ const timelineModule = loadTypeScriptModule(
     },
     './SharedMomentSendIntent': sharedMomentIntent,
     './SendImageTool': imageToolModule,
+    './ReplyToMessageIntent': loadTypeScriptModule('src/features/chat/reply/agent/ReplyToMessageIntent.ts'),
     '../../messages/domain/chatMessageMetadata': {
       buildChatVoiceMessageMetadata: (voice) => ({ kind: 'voice', voice }),
     },
@@ -239,6 +237,8 @@ const projectorModule = loadTypeScriptModule(
     '../application/AssistantReplyPersistence': replyPersistenceMock,
     '../application/ChatReplyAbort': replyAbortMock,
     '../application/AutonomousReplyContract': autonomousReplyContract,
+    '../application/ChatReplyMetadata': metadataMock,
+    '../application/ChatReplyUtils': { formatMessageTime: () => '12:00' },
     './ChatAgentToolTimelineProjector': toolTimelineModule,
     './ChatStreamingReplyProjector': {
       ChatStreamingReplyProjector: class {
@@ -259,7 +259,6 @@ const { AgentToolRegistry } = registryModule;
 const { createChatAgentTask, CHAT_AGENT_TASK_BUDGET_PRESET } = chatTaskModule;
 let activeTools = [];
 let capturedRunResult = null;
-let activeRuntime = null;
 let capturedLegacyContext = null;
 let capturedLegacyExecutionContext = null;
 const runtimeToolContextCalls = [];
@@ -280,13 +279,8 @@ const chatRuntimeDependencies = {
       for (const tool of activeTools) {
         registry.register(tool);
       }
-      activeRuntime = new AgentRuntime({ modelGateway, registry });
-      capturedRunResult = await activeRuntime.run(request);
-      return capturedRunResult;
-    },
-    cancel: async (request) => {
-      assert.ok(activeRuntime, 'Chat Agent cancel 必须命中原 Runtime');
-      capturedRunResult = await activeRuntime.cancel(request);
+      const runtime = new AgentRuntime({ modelGateway, registry });
+      capturedRunResult = await runtime.run(request);
       return capturedRunResult;
     },
   },
@@ -407,7 +401,6 @@ function genericTurnRequest({
   tools,
   history = [],
   forceFinalResponse = false,
-  completionContinuationInstruction,
 }) {
   return {
     task: {},
@@ -419,8 +412,7 @@ function genericTurnRequest({
       forceFinalResponse,
     },
     transport,
-    completionContinuationInstruction,
-    signal: new AbortController().signal,
+      signal: new AbortController().signal,
   };
 }
 
@@ -508,22 +500,6 @@ assert.deepEqual(historyProvider.requests[0].messages, [
   },
 ], 'Runtime assistant/tool history 保持原映射，正常续轮不追加额度提示');
 
-const continuationProvider = createProvider([response({ text: 'continuation ok' })]);
-const continuationGateway = new baseAIClientGatewayModule.BaseAIClientAgentModelGateway({
-  client: continuationProvider,
-  initialMessages: [{ role: 'user', content: '既有历史' }],
-  diagnosticContext: { runId: 'continuation-run' },
-});
-await continuationGateway.runTurn(genericTurnRequest({
-  transport: 'complete',
-  tools: [genericToolDescriptor()],
-  completionContinuationInstruction: '只执行完成前的受限决策。',
-}));
-assert.deepEqual(continuationProvider.requests[0].messages.slice(0, 3), [
-  { role: 'user', content: '既有历史' },
-  { role: 'system', content: '只执行完成前的受限决策。' },
-], 'completion continuation 指令必须以机器 system context 进入同一个模型历史');
-
 const finalProvider = createProvider([response({ text: 'final ok' })]);
 const finalGateway = new baseAIClientGatewayModule.BaseAIClientAgentModelGateway({
   client: finalProvider,
@@ -610,7 +586,6 @@ async function runChatCase({
   nextMessageId = 1;
   activeTools = tools;
   capturedRunResult = null;
-  activeRuntime = null;
   capturedLegacyContext = null;
   capturedLegacyExecutionContext = null;
   runtimeToolContextCalls.length = 0;
@@ -1565,17 +1540,20 @@ assert.equal(deltaTimeline.snapshots()[0].text, '相同文本');
 const batchTimeline = new timelineModule.ChatAgentTimeline('batch-run');
 batchTimeline.startStep(1);
 batchTimeline.reconcileModelTurn(1, createTimelineTurn({
-  toolCalls: [modelToolCall('call-a', 'first'), modelToolCall('call-b', 'second')],
+  toolCalls: [modelToolCall('call-a', 'read_in_app_mail', { id: 85 }), modelToolCall('call-b', 'send_in_app_mail', { body: 'AI 私信' })],
   finishReason: 'tool_calls',
 }));
 batchTimeline.startToolStatus(1);
-batchTimeline.completeToolCall(1, 'call-a', { status: 'success', data: 1, modelContent: 'a' });
+assert.deepEqual(batchTimeline.snapshots().find(item => item.kind === 'tool').toolExecutions.map(call => JSON.parse(call.arguments)), [{}, {}],
+  '邮箱工具在完成前的过程快照不带邮件 ID 或正文');
+batchTimeline.completeToolCall(1, 'call-a', {
+  status: 'success', data: 1, modelContent: '本轮读取的邮件正文', metadata: { modelContentForCurrentRunOnly: true },
+});
 batchTimeline.completeToolCall(1, 'call-b', { status: 'success', data: 2, modelContent: 'b' });
-assert.equal(
-  batchTimeline.snapshots().filter((item) => item.kind === 'tool').length,
-  1,
-  '工具批次：同 step 只能有一条 tool timeline item',
-);
+const batchSnapshots = batchTimeline.snapshots().filter((item) => item.kind === 'tool');
+assert.equal(batchSnapshots.length, 1, '工具批次：同 step 只能有一条 tool timeline item');
+assert.deepEqual(batchSnapshots[0].toolExecutions.map(({ status, modelContent }) => [status, modelContent]),
+  [['success', undefined], ['success', 'b']], '本轮专用结果保留成功状态，正文不进入聊天过程记录');
 
 const phonePackageTimeline = new timelineModule.ChatAgentTimeline(
   'phone-package-run',
@@ -1625,16 +1603,18 @@ assert.match(failedTool.text, /调用失败/);
 // 应用通知中的静默控制在写入正文前处理；普通 Chat 文本仍由原有投影处理。
 {
   const committed = [];
+  const silenceRecords = [];
   let silenceCount = 0;
   const { ChatAgentRunProjector } = projectorModule;
-  for (const [allowSilentReply, assistantText] of [
-    [true, autonomousReplyContract.AUTONOMOUS_SILENT_REPLY],
+  for (const [applicationTriggered, assistantText] of [
+    [true, `${autonomousReplyContract.AUTONOMOUS_SILENT_REPLY}\n这次先不打扰。`],
     [true, '我想和你聊聊这张申请卡。'],
     [false, autonomousReplyContract.AUTONOMOUS_SILENT_REPLY],
   ]) {
     const projector = new ChatAgentRunProjector({
-      sessionId: 'session-host', repository: {}, callbacks: { onSilentReply: () => silenceCount++ },
-      aiConfig: { id: 'host', agentId: 'agent-host' }, runtimeContext: { allowSilentReply },
+      sessionId: 'session-host', repository: { commitMessage: async input => silenceRecords.push(input) },
+      callbacks: { onSilentReply: () => silenceCount++ },
+      aiConfig: { id: 'host', agentId: 'agent-host' }, runtimeContext: { inputSource: applicationTriggered ? 'application' : undefined },
       policy: { modelTransport: 'complete', enableTools: false },
       projection: { kind: 'legacy', persistence: { persistCompletedAssistantReply: async params => committed.push(params.response.text) } },
       stopRuntime: () => {}, replyRunId: 'host-role-notice', finalAssistantPolicy: 'commit_as_reply',
@@ -1643,20 +1623,15 @@ assert.match(failedTool.text, /调用失败/);
     await projector.completeRun({ terminalCode: 'COMPLETED', steps: [{ stepIndex: 1, toolCalls: [] }] });
   }
   assert.equal(silenceCount, 1);
+  assert.equal(silenceRecords[0].previewText, null);
+  assert.equal(JSON.parse(silenceRecords[0].message.metadataJson).privateDeclineReason, '这次先不打扰。');
   assert.deepEqual(committed, ['我想和你聊聊这张申请卡。', autonomousReplyContract.AUTONOMOUS_SILENT_REPLY]);
 }
 
 // 拆包工具的稳定事实由真实 canonical projector 传给 T3，不由模型文本解析。
 {
-  const canonicalProjectorModule = loadTypeScriptModule('src/features/chat/reply/agent/ChatAgentRunProjector.ts', {
-    '../application/ChatReplyAbort': replyAbortMock,
-    '../application/AutonomousReplyContract': autonomousReplyContract,
-    './ChatAgentToolTimelineProjector': toolTimelineModule,
-    './ChatStreamingReplyProjector': {},
-    './ChatAgentTimeline': timelineModule,
-  });
   let committedParams;
-  const projector = new canonicalProjectorModule.ChatAgentRunProjector({
+  const projector = new projectorModule.ChatAgentRunProjector({
     sessionId: 'session-1', repository: {}, callbacks: {},
     aiConfig: { id: 'assistant-1', agentId: 'agent-1', name: 'Kimi' },
     runtimeContext: {}, policy: { bubbleDeliveryMode: 'multi-bubble' },
@@ -1698,15 +1673,9 @@ for (const [toolName, data, expectedText] of [
     mimeType: 'audio/wav', durationMs: 1200, preparedMedia: {},
   }, '晚安，我陪着你'],
 ]) {
-  const canonicalProjectorModule = loadTypeScriptModule('src/features/chat/reply/agent/ChatAgentRunProjector.ts', {
-    '../application/ChatReplyAbort': replyAbortMock,
-    '../application/AutonomousReplyContract': autonomousReplyContract,
-    './ChatAgentToolTimelineProjector': toolTimelineModule,
-    './ChatStreamingReplyProjector': {}, './ChatAgentTimeline': timelineModule,
-  });
   const commits = [];
   const runId = `finish-${toolName}`;
-  const projector = new canonicalProjectorModule.ChatAgentRunProjector({
+  const projector = new projectorModule.ChatAgentRunProjector({
     sessionId: outputSessionId, repository: {}, callbacks: {},
     aiConfig: { id: 'assistant-1', agentId: 'agent-1', name: 'Kimi' },
     runtimeContext: { replyRunId: runId, ...(scope==='group'?{groupChat:{groupId:outputSessionId,planId:'group-plan',taskId:runId}}:{}) }, policy: { bubbleDeliveryMode: 'multi-bubble' },
@@ -1766,8 +1735,8 @@ for (const [toolName, data, expectedText] of [
 // 日程的持久展示、失败保留与中断由真实 SQLite 集成验证覆盖。
 // 静默仅由最终正文的完整控制信号决定，含标记的普通句子照常发送。
 for (const [text, shouldSend] of [
-  [autonomousReplyContract.AUTONOMOUS_SILENT_REPLY, false],
-  [` \n${autonomousReplyContract.AUTONOMOUS_SILENT_REPLY}\n `, false],
+  [`${autonomousReplyContract.AUTONOMOUS_SILENT_REPLY}\n已经办完了。`, false],
+  [` \n${autonomousReplyContract.AUTONOMOUS_SILENT_REPLY}\n 不想打扰。 `, false],
   ['本次无需打扰用户', true],
   [`这是标记 ${autonomousReplyContract.AUTONOMOUS_SILENT_REPLY} 的说明`, true],
 ]) {
@@ -1799,7 +1768,7 @@ const autonomousCommitParams = {
 assert.ok(autonomousTimeline.buildCommitItems({ ...autonomousCommitParams, finalStepIndex: 1 })
   .some(({ message }) => message.senderType === 'assistant' && message.text === '先检查一下'), '日程前言与普通聊天使用相同的正文规则');
 autonomousTimeline.startStep(2);
-autonomousTimeline.reconcileModelTurn(2, createTimelineTurn({ assistantText: autonomousReplyContract.AUTONOMOUS_SILENT_REPLY }));
+autonomousTimeline.reconcileModelTurn(2, createTimelineTurn({ assistantText: `${autonomousReplyContract.AUTONOMOUS_SILENT_REPLY}\n已经发过表情了。` }));
 const silentAfterToolItems = autonomousTimeline.buildCommitItems({
   sessionId: 'session-1', aiConfig: { id: 'assistant-1', agentId: 'agent-1', name: 'Kimi' },
   policy: { bubbleDeliveryMode: 'multi-bubble' }, finalAssistantPolicy: 'autonomous_reply', finalStepIndex: 2,

@@ -1,12 +1,6 @@
 package expo.modules.deviceobserver
 
-import android.graphics.Bitmap
-
-internal data class CapturedScreenshotBitmap(
-  val bitmap: Bitmap,
-  val capturedAtEpochMs: Long,
-)
-
+/** 设备观察截图的冻结结果：文件在主应用私有缓存，像素两条 Provider 路径各自写入。 */
 internal data class DeviceScreenshot(
   val uri: String,
   val width: Int,

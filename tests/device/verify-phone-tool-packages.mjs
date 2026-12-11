@@ -21,7 +21,7 @@ const {
   PHONE_TOOL_PACKAGE_CATALOG,
 } = packageCatalogModule;
 const { PHONE_TOOL_CATALOG, PHONE_TOOL_CATEGORIES } = directCatalogModule;
-const { buildToolPackageDisplayModel, getPhoneToolReadinessLabel } = displayModelModule;
+const { getPhoneToolReadinessLabel } = displayModelModule;
 
 assert.notStrictEqual(
   PHONE_TOOL_PACKAGE_CATALOG,
@@ -114,10 +114,10 @@ assert.ok(
   '现有直接 Phone Tools 必须全部 available',
 );
 
-const syntheticModel = buildToolPackageDisplayModel({
+const syntheticPackage = {
   id: 'synthetic',
   title: '测试工具包',
-  description: '只用于验证通用 display model。',
+  description: '用于验证通用详情页。',
   implementationStatus: 'available',
   tools: [
     {
@@ -135,12 +135,7 @@ const syntheticModel = buildToolPackageDisplayModel({
       implementationStatus: 'planned',
     },
   ],
-});
-assert.deepEqual(
-  syntheticModel.tools.map((tool) => tool.statusLabel),
-  ['已接入', '开发中'],
-  '通用详情 display model 必须支持未来非空 tools 的两种状态',
-);
+};
 
 const readyAccess = {
   observer: { accessibilityEnabled: true, accessibilityConnected: true, canRetrieveWindowContent: true, canTakeScreenshot: true },
@@ -336,6 +331,24 @@ for (const themeName of ['defaultLight', 'defaultDark', 'liquidGlass']) {
   assert.ok(renderer.root.findAllByType('ThemedSurface').every(node => node.props.nativeGlass && node.props.variant === 'card'));
   await act(async () => { renderer.unmount(); });
 }
+
+const DetailsScreen = loadComponent('src/features/miniPrograms/presentation/phoneTools/ToolPackageScreen.tsx', {
+  'react-native': native, '@shared/theme': themeMock, '@shared/ui': { ToggleField },
+  'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
+  '@features/phoneTools': { getPhoneToolPackageById: (id) => id === syntheticPackage.id ? syntheticPackage : undefined },
+  '@shared/ui/NavigationHeader': { default: 'NavigationHeader', __esModule: true },
+  './usePhoneToolSettings': { usePhoneToolSettings: () => screenSettings },
+}).default;
+await act(async () => { renderer = create(React.createElement(DetailsScreen, {
+  packageId: syntheticPackage.id, onBack() {},
+})); });
+const detailLabels = renderer.root.findAllByType('Text').map((node) => node.props.children);
+assert.ok(detailLabels.includes('已关闭') && detailLabels.includes('开发中'));
+assert.equal(renderer.root.findAll((node) => node.type === 'Pressable'
+  && node.props.accessibilityLabel === '允许调用可用工具').length, 1);
+assert.equal(renderer.root.findAll((node) => node.type === 'Pressable'
+  && node.props.accessibilityLabel === '允许调用规划工具').length, 0);
+await act(async () => { renderer.unmount(); });
 
 const directoryModel = read(
   'src/features/miniPrograms/presentation/phoneTools/PhoneToolsDirectoryModel.ts',

@@ -1,14 +1,14 @@
 /** MCP 工具中心路由适配。 */
 import { type Href, useRouter } from 'expo-router';
+import { useIsFocused } from '@react-navigation/native';
 import { McpToolsCenterScreen } from '@features/mcpTools';
-import { useRetainedRouteRefreshRevision } from '@host';
 
 export default function McpToolsRoute() {
   const router = useRouter();
-  const refreshRevision = useRetainedRouteRefreshRevision();
+  const isFocused = useIsFocused();
   return (
     <McpToolsCenterScreen
-      refreshRevision={refreshRevision}
+      isFocused={isFocused}
       onBack={() => router.back()}
       onAddServer={() => router.push('/mcp-tools/new' as Href)}
       onOpenServer={(serverId) => {

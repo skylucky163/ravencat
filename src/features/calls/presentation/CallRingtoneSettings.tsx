@@ -8,7 +8,7 @@ import { Button, showAppDialog } from '@shared/ui';
 import { previewCallRingtone, stopCallRingtonePreview } from '@platform/device/CallRingtone';
 import { clearCallRingtone, getCallRingtoneSelection, loadCallRingtoneUri, setCustomCallRingtone } from '../application/CallRingtoneSettings';
 import type { CallDirection } from '../domain/CallSession';
-import type { CallRingtoneSelection } from '../domain/CallRingtoneRepository';
+import type { CallRingtoneSelection } from '../domain/CallMediaSelectionRepositories';
 
 const createStyles = (theme: PresentationTheme) => StyleSheet.create({
   card: { padding: theme.spacing.lg, gap: theme.spacing.md, borderRadius: theme.radius.lg },

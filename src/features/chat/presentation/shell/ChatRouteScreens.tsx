@@ -1,11 +1,5 @@
 /** 聊天详情及其子页面的独立路由内容。 */
-import React, {
-  useEffect,
-  useRef,
-  useState,
-  type Dispatch,
-  type SetStateAction,
-} from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { ProtocolView, type Protocol } from '@features/protocol';
 import { getAssistantDisplayName, subscribeAuxiliaryModelsChanged } from '@features/assistants';
@@ -30,7 +24,6 @@ import ChatSecondarySummaryScreen from '../../summary/presentation/ChatSecondary
 import ChatDetail from '../messages/ChatDetail';
 import FilePreview from '../messages/FilePreview';
 import ChatBackground from '../messages/components/ChatBackground';
-import type { ChatSubScreen } from './chatScreenTypes';
 import { useChatRouter } from './ChatRouterContext';
 import {
   deleteGroupChat,
@@ -161,24 +154,6 @@ function ConversationUnavailable({
   );
 }
 
-function openNestedScreen(
-  openSubScreen: (screen: ChatSubScreen) => void,
-  screen: ChatSubScreen
-) {
-  openSubScreen(screen);
-}
-
-function useSubScreenLifecycle(
-  setCurrentSubScreen: Dispatch<SetStateAction<ChatSubScreen | null>>,
-  screen: ChatSubScreen,
-  fallback: ChatSubScreen | null
-) {
-  useEffect(() => {
-    setCurrentSubScreen(screen);
-    return () => setCurrentSubScreen((current) => current === screen ? fallback : current);
-  }, [fallback, screen, setCurrentSubScreen]);
-}
-
 function usePreparedGroup(groupId: string) {
   const router = useChatRouter();
   const { currentGroup, ensureGroup, routeBack } = router;
@@ -281,6 +256,7 @@ export function ChatConversationRouteScreen({
   anchorMessageId = null,
   routeFocused,
   onOpenAssistantProfile,
+  onOpenMemory,
 }: {
   aiId: string;
   sessionId?: string | null;
@@ -288,6 +264,7 @@ export function ChatConversationRouteScreen({
   anchorMessageId?: number | null;
   routeFocused: boolean;
   onOpenAssistantProfile: (aiId: string) => void;
+  onOpenMemory: (aiId: string) => void;
 }) {
   const router = usePreparedConversation(aiId, sessionId, routeFocused);
   const theme = useTheme();
@@ -366,7 +343,8 @@ export function ChatConversationRouteScreen({
         currentUser={router.currentUser}
         aiAssistants={state.aiList}
         onOpenAssistantProfile={onOpenAssistantProfile}
-        onOpenMenu={() => openNestedScreen(router.openSubScreen, 'menu')}
+        onOpenMemory={onOpenMemory}
+        onOpenMenu={() => router.openSubScreen('menu')}
         onOpenFilePreview={(params) => {
           state.openFilePreview(params);
           router.openSubScreen('filePreview');
@@ -392,7 +370,6 @@ export function ChatMenuRouteScreen({ aiId, onOpenAssistantProfile, onOpenModelS
 }) {
   const router = usePreparedConversation(aiId);
   const { state } = router;
-  useSubScreenLifecycle(state.setCurrentSubScreen, 'menu', null);
   if (router.preparing || !state.currentAI) {
     return <RouteLoading />;
   }
@@ -400,10 +377,7 @@ export function ChatMenuRouteScreen({ aiId, onOpenAssistantProfile, onOpenModelS
     <AIOptions
       conversationId={state.currentSession?.id}
       aiAssistant={state.currentAI}
-      onBack={() => {
-        state.handleCloseMenu();
-        router.routeBack();
-      }}
+      onBack={router.routeBack}
       onProtocolSpace={() => router.openSubScreen('protocol')}
       onClearHistory={async () => {
         const sessionId = state.currentSession?.id;
@@ -412,7 +386,6 @@ export function ChatMenuRouteScreen({ aiId, onOpenAssistantProfile, onOpenModelS
         }
         await clearChatConversationHistory(sessionId);
         clearSessionTimelineCache(sessionId);
-        state.handleCloseMenu();
         router.returnToConversation(aiId);
       }}
       onOpenProfile={onOpenAssistantProfile}
@@ -434,7 +407,6 @@ export function ChatMenuRouteScreen({ aiId, onOpenAssistantProfile, onOpenModelS
 
 export function ChatImportRouteScreen({ aiId }: { aiId: string }) {
   const router = usePreparedConversation(aiId);
-  useSubScreenLifecycle(router.state.setCurrentSubScreen, 'conversationImport', 'menu');
   if (router.unavailableReason) {
     return <ConversationUnavailable reason={router.unavailableReason} onBack={router.returnToConversations} />;
   }
@@ -446,23 +418,18 @@ export function ChatImportRouteScreen({ aiId }: { aiId: string }) {
 export function DeepSeekImportRouteScreen({ aiId }: { aiId: string }) {
   const router = usePreparedConversation(aiId);
   const { state } = router;
-  useSubScreenLifecycle(state.setCurrentSubScreen, 'deepSeekImport', 'conversationImport');
   if (router.unavailableReason) {
     return <ConversationUnavailable reason={router.unavailableReason} onBack={router.returnToConversations} />;
   }
   if (router.preparing || !state.currentAI) return <RouteLoading />;
   return <DeepSeekImportScreen key={aiId} aiId={aiId} assistantName={getAssistantDisplayName(state.currentAI)}
-    onBack={router.routeBack} onImported={clearSessionTimelineCache} onViewConversation={() => {
-      state.handleCloseMenu();
-      router.returnToConversation(aiId);
-    }} />;
+    onBack={router.routeBack} onImported={clearSessionTimelineCache} onViewConversation={() => router.returnToConversation(aiId)} />;
 }
 
 export function ChatProtocolRouteScreen({ aiId, onConvertToMemory }: {
   aiId: string; onConvertToMemory: (protocol: Protocol, values: { content: string; summary: string | null }) => Promise<void>;
 }) {
   const router = usePreparedConversation(aiId);
-  useSubScreenLifecycle(router.state.setCurrentSubScreen, 'protocol', 'menu');
   if (router.preparing || !router.state.currentAI) {
     return <RouteLoading />;
   }
@@ -470,10 +437,7 @@ export function ChatProtocolRouteScreen({ aiId, onConvertToMemory }: {
     <ProtocolView
       aiAssistantId={router.state.currentAI.id}
       onConvertToMemory={onConvertToMemory}
-      onBack={() => {
-        router.state.handleBackToMenu();
-        router.routeBack();
-      }}
+      onBack={router.routeBack}
     />
   );
 }
@@ -483,7 +447,6 @@ type MessageSearchRouteProps = { messageId: number; onOpenMessage?: never }
 
 export function ChatSearchRouteScreen({ aiId, messageId, onOpenMessage, onOpenCall }: { aiId: string; onOpenCall?(callId: string): void } & MessageSearchRouteProps) {
   const router = usePreparedConversation(aiId);
-  useSubScreenLifecycle(router.state.setCurrentSubScreen, 'search', messageId !== undefined ? 'search' : 'menu');
   if (router.unavailableReason) {
     return <ConversationUnavailable reason={router.unavailableReason} onBack={router.returnToConversations} />;
   }
@@ -504,7 +467,6 @@ export function GroupSearchRouteScreen({ groupId, messageId, onOpenMessage }: { 
 
 export function ChatStatisticsRouteScreen({ aiId }: { aiId: string }) {
   const router = usePreparedConversation(aiId);
-  useSubScreenLifecycle(router.state.setCurrentSubScreen, 'statistics', 'menu');
   if (router.unavailableReason) {
     return <ConversationUnavailable reason={router.unavailableReason} onBack={router.returnToConversations} />;
   }
@@ -517,7 +479,6 @@ export function ChatStatisticsRouteScreen({ aiId }: { aiId: string }) {
 
 export function ChatFilePreviewRouteScreen({ aiId }: { aiId: string }) {
   const router = usePreparedConversation(aiId);
-  useSubScreenLifecycle(router.state.setCurrentSubScreen, 'filePreview', null);
   if (router.preparing) {
     return <RouteLoading />;
   }
@@ -733,7 +694,6 @@ export function GroupFilePreviewRouteScreen({ groupId }: { groupId: string }) {
     state,
   } = router;
 
-  useSubScreenLifecycle(state.setCurrentSubScreen, 'filePreview', null);
 
   if (router.preparing || currentGroup?.id !== groupId) {
     return <RouteLoading />;

@@ -16,6 +16,7 @@ import {
   createRuntimeToolContext,
 } from './ChatReplyRuntime';
 import { applyRuntimeModelInput } from './ChatReplyUtils';
+import { REPLY_TO_MESSAGE_TOOL_NAME } from '../agent/ReplyToMessageIntent';
 import {
   assertChatReplyNotAborted,
   isChatReplyRunCancellationError,
@@ -84,7 +85,7 @@ export async function processAIReply(
     const candidateBuiltInToolNames = aiConfig.enableTools
       ? await chatRuntimeDependencies.tools.resolveAllowedNames(aiConfig.id)
       : [];
-    const mcpExposure = aiConfig.enableTools
+    const mcpExposure = aiConfig.enableTools && !runtimeContext.toolAllowlist
       ? await chatRuntimeDependencies.tools.resolveMcpExposure(aiConfig.id)
       : { allowedToolNames: [], services: [] };
     const candidateMcpToolNames = mcpExposure.allowedToolNames;
@@ -112,10 +113,12 @@ export async function processAIReply(
       isHostAI: aiConfig.isHostAI === true,
       persistentAllowedToolNames: candidateBuiltInToolNames,
     });
-    const preparedToolNames = applyHostModelRunToolExposure(
+    const exposedToolNames = applyHostModelRunToolExposure(
       effectiveToolNames,
       runPreparation,
     );
+    const toolAllowlist = runtimeContext.toolAllowlist;
+    const preparedToolNames = toolAllowlist ? exposedToolNames.filter(name => toolAllowlist.includes(name)) : exposedToolNames;
     runtimeContext = {
       ...runtimeContext,
       promptBlocks: [
@@ -157,13 +160,16 @@ export async function processAIReply(
       disableThinking: aiConfig.disableThinking,
       reasoningEffort: aiConfig.reasoningEffort,
       maxTokens: aiConfig.maxTokens,
+      maxTokensField: aiConfig.maxTokensField,
       systemPrompt: promptPack.systemPrompt,
+      omitHttpDiagnosticBodies: promptPack.omitHttpDiagnosticBodies,
     });
     const requestMessages = applyRuntimeModelInput(
       promptPack.modelMessages,
       runtimeContext.batchModelInput,
       runtimeContext.turnInputMessages,
       promptPack.messageTimestampsEnabled,
+      runtimeContext.allowedToolNames?.includes(REPLY_TO_MESSAGE_TOOL_NAME),
     );
     persistence.configureSegmentDelivery?.({ aiConfig, runtimeContext, callbacks });
     const agentReplyResult = await runChatAgentReplyFlow({
@@ -310,8 +316,8 @@ async function persistReplyError(params: {
     return;
   }
 
-  // 重写错误交给宿主收口；错误说明不属于需要封存的正文。
-  if (runtimeContext.isRegeneration) throw new Error(errorMessage);
+  // 重写和邮件由各自的调用方收口，错误说明不写入聊天。
+  if (runtimeContext.isRegeneration || runtimeContext.mail) throw new Error(errorMessage);
 
   // 错误气泡与正常气泡走同一提交 fence：探针之后、INSERT 之前被换代时，
   // 事务内 fence 抛取消错误——安静结束，不写属于旧 plan 的错误气泡。

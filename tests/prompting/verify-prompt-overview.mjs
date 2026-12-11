@@ -503,6 +503,7 @@ const reorderPorts = { __esModule: true, default: ReorderableListFixture,
 };
 const fixture = { overrides: { 'foundation.default_core': '私密正文不会出现在首页' }, userPrompts: [], toolPermissions: {},
   tools: [{ name: 'read_memory', owner: 'memory', hostOnly: false, defaultEnabled: true, enabled: true, mutating: false, callOnly: false, description: '完整工具说明' },
+    { name: 'remember_memory', owner: 'memory', hostOnly: false, defaultEnabled: true, enabled: true, mutating: false, callOnly: false, description: '另一项工具说明' },
     { name: 'schedule_self_wake', owner: 'companion', hostOnly: true, defaultEnabled: true, enabled: true, mutating: true, callOnly: false, description: '完整主理工具说明' }] };
 const actions = [];
 let failPromptReorder = false;
@@ -561,6 +562,7 @@ const nativeEditor = load('src/shared/ui/AppTextInput.tsx', { 'react-native': na
 const editorField = load('src/shared/ui/InputField.tsx', { 'react-native': native, '@shared/theme': editorThemePorts, './AppTextInput': nativeEditor }).default;
 const editorStyles = load('src/features/prompting/presentation/promptCenterStyles.ts', { 'react-native': native });
 let definitionSaveGate;
+let directToolSaveGate;
 let failPersonaSave = false;
 const personaUpdates = [];
 let legacyGroupPrompts = [];
@@ -637,6 +639,7 @@ const Screen = load('src/features/prompting/presentation/PromptCenterScreen.tsx'
     createAssistantUserPrompt: async (prompt) => { detailsFor(prompt.assistantId).userPrompts.push({ ...prompt, id: `exclusive-${prompt.assistantId}` }); },
     setAssistantToolPermission: async (id, name, enabled) => { detailsFor(id).tools = [{ name, enabled }]; },
     setAssistantDirectToolExposure: async (id, name, exposed) => {
+      await directToolSaveGate;
       const details = detailsFor(id);
       details.directToolNames = exposed ? [...details.directToolNames, name] : details.directToolNames.filter((item) => item !== name);
     },
@@ -1037,12 +1040,21 @@ assert.equal(JSON.stringify(fixture), globalBefore);
 await systemBack();
 await renderer.act(async () => button('工具调用').props.onPress());
 await renderer.act(async () => button('记忆').props.onPress());
+const toolSwitch = (name) => activeScreen().findAllByType('Switch').find((node) => node.props.accessibilityLabel === `启用 ${name}`);
+const detailReadsBeforeStar = aiReads.filter(([kind]) => kind === 'details').length;
+let releaseDirectToolSave;
+directToolSaveGate = new Promise((resolve) => { releaseDirectToolSave = resolve; });
 assert.equal(activeScreen().findByProps({ accessibilityLabel: '直接暴露 read_memory' }).props.accessibilityState.checked, false);
 await renderer.act(async () => activeScreen().findByProps({ accessibilityLabel: '直接暴露 read_memory' }).props.onPress());
+assert.deepEqual([toolSwitch('read_memory'), toolSwitch('remember_memory')].map((node) => node.props.value), [true, true], '星标保存期间不改写任何启用状态');
+assert.deepEqual([toolSwitch('read_memory'), toolSwitch('remember_memory')].map((node) => node.props.disabled), [false, false], '星标保存期间当前工具和其他工具的开关不变灰');
+await renderer.act(async () => releaseDirectToolSave());
+directToolSaveGate = undefined;
 assert.equal(activeScreen().findByProps({ accessibilityLabel: '直接暴露 read_memory' }).props.accessibilityState.checked, true);
+assert.equal(aiReads.filter(([kind]) => kind === 'details').length, detailReadsBeforeStar, '单项星标保存后不再重读整份 AI 配置');
 assert.deepEqual(otherDetails.directToolNames, ['read_memory']);
 assert.deepEqual(aiDetails.directToolNames, []);
-await renderer.act(async () => activeScreen().findByType('Switch').props.onValueChange(false));
+await renderer.act(async () => toolSwitch('read_memory').props.onValueChange(false));
 assert.equal(otherDetails.tools[0].name, 'read_memory');
 assert.equal(otherDetails.tools[0].enabled, false);
 assert.equal(activeScreen().findByProps({ accessibilityLabel: '直接暴露 read_memory' }).props.accessibilityState.checked, true, '关闭调用权限保留星标');

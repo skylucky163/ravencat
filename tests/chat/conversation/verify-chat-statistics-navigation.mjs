@@ -43,7 +43,21 @@ const shared = {
   '@features/assistants': { getAssistantDisplayName: (assistant) => assistant.nickname || assistant.name },
 };
 const parts = load('src/features/chat/presentation/conversation/AIOptionsParts.tsx', shared);
-const menu = load('src/features/chat/presentation/conversation/AIOptions.tsx', { ...shared, './AIOptionsParts': parts });
+const blockDialogs = [];
+const blockWrites = [];
+let block = { userAt: null, assistantAt: null };
+const menu = load('src/features/chat/presentation/conversation/AIOptions.tsx', {
+  ...shared, './AIOptionsParts': parts,
+  '@shared/ui': { ...shared['@shared/ui'], showAppDialog: dialog => blockDialogs.push(dialog) },
+  '../../conversation/application/DirectChatBlocking': {
+    getDirectChatBlock: async () => block,
+    setDirectChatBlock: async (id, actor, blocked) => {
+      blockWrites.push([id, actor, blocked]);
+      block = { ...block, userAt: blocked ? '2026-10-01T00:00:00.000Z' : null };
+      return { changed: true, block };
+    },
+  },
+});
 const sourcesScreen = load('src/features/chat/presentation/conversation/ConversationImportScreen.tsx', shared);
 const sampleConversation = { messages: 2, thoughts: 0, files: 0, first: { role: '用户', text: '提问' },
   last: { role: 'DeepSeek', text: '回答' }, hasHistoryGap: false };
@@ -92,17 +106,14 @@ function dispatch(action) {
   assert.ok(navigationState);
 }
 dispatch(StackActions.push('menu'));
-let currentSubScreen = null;
 const invalidatedSessions = [];
 const router = {
   state: {
     currentAI: { id: 'ai-1', name: 'AI', model: 'model', createdAt: '2026-10-01T00:00:00.000Z' },
     currentSession: { id: 'session-1' },
-    setCurrentSubScreen: (value) => { currentSubScreen = typeof value === 'function' ? value(currentSubScreen) : value; },
-    handleCloseMenu: () => { currentSubScreen = null; },
   },
   ensureConversation: async () => 'ready',
-  openSubScreen: (name) => { currentSubScreen = name; dispatch(StackActions.push(name)); },
+  openSubScreen: (name) => dispatch(StackActions.push(name)),
   routeBack: () => dispatch(StackActions.pop()),
   returnToConversation: (aiId) => {
     assert.equal(aiId, 'ai-1');
@@ -147,14 +158,30 @@ try {
   await act(async () => { menuRenderer = create(React.createElement(routes.ChatMenuRouteScreen, {
     aiId: 'ai-1', onOpenAssistantProfile: () => profileOpens++,
   })); });
-  assert.equal(currentSubScreen, 'menu');
+  assert.equal(navigationState.routes.at(-1).name, 'menu');
   assert.equal(queryCount, 0, '更多页面只展示入口，不读取统计或内嵌统计正文');
   const menuTitles = menuRenderer.root.findAllByType('TouchableOpacity').map((item) =>
     item.findAllByType('Text').map((text) => text.children.join('')).join(''));
   // 对话导入位于主区靠前的四字选项中，其余入口可自由调整顺序。
   assert.ok(menuTitles.indexOf('作品库') < menuTitles.indexOf('对话导入'));
   assert.ok(menuTitles.indexOf('对话导入') < menuTitles.indexOf('搜索聊天记录'));
-  assert.deepEqual(menuTitles.sort(), ['模型设置', '协议空间', '聊天摘要', '搜索聊天记录', '对话设置', '通话记录', '相遇痕迹', '作品库', '对话导入', '清除聊天记录', '删除当前 AI'].sort());
+  assert.deepEqual(menuTitles.sort(), ['模型设置', '协议空间', '聊天摘要', '搜索聊天记录', '对话设置', '通话记录', '相遇痕迹', '作品库', '对话导入', '清除聊天记录', '拉黑该 AI', '删除当前 AI'].sort());
+  for (const [blocked, entryTitle, confirmTitle] of [
+    [true, '拉黑该 AI', '确认拉黑'],
+    [false, '解除拉黑', '确认解除'],
+  ]) {
+    const blockEntry = menuRenderer.root.findAllByType('TouchableOpacity').find(item =>
+      item.findAllByType('Text').some(label => label.children.join('') === entryTitle));
+    const writesBefore = blockWrites.length;
+    await act(async () => { blockEntry.props.onPress(); });
+    const cancelDialog = blockDialogs.shift();
+    assert.equal(cancelDialog.title, entryTitle);
+    await act(async () => { cancelDialog.buttons.find(button => button.text === '取消').onPress?.(); });
+    assert.equal(blockWrites.length, writesBefore, '点击或取消确认均不修改拉黑关系');
+    await act(async () => { blockEntry.props.onPress(); });
+    await act(async () => blockDialogs.shift().buttons.find(button => button.text === confirmTitle).onPress());
+    assert.deepEqual(blockWrites.slice(writesBefore), [['ai-1', 'user', blocked]]);
+  }
   const importEntry = menuRenderer.root.findAllByType('TouchableOpacity').find(item =>
     item.findAllByType('Text').some(label => label.children.join('') === '对话导入'));
   await act(async () => { importEntry.props.onPress(); });
@@ -182,13 +209,11 @@ try {
   dispatch(StackActions.pop());
   await act(async () => { importRenderer.unmount(); });
   assert.equal(archiveSignal.aborted, true);
-  assert.equal(currentSubScreen, 'conversationImport');
   assert.equal(navigationState.routes.at(-1).name, 'conversationImport');
   await act(async () => { resolveArchive(archive); });
   assert.equal(archiveDisposals, 1, '离开页面后回来的 ZIP 会被清理');
   pendingArchive = undefined;
   await act(async () => { sourcesRenderer.root.findByType('NavigationHeader').props.onGoBack(); sourcesRenderer.unmount(); });
-  assert.equal(currentSubScreen, 'menu');
   assert.equal(navigationState.routes.at(-1).name, 'menu');
   const profileCard = menuRenderer.root.findByType('AIInfoCard').parent;
   assert.equal(profileCard.props.accessibilityRole, 'button', '整张名片可点击进入主页');
@@ -205,20 +230,17 @@ try {
   await act(async () => { entry.props.onPress(); });
   assert.deepEqual(navigationState.routes.map(({ name }) => name), ['conversation', 'menu', 'statistics']);
   await act(async () => { statisticsRenderer = create(React.createElement(appRoute.default)); });
-  assert.equal(currentSubScreen, 'statistics');
   assert.equal(queryCount, 1);
   const header = statisticsRenderer.root.findByType('NavigationHeader');
   assert.equal(header.props.title, '相遇痕迹');
   await act(async () => { header.props.onGoBack(); statisticsRenderer.unmount(); });
   assert.equal(navigationState.routes.at(-1).name, 'menu');
-  assert.equal(currentSubScreen, 'menu');
   // 系统返回交给原生 Stack；这里只验证 POP 后的页面卸载和菜单恢复，不代替设备手势验证。
   dispatch(StackActions.push('statistics'));
   await act(async () => { statisticsRenderer = create(React.createElement(appRoute.default)); });
   dispatch(StackActions.pop());
   await act(async () => { statisticsRenderer.unmount(); });
   assert.equal(navigationState.routes.at(-1).name, 'menu');
-  assert.equal(currentSubScreen, 'menu');
   params = { aiId: ['ai-1'] };
   await act(async () => { statisticsRenderer = create(React.createElement(appRoute.default)); });
   assert.equal(statisticsRenderer.root.findByType('NavigationHeader').props.title, '相遇痕迹');

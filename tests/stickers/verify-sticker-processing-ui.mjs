@@ -418,29 +418,71 @@ for (const status of ['ready', 'pending']) {
   assert.equal(calls.at(-1)[1].description, '', '普通编辑仍允许按原有规则保存部分信息');
 }
 await act(async () => { renderer.unmount(); });
-// 图库编辑同样在提交前提示空名称，不把选填描述改成必填。
+// 图库列表与编辑器读取当前语义；识别与编辑交错时只提交用户修改的字段。
+const galleryInitial = { ...formSticker, id: 'library-cat', annotationStatus: 'processing',
+  name: '图库猫', description: null, semanticRevision: 1 };
+const galleryRecognized = { ...galleryInitial, annotationStatus: 'ready', name: '识别后的猫',
+  description: '模型识别的含义', tags: ['模型标签'], semanticRevision: 2 };
+let gallerySticker = galleryInitial;
+let galleryProgress = { ...progress, items: [{ ...row('library-cat', 'processing', 'waiting_annotation'), sticker: galleryInitial }] };
 const Library = load('src/features/stickers/presentation/stickerSystem/StickerSystemLibraryScreen.tsx', {
   'react-native': native, '@expo/vector-icons': { Ionicons: 'Icon' },
   '@shared/ui': { ...ui, EmptyState: 'EmptyState', ImageViewerModal: 'ImageViewer' },
   '@shared/theme': { ThemedSurface: 'Surface', useTheme: () => ({ ...formTheme, spacing: { lg: 16 } }) },
-  '../../application/StickerCommands': { editStickerMetadata: async (id, input) => calls.push(['library-save', id, input]) },
-  '../../application/StickerQueries': { listStickerGroups: async () => [],
-    listStickers: async () => [{ ...formSticker, id: 'library-cat', annotationStatus: 'ready', name: '图库猫' }] },
+  '../../application/StickerCommands': { editStickerMetadata: async (id, input) => {
+    calls.push(['library-save', id, input]);
+    gallerySticker = { ...gallerySticker, ...input };
+  } },
+  '../../application/StickerQueries': {
+    getStickerById: async () => gallerySticker,
+    listStickerGroups: async () => [],
+    listStickers: async () => [gallerySticker],
+  },
   './styles': { useStickerSystemStyles: () => ({}) }, './StickerAnnotationStatus': annotationStatusModule,
   './StickerThumbnail': { StickerThumbnail: 'Thumbnail' },
-  './useStickerProcessingProgress': { useStickerProcessingProgress: () => ({ progress }) },
+  './useStickerProcessingProgress': { useStickerProcessingProgress: () => ({ progress: galleryProgress }) },
 }).default;
 await act(async () => { renderer = create(React.createElement(Library)); });
-await act(async () => { renderer.root.findByProps({ accessibilityLabel: '编辑「图库猫」' }).props.onPress(); });
-formName = renderer.root.findAllByType('Input').find(node => node.props.label.startsWith('名称'));
+const openLibraryEditor = async name => {
+  await act(async () => { renderer.root.findByProps({ accessibilityLabel: `编辑「${name}」` }).props.onPress(); });
+};
+const libraryInput = label => renderer.root.findAllByType('Input').find(node => node.props.label.startsWith(label));
+// 数据库已写入识别结果，但图库的进度刷新尚未返回。
+gallerySticker = galleryRecognized;
+await openLibraryEditor('图库猫');
+assert.equal(libraryInput('名称').props.value, galleryRecognized.name);
+assert.equal(libraryInput('含义/描述').props.value, galleryRecognized.description);
+formName = libraryInput('名称');
 await act(async () => { formName.props.onChangeText('   '); });
 const beforeInvalidLibrary = calls.length;
 await press('保存');
 assert.equal(calls.length, beforeInvalidLibrary);
 assert.match(formName.props.error, /请填写/);
-await act(async () => { formName.props.onChangeText('图库猫'); });
+await act(async () => { formName.props.onChangeText(galleryRecognized.name); });
 await press('保存');
-assert.equal(calls.at(-1)[0], 'library-save');
-assert.equal(calls.at(-1)[2].description, '');
+assert.equal(calls.length, beforeInvalidLibrary, '没有修改的保存不应触发写入');
+assert.equal(renderer.root.findAllByType('Sheet').length, 0);
+galleryProgress = { ...galleryProgress, items: [{ ...galleryProgress.items[0], sticker: galleryRecognized }] };
+await act(async () => { renderer.update(React.createElement(Library)); });
+assert.ok(renderer.root.findByProps({ accessibilityLabel: '编辑「识别后的猫」' }));
+assert.doesNotMatch(visible(), /识别中/);
+await act(async () => { renderer.unmount(); });
+
+gallerySticker = galleryInitial;
+galleryProgress = { ...galleryProgress, items: [{ ...galleryProgress.items[0], sticker: galleryInitial }] };
+await act(async () => { renderer = create(React.createElement(Library)); });
+await openLibraryEditor('图库猫');
+await act(async () => { libraryInput('标签').props.onChangeText('手动标签'); });
+gallerySticker = galleryRecognized;
+galleryProgress = { ...galleryProgress, items: [{ ...galleryProgress.items[0], sticker: galleryRecognized }] };
+await act(async () => { renderer.update(React.createElement(Library)); });
+await press('保存');
+assert.deepEqual(calls.at(-1), ['library-save', 'library-cat', { tags: ['手动标签'] }]);
+assert.equal(gallerySticker.name, galleryRecognized.name);
+assert.equal(gallerySticker.description, galleryRecognized.description, '只修改标签时识别结果仍保留');
+await openLibraryEditor('识别后的猫');
+await act(async () => { libraryInput('含义/描述').props.onChangeText(''); });
+await press('保存');
+assert.deepEqual(calls.at(-1), ['library-save', 'library-cat', { description: '' }], '显式清空选填描述仍可保存');
 await act(async () => { renderer.unmount(); });
 console.log('表情处理界面验证通过：排队与失败提示、逐张重试、手填含义、向量补齐、重建取消与摘要入口。');

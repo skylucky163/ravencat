@@ -144,11 +144,6 @@ export class SQLiteMemoryEntryRepository implements MemoryRepository {
     return new Map(rows.map(row => [row.pool_id, row.count]));
   }
 
-  async getEntry(poolId: string, memoryId: string) {
-    const row = await executor('getEntry').getFirstAsync<EntryRow>(`${ENTRY_QUERY} WHERE m.pool_id = ? AND m.id = ?`, [poolId, memoryId]);
-    return row ? mapEntry(row) : null;
-  }
-
   async createEntry(input: CreateMemoryRecord) {
     return memoryTransaction('createEntry', (tx) => this.createEntryInTransaction(tx, input));
   }

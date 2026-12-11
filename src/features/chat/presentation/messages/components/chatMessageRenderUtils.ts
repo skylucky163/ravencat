@@ -36,6 +36,7 @@ export interface MessageBubbleRenderState {
 export interface MessageTranslationBlock {
   text: string;
   sourceLabel: string;
+  originalText?: string;
 }
 
 export interface RenderedMessageItem {
@@ -60,12 +61,6 @@ export interface RenderedMessageItem {
    * Moon Kimi inline actions 与 token footer 都挂在这里。
    */
   isAssistantOutputTail: boolean;
-  /**
-   * 该 item 是否是其 run 展示投影中的最后一个 item（可能不是 assistant 输出）。
-   */
-  isRunTail: boolean;
-  /** 该 item 所属 presentation run 键；无法确定时为 null。 */
-  presentationRunKey: string | null;
   key: string;
 }
 
@@ -86,8 +81,9 @@ export function getMessageListItemType(item: RenderedMessageItem): string {
 }
 
 const MARKDOWN_SYNTAX_PATTERN = /(^#{1,6}\s)|(^\s*[-*+]\s)|(^\s*\d+\.\s)|(```)|(`[^`]+`)|(\*\*[^*]+\*\*)|(__[^_]+__)|(~~[^~]+~~)|(\[[^\]]+\]\([^\)]+\))|(^>\s)|(https?:\/\/\S+)/m;
+const MARKDOWN_TABLE_PATTERN = /^\s*\|?.+\|.+\|?\s*\r?\n\s*\|?\s*:?-{3,}/m;
 
-export function getBubbleVariant(isMe: boolean, senderType: SenderType): BubbleVariant {
+function getBubbleVariant(isMe: boolean, senderType: SenderType): BubbleVariant {
   if (isMe) {
     return 'me';
   }
@@ -109,7 +105,7 @@ export function shouldRenderMarkdownText(text: string | null | undefined): boole
     return false;
   }
 
-  return MARKDOWN_SYNTAX_PATTERN.test(rawText);
+  return MARKDOWN_SYNTAX_PATTERN.test(rawText) || MARKDOWN_TABLE_PATTERN.test(rawText);
 }
 
 export function buildMessageBubbleRenderState(params: {
@@ -207,7 +203,7 @@ export function areMessageBubbleRenderStatesEquivalent(
   previousState: MessageBubbleRenderState,
   nextState: MessageBubbleRenderState
 ) {
-  return (
+  return previousState === nextState || (
     previousState.variant === nextState.variant &&
     previousState.hasTextContent === nextState.hasTextContent &&
     previousState.hasAttachments === nextState.hasAttachments &&
@@ -251,8 +247,6 @@ export function areRenderedMessageItemsEquivalent(
     previousItem.processCard?.title === nextItem.processCard?.title &&
     previousItem.processCard?.status === nextItem.processCard?.status &&
     previousItem.isAssistantOutputTail === nextItem.isAssistantOutputTail &&
-    previousItem.isRunTail === nextItem.isRunTail &&
-    previousItem.presentationRunKey === nextItem.presentationRunKey &&
     previousItem.togetherListeningCard?.activityId === nextItem.togetherListeningCard?.activityId &&
     previousItem.togetherListeningCard?.phase === nextItem.togetherListeningCard?.phase &&
     previousItem.togetherListeningCard?.body === nextItem.togetherListeningCard?.body &&

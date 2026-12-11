@@ -74,7 +74,6 @@ export type ReleaseAiSoftLockApplicationResult =
   | { status: 'not_found'; native: DeviceControlSynchronizationResult };
 
 export type ReconcileDeviceControlResult = {
-  expired: SoftAppLock[];
   active: SoftAppLock[];
   native: DeviceControlSynchronizationResult;
 };
@@ -202,18 +201,17 @@ export class DeviceControlFacade {
 
   private async reconcileDeviceControlCommand(): Promise<ReconcileDeviceControlResult> {
     const nowEpochMs = this.now();
-    const expired = await this.dependencies.repository.expireDue(nowEpochMs);
+    await this.dependencies.repository.expireDue(nowEpochMs);
     const active = await this.dependencies.repository.listActive(nowEpochMs);
 
     if (active.length === 0) {
       const native = await this.reconcileAndStopIfIdle(active);
-      return { expired, active, native };
+      return { active, native };
     }
 
     const start = await this.dependencies.port.startRuntime();
     if (!isRuntimeStarted(start)) {
       return {
-        expired,
         active,
         native: { active, start, reconcile: null, stop: null },
       };
@@ -221,7 +219,6 @@ export class DeviceControlFacade {
 
     const reconcile = await this.reconcileLocks(active);
     return {
-      expired,
       active,
       native: { active, start, reconcile, stop: null },
     };

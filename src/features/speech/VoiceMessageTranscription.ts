@@ -19,9 +19,7 @@ export type VoiceMessageTranscriptionResult =
   | {
       success: false;
       code: VoiceMessageSTTFailureCode;
-      rawError: string;
       errorInfo: ErrorDisplayInfo;
-      retryable: boolean;
     };
 type VoiceMessageTranscriptionFailure = Extract<VoiceMessageTranscriptionResult, { success: false }>;
 
@@ -31,10 +29,7 @@ export interface VoiceMessageTranscriptionSession {
   cancel(): Promise<void>;
 }
 
-export async function startVoiceMessageTranscription(params: {
-  assistantId?: string | null;
-  signal?: AbortSignal;
-}): Promise<
+export async function startVoiceMessageTranscription({ signal }: { signal?: AbortSignal } = {}): Promise<
   VoiceMessageTranscriptionSession
   | VoiceMessageTranscriptionFailure
 > {
@@ -47,9 +42,8 @@ export async function startVoiceMessageTranscription(params: {
   });
   void finishBarrier.catch(() => undefined);
   const started = await startRealtimeSpeechToText({
-    assistantId: params.assistantId,
     consumer: 'chatVoiceMessage',
-    signal: params.signal,
+    signal,
     onFinalTranscript: (result) => finalSegments.set(result.index, result.text),
     onFinished: () => finishResolve?.(),
     onError: (info) => finishReject?.(new Error(info.message)),
@@ -83,11 +77,11 @@ export async function startVoiceMessageTranscription(params: {
 function classifyFailure(rawError: string): VoiceMessageTranscriptionFailure {
   const value = rawError.toLowerCase();
   if (value.includes('未配置')) return failure('VOICE_STT_NOT_CONFIGURED', rawError);
-  if (value.includes('timeout') || value.includes('超时')) return failure('VOICE_STT_TIMEOUT', rawError, true);
+  if (value.includes('timeout') || value.includes('超时')) return failure('VOICE_STT_TIMEOUT', rawError);
   if (value.includes('network') || value.includes('websocket') || value.includes('网络')) {
-    return failure('VOICE_STT_NETWORK_FAILED', rawError, true);
+    return failure('VOICE_STT_NETWORK_FAILED', rawError);
   }
-  if (value.includes('429') || value.includes('rate')) return failure('VOICE_STT_RATE_LIMITED', rawError, true);
+  if (value.includes('429') || value.includes('rate')) return failure('VOICE_STT_RATE_LIMITED', rawError);
   if (value.includes('quota') || value.includes('余额')) return failure('VOICE_STT_QUOTA_EXHAUSTED', rawError);
   if (value.includes('401') || value.includes('403') || value.includes('auth') || value.includes('鉴权')) {
     return failure('VOICE_STT_AUTH_FAILED', rawError);
@@ -95,15 +89,14 @@ function classifyFailure(rawError: string): VoiceMessageTranscriptionFailure {
   if (value.includes('配置') || value.includes('appid') || value.includes('secret')) {
     return failure('VOICE_STT_CONFIGURATION_INVALID', rawError);
   }
-  return failure('VOICE_STT_FAILED', rawError, true);
+  return failure('VOICE_STT_FAILED', rawError);
 }
 
 function failure(
   code: VoiceMessageSTTFailureCode,
   rawError: string,
-  retryable = false,
 ): VoiceMessageTranscriptionFailure {
-  return { success: false, code, rawError, errorInfo: getSpeechRecognitionErrorInfo(rawError), retryable };
+  return { success: false, code, errorInfo: getSpeechRecognitionErrorInfo(rawError) };
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {

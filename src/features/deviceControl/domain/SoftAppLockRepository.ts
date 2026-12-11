@@ -29,9 +29,6 @@ export interface ISoftAppLockRepository {
     sourceAiId: string,
     targetPackage: string
   ): Promise<ReleaseActiveAiSoftAppLockResult>;
-  /**
-   * 把到期（expires_at <= nowEpochMs）的 active 行明确转为 expired，
-   * 返回本次实际转换的锁；重复调用返回空数组。
-   */
-  expireDue(nowEpochMs: number): Promise<SoftAppLock[]>;
+  /** 把到期（expires_at <= nowEpochMs）的 active 行转为 expired；重复调用幂等。 */
+  expireDue(nowEpochMs: number): Promise<void>;
 }

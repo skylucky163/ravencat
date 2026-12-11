@@ -46,6 +46,8 @@ export interface ConversationTurnRun {
 export interface ChatRegenerationState {
   versionedRunIds: string[];
   eligibleRunId: string | null;
+  eligibleMessageId: number | null;
+  replyRunByInputMessageId: Record<number, string>;
   sourceRunId: string | null;
   hiddenMessageIds: number[];
   /** 只在宿主已 claim 时存在，供提交后取消通知核对句柄所有权。 */

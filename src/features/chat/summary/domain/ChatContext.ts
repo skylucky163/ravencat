@@ -28,8 +28,13 @@ export interface ChatContextItem {
   message?: ChatMessage;
   groupPlanId?: string | null;
 }
-export function projectChatContextMessage(message: ChatMessage, cursor: ChatCanonicalCursor): ChatContextItem | null {
-  const eventText = buildChatSystemEventModelText(message);
+export function projectChatContextMessage(message: ChatMessage, cursor: ChatCanonicalCursor, includePrivateDeclineReason?: boolean): ChatContextItem | null {
+  if (message.status === 'sent' && message.deliveryStatus !== 'cancelled' && parseMessageMetadata(message)?.blockedScheduleMessage) {
+    return { cursor, messageId: message.id, kind: 'dialogue', role: 'assistant',
+      content: `[在用户拉黑你期间尝试发送] ${message.text || buildSessionPreviewTextFromMessage(message)}`,
+      timestamp: message.createdAt, logicalMessageId: message.logicalMessageId ?? null };
+  }
+  const eventText = buildChatSystemEventModelText(message, includePrivateDeclineReason);
   if (eventText) return { cursor, messageId: message.id, kind: 'app_event', role: 'user',
     content: eventText, timestamp: message.createdAt, logicalMessageId: null,
     ...(message.status === 'streaming' ? { pending: true } : {}) };
@@ -59,12 +64,7 @@ export function projectChatContextMessage(message: ChatMessage, cursor: ChatCano
     ...(sharedRecord ? { sharedRecord, sharedComment: message.text } : {}),
     ...(sharedMoment ? { sharedMoment } : {}) };
 }
-export function compareChatContextCursor(left: ChatCanonicalCursor, right: ChatCanonicalCursor): number {
-  for (let index = 0; index < 4; index++) {
-    if (left[index] !== right[index]) return left[index] < right[index] ? -1 : 1;
-  }
-  return 0;
-}
+
 export function parseChatContextCursor(value: string | null): ChatCanonicalCursor | null {
   if (value === null) return null;
   const parsed: unknown = JSON.parse(value);

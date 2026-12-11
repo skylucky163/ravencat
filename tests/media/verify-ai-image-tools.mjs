@@ -6,6 +6,7 @@ import { agentToolSchemaDependencies } from '../helpers/agent-tool-schema-depend
 import { SCHEMAS, bootstrapSqlite, createSqliteExecutor, loadSqliteModule } from '../helpers/sqlite-bootstrap-fixture.mjs';
 import { createCoordinatedSqliteFixture, databaseErrors } from '../helpers/coordinated-sqlite-fixture.mjs';
 import { loadTypeScriptModule as load } from '../helpers/load-typescript-module.mjs';
+import { Buffer } from 'node:buffer';
 
 const domain = load('src/features/stickers/domain/Sticker.ts');
 const chatSticker = load('src/features/chat/messages/domain/ChatSticker.ts');
@@ -657,7 +658,7 @@ assert.equal(history.length, 4, '模型适配不改变真实 Chat 历史');
 // 通用看图复用角色视觉选择，辅助模型获得同一取消信号，失败明确标记未看到原图。
 let selection = { status: 'unconfigured' }, visionOptions;
 let respond = async () => ({ success: true, text: '图中文字是晚安' });
-let readVisionImage = async () => ({ base64: 'AAA', mimeType: 'image/png' });
+let readVisionImage = async () => ({ base64: 'AAA', mimeType: 'image/png', width: 120, height: 120, byteSize: 10, isAnimated: false });
 let readOCRPrompt = async () => '图片任务说明';
 let assembleOCRPrompt = async () => ({ systemPrompt: '看图' });
 let visionRequests = 0;
@@ -813,6 +814,9 @@ const turnInputBuilder = load('src/features/chat/reply/application/BuildChatTurn
 let mainModelRequests = 0, presentationFinishes = 0;
 const { executeUserReplyTurn } = load('src/features/chat/reply/application/ExecuteUserReplyTurn.ts', {
   '../domain/UserSummonIntent': load('src/features/chat/reply/domain/UserSummonIntent.ts'),
+  './ReplyTaskPromptBlocks': load('src/features/chat/reply/application/ReplyTaskPromptBlocks.ts', {
+    './AutonomousReplyContract': load('src/features/chat/reply/application/AutonomousReplyContract.ts'),
+  }),
   '../../messages/application/ChatMessageRuntime': {},
   './BuildChatTurnAIInput': turnInputBuilder,
   './ProcessAIReply': { processAIReply: async () => { mainModelRequests++; } },
@@ -846,26 +850,86 @@ for (const text of ['', '看看这张图']) {
 assert.equal(mainModelRequests, 0, '图片识别期间取消的回合不再请求主模型');
 assert.equal(presentationFinishes, 4, '取消和超时均经过回合展示收尾');
 
-// 上传前验证真实文件格式及长截图尺寸，拒绝超限图时不进行模型编码。
-let dimensions = { width: 1080, height: 20000 }, imageEncodings = 0;
-const nativeImageMocks = { 'expo-file-system': { File: class {
+// 文件边界按真实容器确认格式与原始像素尺寸；供应商尺寸限制不再属于文件边界。
+const jpegBytes = (width, height) => {
+  const sof = Buffer.from([0xff, 0xc0, 0, 11, 8, 0, 0, 0, 0, 1, 1, 0x11, 0]);
+  sof.writeUInt16BE(height, 5);
+  sof.writeUInt16BE(width, 7);
+  return Uint8Array.from(Buffer.concat([Buffer.from([0xff, 0xd8]), sof, Buffer.from([0xff, 0xd9])]));
+};
+let containerBytes = jpegBytes(1080, 20000), imageEncodings = 0;
+let validationError;
+const repairedCopies = new Map();
+const nativeVisionImage = {
+  async validateImageFile() { if (validationError) throw validationError; },
+  async readFirstFrame() { return { base64: 'FRAME', width: 8, height: 6, byteSize: 5 }; },
+};
+const nativeImageMocks = { 'expo-file-system': { Paths: { cache: 'file:///cache' }, File: class {
+  constructor(...parts) { this.uri = parts.join('/'); }
   exists = true; size = 32;
-  async bytes() { return Uint8Array.from([255,216,255,0]); }
-  async base64() { imageEncodings++; return 'JPEG'; }
-} }, 'react-native': { Image: { getSize: async () => dimensions } },
+  async bytes() { return containerBytes; }
+  create() { repairedCopies.set(this.uri, null); }
+  write(data) { repairedCopies.set(this.uri, Buffer.from(data)); }
+  delete() { repairedCopies.delete(this.uri); }
+  async base64() {
+    if (repairedCopies.has(this.uri)) return repairedCopies.get(this.uri).toString('base64');
+    imageEncodings++;
+    return 'JPEG';
+  }
+} }, '../../../modules/vision-image': { nativeVisionImage },
+  './randomUUID': { createRandomUUID: () => 'test-uuid' },
   './ImageAnimation': { detectImageAnimation: () => false } };
 const inspectModule = load('src/platform/device/InspectLocalImage.ts', nativeImageMocks);
 const imagePreparation = load('src/platform/device/PrepareVisionImage.ts', {
   'expo-file-system': nativeImageMocks['expo-file-system'], './InspectLocalImage': inspectModule,
+  '../../../modules/vision-image': { nativeVisionImage },
 });
-await assert.rejects(imagePreparation.readVisionImageAsBase64('file:///long.jpg'), /8192.*长截图/);
-assert.equal(imageEncodings, 0);
-dimensions = { width: 1080, height: 1920 };
-assert.deepEqual(await imagePreparation.readVisionImageAsBase64('file:///wrong-extension.png'), { base64: 'JPEG', mimeType: 'image/jpeg' });
+// 长截图按真实容器读出 1080 × 20000；原生解码降采样不改变文件尺寸口径，读取照常进行并回报实际元数据。
+const longRead = await imagePreparation.readVisionImageAsBase64('file:///long.jpg');
+assert.deepEqual(longRead, { base64: 'JPEG', mimeType: 'image/jpeg', width: 1080, height: 20000,
+  byteSize: containerBytes.length, isAnimated: false });
+assert.equal(imageEncodings, 1);
+// 损坏文件在文件边界拒绝，不产生模型输入。
+containerBytes = Uint8Array.from([255, 216, 255, 0]);
+await assert.rejects(imagePreparation.readVisionImageAsBase64('file:///broken.jpg'), /JPEG 图片文件头损坏/);
+containerBytes = jpegBytes(1080, 1920);
+assert.deepEqual(await imagePreparation.readVisionImageAsBase64('file:///wrong-extension.png'),
+  { base64: 'JPEG', mimeType: 'image/jpeg', width: 1080, height: 1920, byteSize: containerBytes.length, isAnimated: false });
+validationError = new Error('文件体无法解码');
+await assert.rejects(imagePreparation.readVisionImageAsBase64('file:///bad-body.jpg'), /图片无法读取或已损坏/);
+validationError = undefined;
+
+// 缺少 JPEG 结束标记时，只交付原生重新验证过的副本；正常相册附加数据继续原样通过。
+const completeJpeg = containerBytes;
+containerBytes = completeJpeg.slice(0, -2);
+const recovered = await imagePreparation.readVisionImageAsBase64('file:///missing-eoi.jpg');
+assert.deepEqual(Buffer.from(recovered.base64, 'base64'), Buffer.from(completeJpeg));
+assert.equal(recovered.byteSize, completeJpeg.length);
+assert.equal(repairedCopies.size, 0);
+validationError = new Error('补齐结束标记后依然无法解码');
+await assert.rejects(imagePreparation.readVisionImageAsBase64('file:///missing-eoi.jpg'), /图片无法读取或已损坏/);
+assert.equal(repairedCopies.size, 0);
+validationError = undefined;
+containerBytes = Buffer.concat([completeJpeg, Buffer.from('vivoalbum!')]);
+assert.equal((await imagePreparation.readVisionImageAsBase64('file:///album.jpg')).base64, 'JPEG');
+
+// 真实的有损 VP8 与无损 VP8L 都读取容器尺寸，模型输入使用静态 PNG 产物的元数据。
+for (const webp of [
+  'UklGRjgAAABXRUJQVlA4ICwAAADwAQCdASoQAAwAAUAmJaACdLoB+AAEgwAA/upl//yC5YXXI1/5+Z3bi/nMAA==',
+  'UklGRh4AAABXRUJQVlA4TBEAAAAvD8ACAAfQzao0pv+BiOh/AAA=',
+]) {
+  containerBytes = Buffer.from(webp, 'base64');
+  const source = await inspectModule.inspectLocalImage('file:///photo.webp');
+  assert.deepEqual(source, { mimeType: 'image/webp', width: 16, height: 12, byteSize: containerBytes.length, isAnimated: false });
+  assert.deepEqual(await imagePreparation.readVisionImageAsBase64('file:///photo.webp', source),
+    { base64: 'FRAME', mimeType: 'image/png', width: 8, height: 6, byteSize: 5, isAnimated: false });
+}
 
 // HTTP 图片拒绝只降级一次；覆盖 complete、fetch stream 与 Android XHR stream，含工具入口。
 const { BaseAIClient } = load('src/platform/ai/BaseAIClient.ts', {
   './OpenAIMessageDecoder': load('src/platform/ai/OpenAIMessageDecoder.ts'), './reasoning': load('src/platform/ai/reasoning.ts'),
+  './VisionRequestImages': load('src/platform/ai/VisionRequestImages.ts', {
+    '@shared/runtime/abortSignal': abort, '@shared/runtime/RuntimeSlot': load('src/shared/runtime/RuntimeSlot.ts') }),
   './HttpExchangeCapture': { beginAIHttpCapture: async () => null },
   './baseUrl': { normalizeAIBaseURL: value => value },
   './errorMapping': load('src/platform/ai/errorMapping.ts'),

@@ -3,8 +3,9 @@ import { databaseCoordinator, type DatabaseReadExecutor } from '@platform/persis
 import type {
   ProactiveLifeCalendarCursor, ProactiveLifeCalendarQuery, ProactiveLifeCalendarRecord,
   ProactiveLifeCalendarRecordPage, ProactiveLifeDayCount, ProactiveLifeDayQuery,
-  ProactiveLifePage, ProactiveLifeReadRepository,
+  ProactiveLifePage, ProactiveLifeReadRepository, ProactiveLifeScheduleDetail,
 } from '../domain/ProactiveLifeReadRepository';
+import { createAIScheduleFromRow, type AIScheduleRow } from '../domain/AISchedule';
 import { isAIScheduleRecurrence, nextAIScheduleTime, type AIScheduleRecurrence } from '../domain/AIScheduleTiming';
 
 interface CalendarRow {
@@ -60,6 +61,16 @@ function calendarParams(input: ProactiveLifeDayQuery, projected: string, from = 
 }
 
 export class SQLiteProactiveLifeReadRepository implements ProactiveLifeReadRepository {
+  async getScheduleDetail(input: { scheduleId: string; ownerAIId: string }): Promise<ProactiveLifeScheduleDetail | null> {
+    const row = await this.openExecutor('detail').getFirstAsync<AIScheduleRow & { result_reason: string | null }>(
+      `SELECT s.*, c.reason AS result_reason FROM raven_cat_ai_schedules s
+       LEFT JOIN raven_cat_ai_schedule_context c ON c.schedule_id = s.schedule_id
+       WHERE s.schedule_id = ? AND s.owner_ai_id = ?`,
+      [input.scheduleId, input.ownerAIId],
+    );
+    return row && { schedule: createAIScheduleFromRow(row)!, resultReason: row.result_reason };
+  }
+
   async loadCalendar(input: ProactiveLifeCalendarQuery): Promise<ProactiveLifeCalendarRecordPage> {
     return this.openExecutor('calendar').withExclusiveTransactionAsync(async tx => {
       const from = input.days[0].from;

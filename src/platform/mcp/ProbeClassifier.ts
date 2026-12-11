@@ -6,15 +6,13 @@
  */
 
 import { McpClientError } from './McpClientError';
+import { JSON_RPC_ERROR_UNSUPPORTED_PROTOCOL_VERSION } from './McpProtocolTypes';
 
 /** 当前客户端能够发送的 modern revision，按协商优先级排列。 */
 export const MCP_MODERN_PROTOCOL_VERSIONS = ['2026-07-28'] as const;
 
 /** modern era 从该 revision 开始；ISO 日期字符串可直接按字典序比较。 */
 const FIRST_MODERN_PROTOCOL_VERSION = '2026-07-28';
-
-/** MCP 2026 UnsupportedProtocolVersionError。 */
-export const JSON_RPC_ERROR_UNSUPPORTED_PROTOCOL_VERSION = -32_022;
 
 /**
  * 连接层归一化后的单次 probe 结果。
@@ -93,9 +91,6 @@ export function classifyProbeOutcome(
       };
   }
 }
-
-/** 更明确的 platform 命名；保留官方 classifier 名称便于对照规范。 */
-export const classifyMcpProbeOutcome = classifyProbeOutcome;
 
 function classifyResult(
   result: unknown,

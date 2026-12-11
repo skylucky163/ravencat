@@ -16,6 +16,7 @@ export interface ResolvedAuxiliaryModel {
   temperature: number | null;
   topP: number | null;
   maxTokens: number | null;
+  maxTokensField: import('@platform/ai').MaxTokensField | null;
   metadataJson: string | null;
 }
 
@@ -31,7 +32,7 @@ export async function resolveAuxiliaryModel(
     capabilityKind: valid.capabilityKind, modelConfigId: valid.id, modelConfigName: valid.name,
     modelConfigUpdatedAt: valid.updatedAt, baseURL: valid.baseUrl.trim(), apiKey: valid.apiKey!.trim(),
     model: valid.model.trim(), temperature: valid.temperature, topP: valid.topP,
-    maxTokens: valid.maxTokens, metadataJson: valid.metadataJson,
+    maxTokens: valid.maxTokens, maxTokensField: valid.maxTokensField, metadataJson: valid.metadataJson,
   };
 }
 

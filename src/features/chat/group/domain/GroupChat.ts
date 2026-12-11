@@ -28,6 +28,7 @@ export type GroupSpeechTaskStatus =
   | 'completed'
   /** 已提交部分内容：仅有思考，或正文被截断、后续交付未完成。 */
   | 'partial'
+  | 'declined'
   | 'failed'
   | 'skipped'
   /** 所属 plan 被换代时仍未到终态的任务；不再允许 claim 或提交。 */
@@ -90,6 +91,7 @@ export interface GroupChatAdminConfig {
   temperature: number | null;
   topP: number | null;
   maxTokens: number | null;
+  maxTokensField: import('@platform/ai').MaxTokensField | null;
   contextMessageCount: number;
   createdAt: string;
   updatedAt: string;
@@ -103,6 +105,7 @@ export interface UpdateGroupChatAdminConfigInput {
   temperature?: number | null;
   topP?: number | null;
   maxTokens?: number | null;
+  maxTokensField?: import('@platform/ai').MaxTokensField | null;
   contextMessageCount?: number;
 }
 
@@ -175,6 +178,7 @@ export interface CreateGroupChatRecordInput {
     temperature?: number | null;
     topP?: number | null;
     maxTokens?: number | null;
+    maxTokensField?: import('@platform/ai').MaxTokensField | null;
     contextMessageCount?: number;
   };
   members: {

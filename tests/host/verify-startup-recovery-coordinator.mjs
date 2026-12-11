@@ -30,7 +30,7 @@ const transpiled = ts.transpileModule(coordinatorSource, {
   compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 const moduleUrl = `data:text/javascript;base64,${Buffer.from(transpiled).toString('base64')}`;
-const { runStartupRecovery, cancelStartupRecoveryForReset, resetStartupStage, getStartupStage } = await import(moduleUrl);
+const { runStartupRecovery, cancelStartupRecoveryForReset } = await import(moduleUrl);
 
 function deferred() {
   let resolve;
@@ -40,7 +40,6 @@ function deferred() {
 
 // 测试 1: surface 未 resolve 时，后续阶段不得开始
 {
-  resetStartupStage();
   const surfaceGate = deferred();
   let conversationStarted = false;
   let runtimeStarted = false;
@@ -59,16 +58,15 @@ function deferred() {
   assert.equal(runtimeStarted, false, 'surface 未完成时 runtime 不得开始');
 
   surfaceGate.resolve();
-  await promise;
+  const result = await promise;
 
   assert.equal(conversationStarted, true, 'surface 完成后 conversation 应开始');
   assert.equal(runtimeStarted, true, 'conversation 完成后 runtime 应开始');
-  assert.equal(getStartupStage(), 'completed', '所有阶段完成后应为 completed');
+  assert.equal(result.stage, 'completed', '所有阶段完成后应为 completed');
 }
 
 // 测试 2: conversation list 未 ready 时，runtime 不得开始
 {
-  resetStartupStage();
   const conversationGate = deferred();
   let runtimeStarted = false;
 
@@ -89,28 +87,29 @@ function deferred() {
 
 // 测试 3: runtime 未完成时，流程不得进入 completed
 {
-  resetStartupStage();
   const runtimeGate = deferred();
+  let settled = false;
 
   const promise = runStartupRecovery({
     restoreRavenCatSurface: async () => {},
     waitForConversationListReady: async () => {},
     reconcileCompanionScheduleProjection: async () => {},
     recoverRequiredRuntimeState: () => runtimeGate.promise,
+  }).then(result => {
+    settled = true;
+    return result;
   });
 
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(getStartupStage(), 'runtime-recovery', 'runtime 未完成时不得进入 completed');
+  assert.equal(settled, false, 'runtime 未完成时启动流程不得提前返回');
 
   runtimeGate.resolve();
   const result = await promise;
   assert.equal(result.stage, 'completed', 'runtime 完成后流程应完成');
-  assert.equal(getStartupStage(), 'completed');
 }
 
 // 测试 4: 某个阶段抛错后，返回结果包含阶段名
 {
-  resetStartupStage();
   const result = await runStartupRecovery({
     restoreRavenCatSurface: async () => {},
     waitForConversationListReady: async () => {},
@@ -125,7 +124,6 @@ function deferred() {
 
 // 测试 5: 重复启动只运行一份
 {
-  resetStartupStage();
   let surfaceCallCount = 0;
 
   const deps = {
@@ -146,7 +144,6 @@ function deferred() {
 
 // 测试 6: 空会话列表可以正常进入下一阶段
 {
-  resetStartupStage();
   const result = await runStartupRecovery({
     restoreRavenCatSurface: async () => {},
     waitForConversationListReady: async () => {},
@@ -155,12 +152,10 @@ function deferred() {
   });
 
   assert.equal(result.stage, 'completed', '空列表场景应正常完成');
-  assert.equal(getStartupStage(), 'completed');
 }
 
 // 测试 7: conversation-list 永不 resolve 时，取消必须立即结束（不能与停用列表加载互相死等）
 {
-  resetStartupStage();
   let runtimeStarted = false;
 
   const promise = runStartupRecovery({
@@ -178,12 +173,10 @@ function deferred() {
   assert.equal(result.stage, 'conversation-list', '取消后应停在 conversation-list');
   assert.equal(result.error, undefined, '主动取消不得携带 error');
   assert.equal(runtimeStarted, false, '取消后 runtime 不得开始');
-  assert.equal(getStartupStage(), 'database', '取消后阶段应复位为 database');
 }
 
 // 测试 8: 活跃阶段被 gate 卡住时，取消必须等当前阶段完成；释放后流程在阶段边界停止
 {
-  resetStartupStage();
   const runtimeGate = deferred();
 
   const promise = runStartupRecovery({
@@ -210,12 +203,10 @@ function deferred() {
   assert.equal(cancelSettled, true, '当前阶段完成后取消应返回');
   assert.equal(result.stage, 'runtime-recovery', '取消后流程不得越过被卡住的阶段');
   assert.equal(result.error, undefined, '主动取消不得携带 error');
-  assert.equal(getStartupStage(), 'database', '取消后阶段应复位为 database');
 }
 
 // 测试 9: Self Wake 投影恢复失败只记录诊断，其余 runtime recovery 仍须完成
 {
-  resetStartupStage();
   const runtimeOrder = [];
   const originalWarn = console.warn;
   const warnings = [];
@@ -236,7 +227,6 @@ function deferred() {
 
     assert.deepEqual(runtimeOrder, ['self-wake', 'required-runtime']);
     assert.equal(result.stage, 'completed');
-    assert.equal(getStartupStage(), 'completed');
     assert.equal(warnings.length, 1, 'projection failure 必须记录一次诊断');
     assert.match(String(warnings[0][0]), /Self Wake 投影恢复失败/u);
   } finally {

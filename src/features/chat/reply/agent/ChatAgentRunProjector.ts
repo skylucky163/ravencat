@@ -4,7 +4,9 @@ import type {
   AgentRunTerminalResult,
 } from '@platform/agentRuntime';
 import { assertChatReplyNotAborted, ChatReplyRunCancelledError } from '../application/ChatReplyAbort';
-import { isAutonomousSilentReply } from '../application/AutonomousReplyContract';
+import { isAutonomousSilentReply, readPrivateChatSilenceReason } from '../application/AutonomousReplyContract';
+import { buildMessageMetadata } from '../application/ChatReplyMetadata';
+import { formatMessageTime } from '../application/ChatReplyUtils';
 import type { AssistantTurnCommitPort } from '../application/AssistantTurnCommit';
 import type { IMessageRepository } from '../../messages/domain/MessageRepository';
 import type {
@@ -160,7 +162,10 @@ export class ChatAgentRunProjector {
     if (this.canonicalTimeline) {
       this.canonicalTimeline.reconcileModelTurn(
         stepIndex,
-        turn,
+        this.runtimeContext.groupChat?.declineSpeechInstruction
+          && this.policy.modelTransport === 'complete' && isAutonomousSilentReply(turn.assistantText)
+          ? { ...turn, reasoningText: '', assistantText: '' }
+          : turn,
       );
       return;
     }
@@ -262,7 +267,20 @@ export class ChatAgentRunProjector {
     if (result.terminalCode === 'COMPLETED') {
       const finalStep = requireLastStep(result);
       const turn = this.requireModelTurn(finalStep.stepIndex);
-      if (this.runtimeContext.allowSilentReply && isAutonomousSilentReply(turn.assistantText)) {
+      const silenceReason = this.runtimeContext.inputSource === 'application' ? readPrivateChatSilenceReason(turn.assistantText) : null;
+      if (silenceReason !== null) {
+        const now = new Date();
+        await this.repository.commitMessage({
+          previewText: null,
+          message: {
+            sessionId: this.sessionId, text: '本次选择不发送消息', isMe: false, isRead: true,
+            senderType: 'system', agentId: this.aiConfig.agentId, time: formatMessageTime(now),
+            createdAt: now.toISOString(), status: 'sent',
+            metadataJson: JSON.stringify(buildMessageMetadata(this.aiConfig, this.runtimeContext, {
+              type: 'agentActivity', source: 'chatAgentRun', phase: 'privateSilent', privateDeclineReason: silenceReason,
+            })),
+          },
+        });
         this.callbacks.onSilentReply?.();
         return;
       }
@@ -342,6 +360,8 @@ export class ChatAgentRunProjector {
       return;
     }
     if (event.type === 'reasoning_delta') {
+      // 非流式的思考由完整结果统一投影，静默时无需先创建卡片。
+      if (this.runtimeContext.groupChat?.declineSpeechInstruction && this.policy.modelTransport === 'complete') return;
       timeline.appendDelta(event.stepIndex, 'reasoning', event.text);
       return;
     }

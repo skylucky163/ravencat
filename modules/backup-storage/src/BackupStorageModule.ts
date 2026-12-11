@@ -1,20 +1,18 @@
 import { NativeModule, requireNativeModule } from 'expo-modules-core';
 
 export interface PreparedBackupArtifact {
-  artifactId: string;
   fileName: string;
-  byteLength: number;
   locator: string;
 }
 
 export interface PublishedBackupArtifact extends PreparedBackupArtifact {
+  artifactId: string;
+  byteLength: number;
   createdAt: string;
 }
 
 export interface PreparedRestore {
   restoreId: string;
-  createdAt: string;
-  appVersion: string;
   stableSettingsJson: string;
   /** staging 中 bubble skin backing 的只读根。 */
   bubbleSkinRootUri: string;
@@ -52,7 +50,7 @@ declare class BackupStorageNativeModule extends NativeModule {
   publishToDownloads(
     sourceLocator: string,
     fileName: string,
-  ): Promise<PublishedBackupArtifact>;
+  ): Promise<void>;
   listPublishedBackups(): Promise<PublishedBackupArtifact[]>;
   deletePublishedBackup(artifactId: string): Promise<void>;
   prepareRestore(options: {
@@ -84,7 +82,7 @@ export function prepareBackup(
 export function publishBackupToDownloads(
   sourceLocator: string,
   fileName: string,
-): Promise<PublishedBackupArtifact> {
+): Promise<void> {
   return NativeBackupStorage.publishToDownloads(sourceLocator, fileName);
 }
 

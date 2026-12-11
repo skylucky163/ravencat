@@ -11,7 +11,6 @@ export interface BubbleSkin {
   uri?: string | null;
   dockedUri?: string | null;
   dockedMimeType?: BubbleSkinMimeType | null;
-  hasDockedAsset: boolean;
   selected: boolean;
   sizeDp: number;
 }

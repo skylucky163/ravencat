@@ -75,7 +75,8 @@ db.exec(`PRAGMA foreign_keys = ON;
   CREATE TABLE chat_conversations(id TEXT PRIMARY KEY, kind TEXT NOT NULL);
   CREATE TABLE ai_assistants(id TEXT PRIMARY KEY, agent_id TEXT, deleted_at TEXT);
   INSERT INTO ai_assistants(id, agent_id) VALUES ('ai', 'agent-ai');
-  CREATE TABLE sessions(id TEXT PRIMARY KEY, last_message TEXT, last_time TEXT, updated_at TEXT, visible_after_message_id INTEGER, visible_after_at TEXT, ai_assistant_id TEXT DEFAULT 'ai');
+  CREATE TABLE sessions(id TEXT PRIMARY KEY, last_message TEXT, last_time TEXT, updated_at TEXT, visible_after_message_id INTEGER, visible_after_at TEXT, ai_assistant_id TEXT DEFAULT 'ai',
+    ${SCHEMAS.sessions.match(/blocked_by_(?:user|assistant)_at TEXT/g).join(', ')});
   CREATE TABLE media_assets(id TEXT PRIMARY KEY);
 `);
 db.exec(SCHEMAS.messages);
@@ -87,7 +88,7 @@ const { migrateChatRegeneration } = load('src/platform/persistence/sqlite/chatRe
 await migrateChatRegeneration(executor);
 await migrateChatRegeneration(executor);
 const { messageRepository: messages } = load('src/features/chat/messages/infrastructure/SQLiteMessageRepository.ts');
-const { conversationTurnRepository: turns } = load('src/features/chat/reply/infrastructure/SQLiteConversationTurnRepository.ts');
+const { ConversationTurnRepository, conversationTurnRepository: turns } = load('src/features/chat/reply/infrastructure/SQLiteConversationTurnRepository.ts');
 const events = load('src/features/chat/messages/events/ChatEvents.ts');
 const runtime = load('src/features/chat/messages/application/ChatMessageRuntime.ts');
 const display = load('src/features/chat/reply/application/ChatTurnPresentationRuntime.ts');
@@ -266,6 +267,7 @@ const coordinator = createConversationTurnCoordinator({
 });
 runtime.configureChatMessageRuntime({
   messages, turns, turnPresentation,
+  userReplyRequest: { onRequested: (sessionId) => coordinator.requestReplyFromHost(sessionId) },
   regeneration: { onRequested: (sessionId) => coordinator.requestReplyFromHost(sessionId), onInvalidated: (sessionId) => coordinator.abortInvalidatedTurn(sessionId) },
 });
 const { regenerateChatReply } = load('src/features/chat/reply/application/RegenerateChatReply.ts');
@@ -351,6 +353,97 @@ assert.deepEqual(releases, [['audio-host-success']], '旧语音候选仅在成�
 assert.deepEqual(replacementReloads[0], { arrivalRegistered: true, replies: ['宿主重写完成'] },
   '替换后的首次刷新已有新首泡，后续气泡仍按原有节奏到达');
 stopReloadObservation();
+
+// 手动发送后，由空输入框的召唤命令和原宿主消费累计输入。
+const { commitCanonicalUserMessage } = load('src/features/chat/messages/application/CommitCanonicalUserMessage.ts');
+const { requestUserReply } = load('src/features/chat/reply/application/RequestUserReply.ts');
+const sendManualMessage = async (sessionId, text) => (await commitCanonicalUserMessage({
+  requestReply: false,
+  message: makeMessage(sessionId, text, { isMe: true, senderType: 'user' }),
+})).message;
+const summonSession = 'manual-summon-regeneration';
+const previousReply = await initial(summonSession);
+const pendingInputs = [await sendManualMessage(summonSession, '待回消息一'), await sendManualMessage(summonSession, '待回消息二')];
+assert.equal(await turns.claimIfIdle(summonSession, 'user_reply'), null, '手动发送后等待显式召唤');
+modelBehavior = 'success';
+assert.equal(await requestUserReply(summonSession), true);
+await coordinator.executeTurnFromHost(summonSession);
+const summonCall = calls.at(-1);
+assert.equal(summonCall.context.triggerReason, 'user_summon');
+assert.deepEqual(summonCall.context.batchedUserMessageIds, pendingInputs.map(message => message.id));
+const savedSummon = (await messages.getMessages(summonSession, { limit: 20 })).messages.at(-1);
+const summonRunId = savedSummon.turnRunId;
+const anchorSql = 'SELECT id, created_at AS createdAt FROM chat_timeline_run_anchors WHERE session_id = ? AND turn_run_id = ?';
+const summonAnchor = { ...db.prepare(anchorSql).get(summonSession, summonRunId) };
+assert.equal(summonAnchor.id, pendingInputs.at(-1).id);
+assert.equal(db.prepare('SELECT kind FROM conversation_turn_runs WHERE run_id = ?').get(summonRunId).kind, 'summon');
+
+// 新仓储实例直接读取已保存的召唤回合，资格和提交均不依赖当前页面的召唤状态。
+const reopenedTurns = new ConversationTurnRepository();
+assert.equal((await reopenedTurns.getRegenerationState(summonSession)).eligibleRunId, summonRunId);
+await regenerateChatReply(summonSession, savedSummon.id);
+await coordinator.executeTurnFromHost(summonSession);
+const rewrittenCall = calls.at(-1);
+assert.equal(rewrittenCall.context.isRegeneration, true);
+assert.deepEqual(rewrittenCall.context.batchedUserMessageIds, pendingInputs.map(message => message.id));
+assert.deepEqual(rewrittenCall.context.historyUpperBound, { messageId: pendingInputs.at(-1).id, createdAt: pendingInputs.at(-1).createdAt });
+const rewrittenRunId = rewrittenCall.context.replyRunId;
+assert.deepEqual({ ...db.prepare(anchorSql).get(summonSession, rewrittenRunId) }, summonAnchor);
+assert.equal(await messages.getMessageById(savedSummon.id), null);
+const rewrittenPage = (await messages.getMessages(summonSession, { limit: 20 })).messages;
+assert.deepEqual(sortChatTimelineMessages(rewrittenPage).map(message => message.id), rewrittenPage.map(message => message.id));
+const rewrittenReply = rewrittenPage.at(-1);
+assert.equal(rewrittenReply.turnRunId, rewrittenRunId);
+assert.deepEqual(rewrittenReply.timelineAnchor, summonAnchor);
+const summonVersions = await reopenedTurns.getReplyVersionHistory(summonSession, rewrittenRunId);
+assert.equal(summonVersions.canAdopt, true);
+assert.deepEqual(summonVersions.versions.map(version => version.id), [summonRunId, rewrittenRunId]);
+assert.ok(summonVersions.versions[0].messages.some(message => message.id === savedSummon.id));
+await reopenedTurns.adoptReplyVersion(summonSession, rewrittenRunId, summonRunId, rewrittenRunId);
+const adoptedReply = (await messages.getMessages(summonSession, { limit: 20 })).messages.at(-1);
+assert.deepEqual(adoptedReply.timelineAnchor, summonAnchor);
+
+// 再次重写继承原输入和召唤位置，只有已交付正文才会在中断时接替版本。
+await reopenedTurns.requestRegeneration(summonSession, adoptedReply.id);
+const sealedSummonRewrite = await reopenedTurns.claimIfIdle(summonSession, 'user_reply');
+assert.equal(sealedSummonRewrite.inputCursorAtClaim, previousReply.source.inputHighWatermark);
+assert.equal(sealedSummonRewrite.inputHighWatermark, pendingInputs.at(-1).id);
+assert.equal(sealedSummonRewrite.replyCursorAtClaim, pendingInputs.at(-1).id);
+const summonPresentations = load('src/features/chat/reply/infrastructure/SQLiteChatTurnPresentationRepository.ts').chatTurnPresentationRepository;
+await summonPresentations.open(sealedSummonRewrite);
+const deliveredSummonRewrite = { version: 1, snapshot: {
+  runId: sealedSummonRewrite.runId, sequence: 1, stepIndex: 1, kind: 'assistant', status: 'streaming',
+  text: '重写时已经收到的正文', clientMessageId: `agent-timeline:${sealedSummonRewrite.runId}:1:0`, createdAt: time, time: '18:00',
+} };
+await summonPresentations.checkpoint(sealedSummonRewrite.runId, [deliveredSummonRewrite]);
+await summonPresentations.publishVersions(sealedSummonRewrite.runId, [deliveredSummonRewrite]);
+await reopenedTurns.cancelCurrentTurn(summonSession);
+const sealedSummonReply = (await messages.getMessages(summonSession, { limit: 20 })).messages.at(-1);
+assert.equal(sealedSummonReply.text, deliveredSummonRewrite.snapshot.text);
+assert.deepEqual(sealedSummonReply.timelineAnchor, summonAnchor);
+assert.equal((await reopenedTurns.getRegenerationState(summonSession)).eligibleRunId, sealedSummonRewrite.runId);
+assert.equal((await reopenedTurns.getReplyVersionHistory(summonSession, sealedSummonRewrite.runId)).selectedVersionId, sealedSummonRewrite.runId);
+
+assert.equal(await requestUserReply(summonSession), true);
+assert.equal((await reopenedTurns.getRegenerationState(summonSession)).eligibleRunId, null, '待领取的召唤已占用执行资格');
+await assert.rejects(reopenedTurns.requestRegeneration(summonSession, sealedSummonReply.id), /只能重写/u);
+await coordinator.executeTurnFromHost(summonSession);
+assert.deepEqual(calls.at(-1).context.batchedUserMessageIds, []);
+const companionshipReply = (await messages.getMessages(summonSession, { limit: 20 })).messages.at(-1);
+assert.equal(companionshipReply.turnRunId, calls.at(-1).context.replyRunId);
+assert.equal((await reopenedTurns.getRegenerationState(summonSession)).eligibleRunId, null, '已有回复游标的纯陪伴召唤没有待回输入');
+await assert.rejects(reopenedTurns.requestRegeneration(summonSession, companionshipReply.id), /只能重写/u);
+
+const continuedSession = 'summon-with-later-input';
+await initial(continuedSession);
+await sendManualMessage(continuedSession, '召唤要回复的消息');
+assert.equal(await requestUserReply(continuedSession), true);
+await coordinator.executeTurnFromHost(continuedSession);
+const continuedReply = (await messages.getMessages(continuedSession, { limit: 20 })).messages.at(-1);
+assert.equal((await turns.getRegenerationState(continuedSession)).eligibleRunId, continuedReply.turnRunId);
+await sendManualMessage(continuedSession, '随后手动发送的消息');
+assert.equal((await turns.getRegenerationState(continuedSession)).eligibleRunId, null);
+await assert.rejects(turns.requestRegeneration(continuedSession, continuedReply.id), /只能重写/u);
 
 // 迟到的原生启动失败只能撤销自己的请求；新请求和它的活句柄继续工作。
 const delayed = await initial('delayed');
@@ -462,7 +555,8 @@ configureWithCoordinator(coordinator);
 // 原输入可能已被摘要移出原文，但不能直接注入原回复、工具记录或后续通话。
 let historySnapshot;
 mocks['@shared/prompt'] = load('src/shared/prompt/messageTimestamp.ts');
-mocks['@features/chat'] = { getChatInterruptedTurnContext: async () => [], getChatSummaryContext: async () => historySnapshot };
+mocks['@features/chat'] = { getChatInterruptedTurnContext: async () => [], getChatSummaryContext: async () => historySnapshot,
+  hasChatSummaryFixedStart: load('src/features/chat/summary/domain/ChatSummaryRepository.ts').hasChatSummaryFixedStart };
 const { PromptHistoryBuilder } = load('src/host/prompt/PromptHistoryBuilder.ts');
 const history = new PromptHistoryBuilder();
 historySnapshot = {
@@ -623,17 +717,29 @@ const context = await messages.getMessages('versions', { limit: 100 });
 assert.ok(!context.messages.some(message => ['第二版', '第三版'].includes(message.text)), '普通消息和上下文查询只读取采用版本');
 await assert.rejects(turns.adoptReplyVersion('versions', thirdVersion.runId, secondVersion.runId, thirdVersion.runId), /当前版本已变化/u);
 
-// 独立自主任务在准备 Prompt 前已保存 started，尚未进入 Runtime 时也禁止改变它正在读取的历史。
+// 日程开始提示只定位历史。日程准备期间由持久 owner 阻止重写，结束后提示仍在。
+const scheduled = await turns.claimAutonomousIfIdle('versions', 'preparing-agent');
+assert.ok(scheduled);
 await messages.commitMessage({ message: makeMessage('versions', '自主准备中', {
-  senderType: 'system', turnRunId: 'preparing-agent', turnItemIndex: 1,
+  senderType: 'system', turnRunId: scheduled.runId,
   metadataJson: '{"type":"agentActivity","phase":"started"}',
 }), previewText: null });
+const currentVersionReply = (await messages.listTurnMessagesInTransaction(executor, thirdVersion.runId))
+  .find(message => message.senderType === 'assistant');
+assert.ok(currentVersionReply);
+assert.equal((await turns.getRegenerationState('versions')).eligibleRunId, null);
+await assert.rejects(turns.requestRegeneration('versions', currentVersionReply.id), /只能重写/u);
 assert.equal((await turns.getReplyVersionHistory('versions', thirdVersion.runId)).canAdopt, false);
 await assert.rejects(turns.adoptReplyVersion('versions', thirdVersion.runId, secondVersion.runId, versionsFixture.source.runId), /只能切换/u);
-await messages.commitMessage({ message: makeMessage('versions', '自主准备结束', {
-  senderType: 'system', turnRunId: 'preparing-agent', turnItemIndex: 2,
-  metadataJson: '{"type":"agentActivity","phase":"terminal"}',
-}), previewText: null });
+const scheduledDisplays = load('src/features/chat/reply/infrastructure/SQLiteChatTurnPresentationRepository.ts').chatTurnPresentationRepository;
+await scheduledDisplays.open(scheduled);
+assert.equal((await commit(scheduled, [makeMessage('versions', '日程只产生思考', {
+  senderType: 'reasoning', clientMessageId: `agent-timeline:${scheduled.runId}:1:0`,
+})])).outcome, 'committed');
+assert.equal((await turns.getRegenerationState('versions')).eligibleRunId, thirdVersion.runId,
+  '已结束日程的开始提示不能永久禁用最新回复的重写');
+const rewriteAfterSchedule = await turns.requestRegeneration('versions', currentVersionReply.id);
+await turns.cancelRegeneration('versions', rewriteAfterSchedule);
 assert.equal((await turns.getReplyVersionHistory('versions', thirdVersion.runId)).canAdopt, true);
 
 // 插入失败整事务回滚，采用资格和当前正文都保持不变。
@@ -672,7 +778,37 @@ await messages.commitMessage({ message: makeMessage('late-proactive', '新的主
 assert.equal((await commit(lateProactiveRun, [makeMessage('late-proactive', '迟到重写')])).outcome, 'fence_failed');
 assert.equal((await turns.getRegenerationState('late-proactive')).sourceRunId, null);
 
-// 删除当前回复同时删除本轮历史，旧语音引用进入同一删除事务的释放候选。
+// 删除或改写一个版本的部分内容，来回采用时保留该版本的修改。
+const versionEditSession = 'edit-delete-candidate';
+const versionEdit = await initial(versionEditSession);
+await turns.requestRegeneration(versionEditSession, versionEdit.target.id);
+const editedRun = await turns.claimIfIdle(versionEditSession, 'user_reply');
+const editable = await commit(editedRun, ['保留第一段', '删除中间段', '保留末段'].map(text => makeMessage(versionEditSession, text)));
+const deleteCurrentItems = ids => databaseCoordinator.transaction({}, tx =>
+  messages.deleteMessagesWithMediaCandidatesInTransaction(tx, ids, { replyVersions: 'selected' }));
+await deleteCurrentItems([editable.messages[1].id]);
+let editHistory = await turns.getReplyVersionHistory(versionEditSession, editedRun.runId);
+assert.deepEqual(editHistory.versions.map(version => version.id), [versionEdit.source.runId, editedRun.runId]);
+await turns.adoptReplyVersion(versionEditSession, editedRun.runId, versionEdit.source.runId, editedRun.runId);
+await turns.adoptReplyVersion(versionEditSession, editedRun.runId, editedRun.runId, versionEdit.source.runId);
+let editedRows = await messages.listTurnMessagesInTransaction(executor, editedRun.runId);
+assert.deepEqual(editedRows.map(message => message.text), ['保留第一段', '保留末段']);
+await databaseCoordinator.transaction({}, tx => messages.editMessageTextInTransaction(tx, {
+  messageId: editedRows[1].id, text: '末段改写', previewText: '末段改写',
+}));
+await turns.adoptReplyVersion(versionEditSession, editedRun.runId, versionEdit.source.runId, editedRun.runId);
+await turns.adoptReplyVersion(versionEditSession, editedRun.runId, editedRun.runId, versionEdit.source.runId);
+editedRows = await messages.listTurnMessagesInTransaction(executor, editedRun.runId);
+assert.deepEqual(editedRows.map(message => message.text), ['保留第一段', '末段改写']);
+await deleteCurrentItems(editedRows.map(message => message.id));
+editHistory = await turns.getReplyVersionHistory(versionEditSession, editedRun.runId);
+assert.deepEqual(editHistory.versions[1].messages, []);
+assert.equal(editHistory.canAdopt, true);
+await turns.adoptReplyVersion(versionEditSession, editedRun.runId, versionEdit.source.runId, editedRun.runId);
+await turns.adoptReplyVersion(versionEditSession, editedRun.runId, editedRun.runId, versionEdit.source.runId);
+assert.deepEqual(await messages.listTurnMessagesInTransaction(executor, editedRun.runId), []);
+
+// 整轮删除同时删除本轮历史，旧语音引用进入同一删除事务的释放候选。
 adopted = await messages.listTurnMessagesInTransaction(executor, thirdVersion.runId);
 const removedVersions = await messages.deleteMessagesWithMediaCandidates(adopted.map(message => message.id));
 assert.equal(await turns.getReplyVersionHistory('versions', thirdVersion.runId), null);

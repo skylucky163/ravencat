@@ -110,68 +110,6 @@ export async function migrateMemoryTriggerGroups(db: DatabaseWriteExecutor): Pro
   `);
 }
 
-/** 用户授权定向清旧；只清旧结构，第二次启动及 V3 备份恢复不触碰新正文。 */
-export async function migrateMemoryV3(db: DatabaseWriteExecutor): Promise<void> {
-  await db.execAsync('BEGIN;');
-  try {
-    await db.execAsync(MEMORY_V3_SCHEMA);
-    await db.execAsync(`
-      DROP TABLE IF EXISTS memory_change_operations;
-      DROP TABLE IF EXISTS memory_change_sets;
-      DROP TABLE IF EXISTS memory_ingestion_receipts;
-      DROP TABLE IF EXISTS memory_drafts;
-      DROP TABLE IF EXISTS memory_entry_tags;
-      DROP TABLE IF EXISTS memory_tag_aliases;
-      DROP TABLE IF EXISTS memory_tags;
-      DROP TABLE IF EXISTS memory_entry_sources;
-      DROP TABLE IF EXISTS memory_entries;
-      DROP TABLE IF EXISTS memory_topics;
-      DROP TABLE IF EXISTS memory_preferences;
-      DELETE FROM assistant_prompt_definition_states WHERE definition_id IN (
-        'context.recent_memory_capsules', 'context.memory_session', 'context.shared_memory',
-        'internal.memory_administrator', 'output.memory_administrator_json',
-        'internal.memory_extractor_legacy', 'output.memory_extractor_json'
-      );
-      DELETE FROM assistant_prompt_definition_overrides WHERE definition_id IN (
-        'context.recent_memory_capsules', 'context.memory_session', 'context.shared_memory',
-        'internal.memory_administrator', 'output.memory_administrator_json',
-        'internal.memory_extractor_legacy', 'output.memory_extractor_json'
-      );
-      DELETE FROM prompt_preset_items WHERE definition_id IN (
-        'context.recent_memory_capsules', 'context.memory_session', 'context.shared_memory',
-        'internal.memory_administrator', 'output.memory_administrator_json',
-        'internal.memory_extractor_legacy', 'output.memory_extractor_json'
-      );
-      DELETE FROM prompt_bindings WHERE scenario_id IN ('memory.administrator', 'memory.extractor_legacy');
-      DELETE FROM prompt_presets WHERE scenario_id IN ('memory.administrator', 'memory.extractor_legacy');
-    `);
-    await db.execAsync('COMMIT;');
-  } catch (error) {
-    await db.execAsync('ROLLBACK;');
-    throw error;
-  }
-}
-
-/** 数据保留型升级；空摘要不改变旧检索文本、revision 或有效向量。 */
-export async function migrateMemorySummary(db: DatabaseWriteExecutor): Promise<void> {
-  const version = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
-  if (version!.user_version >= 107) return;
-  await db.execAsync('BEGIN IMMEDIATE;');
-  try {
-    const columns = await db.getAllAsync<{ name: string }>("PRAGMA table_info('memory_items')");
-    if (!columns.some((column) => column.name === 'summary')) {
-      await db.execAsync('ALTER TABLE memory_items ADD COLUMN summary TEXT;');
-    }
-    if (!columns.some((column) => column.name === 'normalized_summary')) {
-      await db.execAsync("ALTER TABLE memory_items ADD COLUMN normalized_summary TEXT NOT NULL DEFAULT '';");
-    }
-    await db.execAsync('PRAGMA user_version = 107; COMMIT;');
-  } catch (error) {
-    await db.execAsync('ROLLBACK;');
-    throw error;
-  }
-}
-
 /** 旧任务状态不能证明保留向量的来源，只迁入原本已就绪向量的可确认版本。 */
 export async function migrateMemoryEmbeddingVectorSnapshot(db: DatabaseWriteExecutor): Promise<void> {
   const columns = await db.getAllAsync<{ name: string }>("PRAGMA table_info('memory_item_embeddings')");

@@ -10,6 +10,7 @@ import {
   ActivityIndicator, Modal, StyleSheet, Text, TextInput, TouchableOpacity, View, type ImageSourcePropType,
 } from 'react-native';
 import { resolveMediaAsset } from '@features/media';
+import { MAX_MOMENT_MEDIA_ANALYSIS_LENGTH } from '../application/MomentMediaAnalysis';
 import type { MomentRecordMedia } from '../presentationFacade';
 import {
   retryMomentMediaAnalysis,
@@ -83,7 +84,11 @@ export default function MomentMediaViewerModal({
       setEditing(null);
       onUpdated();
     } catch {
-      showAppDialog({ title: '保存失败', message: '图片描述不能为空，且最多 4000 个字符。', tone: 'error' });
+      showAppDialog({
+        title: '保存失败',
+        message: `图片描述不能为空，且最多 ${MAX_MOMENT_MEDIA_ANALYSIS_LENGTH} 个字符。`,
+        tone: 'error',
+      });
     } finally {
       setBusy(false);
     }
@@ -140,7 +145,7 @@ export default function MomentMediaViewerModal({
                 onChangeText={setDraft}
                 style={styles.editorInput}
                 multiline
-                maxLength={4000}
+                maxLength={MAX_MOMENT_MEDIA_ANALYSIS_LENGTH}
                 placeholder="准确描述图片内容"
                 placeholderTextColor="rgba(255,255,255,0.45)"
               />

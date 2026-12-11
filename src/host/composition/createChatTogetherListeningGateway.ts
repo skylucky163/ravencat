@@ -30,7 +30,6 @@ import {
   endTogetherListeningActivity,
   isExplicitTogetherListeningMediaLoss,
   leaveTogetherListeningByUser,
-  runPostUserDeclineFollowUp,
   type TogetherListeningActivity,
   type TogetherListeningRuntimeSnapshot,
 } from '@features/togetherListening';
@@ -215,7 +214,9 @@ async function readSnapshotForAction(
   return { snapshot, activity };
 }
 
-export function createChatTogetherListeningGateway(): ChatTogetherListeningGateway & {
+export function createChatTogetherListeningGateway(
+  dispatchDeclineFollowUp: (activity: TogetherListeningActivity) => Promise<void>,
+): ChatTogetherListeningGateway & {
   projectActivityToChat(
     activity: TogetherListeningActivity,
     hint?: TogetherListeningTimelineProjectionHint,
@@ -252,6 +253,9 @@ export function createChatTogetherListeningGateway(): ChatTogetherListeningGatew
         hostAiId: params.aiConfig.id,
         chatSessionId: params.chatSessionId,
       });
+      if (created.status === 'private_chat_blocked') {
+        return resultWithActivity('unavailable', null, '当前处于私聊拉黑状态，无法发送一起听邀请。', 'private_chat_blocked');
+      }
       if (created.status === 'non_terminal_activity_exists') {
         return resultWithActivity(
           'activity_in_progress',
@@ -347,9 +351,9 @@ export function createChatTogetherListeningGateway(): ChatTogetherListeningGatew
         // 普通消息会造成不一致；follow-up 必须等卡片终态投影成功后运行。
         && transition.projectionStatus === 'projected'
       ) {
-        // CAS transition 是一次性触发边界；follow-up 是 commit 后可选沟通，
-        // 其内部已完全隔离失败，不会改变本次拒绝结果。
-        await runPostUserDeclineFollowUp(transition.activity);
+        // 只有赢得 CAS 且卡片已更新的一次拒绝可以派发；派发失败不改变 Activity 真值。
+        try { await dispatchDeclineFollowUp(transition.activity); }
+        catch (error) { console.warn('[TogetherListening] 拒绝已生效，无法派发跟进', error); }
       }
       return transitionResult(
         transition,

@@ -94,7 +94,6 @@ export class SQLiteUserProfileRepository {
     const nextProfile = createUserProfile({
       ...existing,
       name: updates.name !== undefined ? updates.name : existing.name,
-      avatar: updates.avatar !== undefined ? updates.avatar : existing.avatar,
       updatedAt: new Date().toISOString(),
     });
 
@@ -112,9 +111,8 @@ export class SQLiteUserProfileRepository {
         values.push(updates[field]);
       }
     }
-    if (updates.avatar !== undefined) {
-      fields.push('avatar = ?', 'avatar_media_asset_id = NULL');
-      values.push(nextProfile.avatar);
+    if (updates.avatar === null) {
+      fields.push('avatar = NULL', 'avatar_media_asset_id = NULL');
     }
     fields.push('updated_at = ?');
     values.push(nextProfile.updatedAt, SELF_USER_PROFILE_ID);

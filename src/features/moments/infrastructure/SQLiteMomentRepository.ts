@@ -208,6 +208,26 @@ function toSocialDelivery(row: MomentSocialDeliveryRow): MomentSocialDelivery {
   };
 }
 
+const AGENT_CONTACT_BLOCK = `SELECT CASE
+  WHEN s.blocked_by_user_at IS NOT NULL AND s.blocked_by_assistant_at IS NOT NULL THEN '双方互相拉黑'
+  WHEN s.blocked_by_user_at IS NOT NULL THEN '用户已拉黑你'
+  WHEN s.blocked_by_assistant_at IS NOT NULL THEN '你已拉黑用户'
+  END FROM sessions s JOIN ai_assistants a ON a.id = s.ai_assistant_id WHERE a.agent_id =`;
+
+async function readAgentContactBlock(db: DatabaseReadExecutor, agentId: string): Promise<string | null> {
+  return (await db.getFirstAsync<{ reason: string | null }>(
+    `SELECT (${AGENT_CONTACT_BLOCK} ?) AS reason`, [agentId],
+  ))!.reason;
+}
+
+async function assertContactBetweenActors(
+  db: DatabaseReadExecutor, actorType: string, actorId: string, targetType: string, targetId: string,
+): Promise<void> {
+  if (actorType === targetType) return;
+  const reason = await readAgentContactBlock(db, actorType === 'ai' ? actorId : targetId);
+  if (reason !== null) throw new MomentDomainError('moment_contact_blocked', actorType === 'ai' ? reason : '当前处于拉黑状态，无法互动');
+}
+
 function toMedia(row: MomentMediaRow): MomentMedia {
   return {
     id: row.id,
@@ -367,7 +387,7 @@ export class SQLiteMomentRepository implements IMomentRepository {
     options: MomentQueryRequest,
   ): Promise<MomentQueryEntry[]> {
     const database = this.#executor('moments.queryVisibleMomentsForAgent', 'runtime');
-    const conditions = [AGENT_VISIBILITY_PREDICATE];
+    const conditions = [AGENT_VISIBILITY_PREDICATE, "(m.author_type <> 'user' OR contact.reason IS NULL)"];
     const params: (string | number)[] = [viewerAgentId, viewerAgentId, viewerAgentId];
     if (options.author) {
       conditions.push('m.author_type = ? AND m.author_id = ?');
@@ -406,7 +426,7 @@ export class SQLiteMomentRepository implements IMomentRepository {
         params.push(viewerAgentId);
       }
       if (options.commentKeyword) {
-        commentConditions.push('instr(lower(c.content), lower(?)) > 0');
+        commentConditions.push("instr(lower(c.content), lower(?)) > 0 AND (c.author_type <> 'user' OR contact.reason IS NULL)");
         params.push(options.commentKeyword);
       }
       conditions.push(`EXISTS (SELECT 1 FROM moment_comments c WHERE ${commentConditions.join(' AND ')})`);
@@ -421,9 +441,10 @@ export class SQLiteMomentRepository implements IMomentRepository {
     return database.withExclusiveTransactionAsync(async (transaction) => {
       const rows = await transaction.getAllAsync<MomentRow>(
         `SELECT ${MOMENT_COLUMNS_QUALIFIED} FROM moments m
+         CROSS JOIN (SELECT (${AGENT_CONTACT_BLOCK} ?) AS reason) contact
          WHERE ${conditions.join(' AND ')}
          ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
-        params,
+        [viewerAgentId, ...params],
       );
       if (rows.length === 0) return [];
       const comments = await transaction.getAllAsync<MomentCommentRow>(
@@ -455,6 +476,7 @@ export class SQLiteMomentRepository implements IMomentRepository {
        LIMIT 1`,
       [momentId, viewerAgentId, viewerAgentId, viewerAgentId]
     );
+    if (row?.author_type === 'user') await assertContactBetweenActors(database, 'ai', viewerAgentId, 'user', row.author_id);
     return row ? toMoment(row) : null;
   }
 
@@ -472,17 +494,22 @@ export class SQLiteMomentRepository implements IMomentRepository {
         [momentId, viewerAgentId, viewerAgentId, viewerAgentId]
       );
       if (!momentRow) return null;
+      const contactBlock = await readAgentContactBlock(transaction, viewerAgentId);
+      if (contactBlock !== null && momentRow.author_type === 'user') {
+        throw new MomentDomainError('moment_contact_blocked', contactBlock);
+      }
 
       const cutoff = await transaction.getFirstAsync<{ cutoff_seq: number | null }>(
         `SELECT MAX(delivery_seq) AS cutoff_seq
          FROM moment_social_inbox_deliveries
-         WHERE recipient_agent_id = ? AND source_moment_id = ? AND read_at IS NULL`,
-        [viewerAgentId, momentId]
+         WHERE recipient_agent_id = ? AND source_moment_id = ? AND read_at IS NULL
+           AND (? IS NULL OR actor_type <> 'user')`,
+        [viewerAgentId, momentId, contactBlock]
       );
       const comments = await transaction.getAllAsync<MomentCommentRow>(
         `SELECT ${COMMENT_COLUMNS} FROM moment_comments
-         WHERE moment_id = ? ORDER BY created_at ASC, id ASC`,
-        [momentId]
+         WHERE moment_id = ? AND (? IS NULL OR author_type <> 'user') ORDER BY created_at ASC, id ASC`,
+        [momentId, contactBlock]
       );
       const media = await transaction.getAllAsync<MomentMediaRow>(
         `SELECT ${MEDIA_COLUMNS} FROM moment_media
@@ -491,8 +518,8 @@ export class SQLiteMomentRepository implements IMomentRepository {
       );
       const likes = await transaction.getAllAsync<MomentLikeRow>(
         `SELECT ${LIKE_COLUMNS} FROM moment_likes
-         WHERE moment_id = ? ORDER BY created_at ASC, actor_id ASC`,
-        [momentId]
+         WHERE moment_id = ? AND (? IS NULL OR actor_type <> 'user') ORDER BY created_at ASC, actor_id ASC`,
+        [momentId, contactBlock]
       );
       return {
         moment: toMoment(momentRow),
@@ -500,7 +527,11 @@ export class SQLiteMomentRepository implements IMomentRepository {
         comments: comments.map(toComment),
         likes: likes.map(toLike),
         unreadCutoffSeq: cutoff?.cutoff_seq ?? null,
+        includeUserSocialDeliveries: contactBlock === null,
       };
+    }).catch(error => {
+      if (error instanceof CoordinatedDatabaseError && error.cause instanceof MomentDomainError) throw error.cause;
+      throw error;
     });
   }
 
@@ -825,7 +856,13 @@ export class SQLiteMomentRepository implements IMomentRepository {
     }>();
 
     await database.withExclusiveTransactionAsync(async (transaction) => {
+      const owners = new Map<string, { author_type: string; author_id: string } | null>();
       for (const input of inputs) {
+        if (!owners.has(input.momentId)) owners.set(input.momentId, await transaction.getFirstAsync<{ author_type: string; author_id: string }>(
+          'SELECT author_type, author_id FROM moments WHERE id = ?', [input.momentId],
+        ));
+        const owner = owners.get(input.momentId);
+        if (owner) await assertContactBetweenActors(transaction, input.authorType, input.authorId, owner.author_type, owner.author_id);
         if (input.parentCommentId) {
           // 回复完整性：parent comment 必须存在且属于同一条 Moment，禁止跨 Moment 挂载。
           let parent = verifiedParents.get(input.parentCommentId);
@@ -859,6 +896,7 @@ export class SQLiteMomentRepository implements IMomentRepository {
               input.parentCommentId
             );
           }
+          await assertContactBetweenActors(transaction, input.authorType, input.authorId, parent.authorType, parent.authorId);
         }
       }
 
@@ -896,10 +934,7 @@ export class SQLiteMomentRepository implements IMomentRepository {
           continue;
         }
 
-        const momentOwner = await transaction.getFirstAsync<{
-          author_type: string;
-          author_id: string;
-        }>('SELECT author_type, author_id FROM moments WHERE id = ? LIMIT 1', [input.momentId]);
+        const momentOwner = owners.get(input.momentId);
         if (momentOwner?.author_type === 'ai'
           && !(input.authorType === 'ai' && input.authorId === momentOwner.author_id)) {
           await insertSocialDelivery(transaction, {
@@ -959,6 +994,10 @@ export class SQLiteMomentRepository implements IMomentRepository {
     const createdAt = new Date().toISOString();
 
     const inserted = await database.withExclusiveTransactionAsync(async (transaction) => {
+      const owner = await transaction.getFirstAsync<{ author_type: string; author_id: string }>(
+        'SELECT author_type, author_id FROM moments WHERE id = ? LIMIT 1', [input.momentId],
+      );
+      if (owner) await assertContactBetweenActors(transaction, input.actorType, input.actorId, owner.author_type, owner.author_id);
       // fact insert 的 changes 是 delivery 是否生成的唯一判据，重复 like 不产生新投递。
       const result = await transaction.runAsync(
         `INSERT INTO moment_likes (${LIKE_COLUMNS}) VALUES (?, ?, ?, ?, ?)
@@ -967,10 +1006,6 @@ export class SQLiteMomentRepository implements IMomentRepository {
       );
       if (result.changes === 0) return false;
 
-      const owner = await transaction.getFirstAsync<{ author_type: string; author_id: string }>(
-        'SELECT author_type, author_id FROM moments WHERE id = ? LIMIT 1',
-        [input.momentId]
-      );
       if (owner?.author_type === 'ai'
         && !(input.actorType === 'ai' && input.actorId === owner.author_id)) {
         await insertSocialDelivery(transaction, {
@@ -1029,34 +1064,29 @@ export class SQLiteMomentRepository implements IMomentRepository {
     options?: { limit?: number }
   ): Promise<MomentSocialDelivery[]> {
     const database = this.#executor('moments.listUnreadSocialDeliveries', 'runtime');
-    const rows = options?.limit === undefined
-      ? await database.getAllAsync<MomentSocialDeliveryRow>(
-          `SELECT ${SOCIAL_DELIVERY_COLUMNS} FROM moment_social_inbox_deliveries
-           WHERE recipient_agent_id = ? AND read_at IS NULL
-             AND EXISTS (SELECT 1 FROM moments m WHERE m.id = source_moment_id AND ${AUTHOR_VISIBLE_PREDICATE}) ORDER BY delivery_seq ASC`,
-          [recipientAgentId]
-        )
-      : await database.getAllAsync<MomentSocialDeliveryRow>(
-          `SELECT ${SOCIAL_DELIVERY_COLUMNS} FROM moment_social_inbox_deliveries
-           WHERE recipient_agent_id = ? AND read_at IS NULL
-             AND EXISTS (SELECT 1 FROM moments m WHERE m.id = source_moment_id AND ${AUTHOR_VISIBLE_PREDICATE})
-           ORDER BY delivery_seq ASC LIMIT ?`,
-          [recipientAgentId, options.limit]
-        );
+    const rows = await database.getAllAsync<MomentSocialDeliveryRow>(
+      `SELECT ${SOCIAL_DELIVERY_COLUMNS} FROM moment_social_inbox_deliveries
+       WHERE recipient_agent_id = ? AND read_at IS NULL
+         AND EXISTS (SELECT 1 FROM moments m WHERE m.id = source_moment_id AND ${AUTHOR_VISIBLE_PREDICATE}
+           AND ((actor_type <> 'user' AND m.author_type <> 'user') OR (${AGENT_CONTACT_BLOCK} recipient_agent_id) IS NULL))
+       ORDER BY delivery_seq ASC LIMIT ?`,
+      [recipientAgentId, options?.limit ?? -1],
+    );
     return rows.map(toSocialDelivery);
   }
 
   async markMomentSocialDeliveriesReadThrough(
     recipientAgentId: string,
     momentId: string,
-    cutoffSeq: number
+    cutoffSeq: number,
+    includeUserSocialDeliveries: boolean,
   ): Promise<void> {
     const database = this.#executor('moments.markMomentSocialDeliveriesReadThrough', 'runtime');
     await database.runAsync(
       `UPDATE moment_social_inbox_deliveries SET read_at = ?
        WHERE recipient_agent_id = ? AND source_moment_id = ?
-         AND read_at IS NULL AND delivery_seq <= ?`,
-      [new Date().toISOString(), recipientAgentId, momentId, cutoffSeq]
+         AND read_at IS NULL AND delivery_seq <= ? AND (? OR actor_type <> 'user')`,
+      [new Date().toISOString(), recipientAgentId, momentId, cutoffSeq, Number(includeUserSocialDeliveries)]
     );
   }
 

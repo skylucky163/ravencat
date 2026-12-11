@@ -1,6 +1,7 @@
 /** LISTEN-7 收尾：Together 通知 open/leave 的导航语义与 canonical leave 可靠性行为验证。 */
 
 import { repoRoot } from '../helpers/repo-root.mjs';
+import { bootstrapSqlite } from '../helpers/sqlite-bootstrap-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -76,7 +77,6 @@ for (const relativePath of [
   'src/features/togetherListening/application/TogetherListeningRuntimeAwareness.ts',
   'src/features/togetherListening/application/LeaveTogetherListeningByUser.ts',
   'src/features/togetherListening/infrastructure/SQLiteTogetherListeningRepository.ts',
-  'src/platform/persistence/sqlite/togetherListeningSchema.ts',
   'src/host/navigation/externalNavigation.ts',
 ]) {
   compileProductionModule(relativePath);
@@ -164,11 +164,7 @@ function createExecutor(sqlite) {
 }
 
 const sqlite = new DatabaseSync(':memory:');
-const schema = loadCompiled('src/platform/persistence/sqlite/togetherListeningSchema.ts');
-sqlite.exec(schema.TOGETHER_LISTENING_ACTIVITIES_SCHEMA);
-sqlite.exec(schema.TOGETHER_LISTENING_SINGLE_CURRENT_INDEX);
-sqlite.exec(schema.TOGETHER_LISTENING_CHAT_CREATED_INDEX);
-sqlite.exec(schema.TOGETHER_LISTENING_HOST_CREATED_INDEX);
+await bootstrapSqlite(createExecutor(sqlite));
 {
   const executor = createExecutor(sqlite);
   let tail = Promise.resolve();

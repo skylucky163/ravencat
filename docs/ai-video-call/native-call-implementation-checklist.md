@@ -7,21 +7,22 @@
 ```text
 Calls Repository commit
 → Android CallExecutionService
-→ Host CallExecutionHeadlessTask
+→ Host 共享执行请求 call
 → ensureHostDatabaseReady（恢复门 + 普通 SQLite bootstrap）
 → 唯一 CallMediaRuntime
 → ASR / AI 回复 / TTS / lookAtUser
-→ Calls 终态 + 资源释放 + Headless completion
+→ Calls 终态 + 资源释放 + 执行请求完成
 ```
 
 - Calls Repository 是唯一业务真值；原生 service 只拥有一次通话的执行与媒体生命周期。
 - React provider/页面只展示，卸载、导航或切后台不停止通话，不再创建第二份相机/录音 owner。
-- 来电响铃时，原生通知模块在主线程读取 React 的前台 Activity；应用在前台时直接展示同一个 `IncomingCallActivity`，后台/锁屏由 CallStyle 与 FullScreenIntent 交给系统展示。前台不能依赖系统一定执行 FSI，也不新增 React 来电页；通知点击与前台展示共用入口及动作链路。
-- 响铃通知没有 FGS 执行期，CallStyle 发布必须携带 FullScreenIntent，前台直接展示也不能移除。`canUseFullScreenIntent()` 只记录系统展示能力；用户禁用全屏时由 Android 将请求转为通知。系统和前台指向同一个 singleTop 来电 Activity，不创建第二套页面。
+- AI 发起前读取设备状态。锁屏、熄屏和休眠均在创建 session 前跳过。允许时，前台通过通知响应直接交给 Host 导航，后台尝试自动打开 RN 来电页，已发布的横幅继续承接用户点击。全屏尝试使用已有悬浮窗授权，由平台和厂商设置裁决；后台通道必须有横幅所需的高重要性。
+- 前台的备用通知静音，后台使用独立的来电横幅通道。横幅默认由系统展示，原有来电通道记录用户铃振偏好，现有铃声 owner 播放每角色铃声。若用户让后台横幅通道发出声音或振动，该项资源交给系统。用户接听和拒接仍走 Calls 命令，响铃阶段无需启动媒体 FGS 或请求锁屏全屏 Intent。
 - 来电拒接 Headless 共用 Host 启动门；Feature/Repository 不重复初始化数据库。
 - 恢复先按 callId 查询原生宿主，存活的执行不被错误结算为孤儿；另一通电话的宿主不能保护本电话。
 - 数据库已终态时重复挂断仍走资源释放，并完成该通电话的 Headless 等待；保留首次结束原因、时间、状态记录和一次性跟进。
-- 终态页面立即退出，资源释放仍由 Headless 等待；App 内按本次进入前的页面返回，来自桌面或其他应用时由原生将任务退后，不主动拉起 RavenCat 或其他应用。主界面可见性由 Application 生命周期记录，来电壳自身不计入前台来源；来电接听与小窗每次拉起共同更新 `android-overlay-runtime` 的一次性展示来源。
+- 终态页面立即退出，资源释放仍由共享执行宿主等待。App 内返回本次进入前的页面，来自桌面或其他应用时由原生将任务退后。Application 生命周期记录主界面的实际可见性，透明通知入口不改变来源。后台来电与小窗打开会更新 `android-overlay-runtime` 的一次性展示来源。
+- 后台来电通过独立任务中的通知入口唤起主窗口。首帧交接期间原生遮住旧页面，Host 仍按通话事实准入。由同一通话页的真实绘制解除遮挡，准入失败或退出时结束交接。
 
 ## 媒体与 Telecom
 
@@ -51,7 +52,8 @@ Calls Repository commit
 
 - Android 13+ 前台、Home、锁屏、进程/React 重载与再次拨号；正常后台不产生虚假故障记录。
 - 麦克风/相机/悬浮权限与服务启动准入、权限撤销后的终态和资源释放。
-- 解锁并停留在应用内收到 AI 来电时，接听/拒接界面直接出现；切后台及锁屏时沿系统通知展示，同一通电话不重复打开两份来电页。
+- 已解锁时验证前台直达来电页、后台可用时自动全屏、限制后台拉起时仍有横幅、来电页接听后立即显示连接中。锁屏、熄屏与息屏显示时启动请求均只有 AI 工具结果。交叉验证来电通道振动开关和背景通知的铃振分工。
+- 主窗口冷启动和已有聊天页的热恢复都应以接听页作为第一屏业务内容。分别验证自动拉起、点击来电横幅，以及响铃结束后才打开的场景。
 - 听筒、扬声器、蓝牙/有线耳机实际 endpoint 变化、TTS 与 ASR 打断。
 - 前后置画面方向；页面/前后台切换的 CameraX 连续性、同一窗口身份和位置。
 - 摄像头开启/关闭时分别从 App 内其他页及其他 App 双击恢复；自定义背景加载、原地淡入淡出和快速返回，窗口不跳位、不扩缩，无提前消失的小窗。真实流畅度及 Activity 拉起期间的系统画面仍须真机确认。

@@ -13,11 +13,9 @@ import type {
   PromptCustomBlock,
   PromptPreset,
   PromptPresetItem,
-  AssistantPromptSettings,
   AssistantPromptDefinitionState,
   AssistantPromptDefinitionOverride,
   AssistantUserPrompt,
-  PromptLanguageMode,
 } from '../domain/Prompting';
 import type { PromptScenarioId } from '@shared/prompt';
 
@@ -39,9 +37,6 @@ type PresetItemRow = {
 type BindingRow = {
   id: string; scenario_id: PromptScenarioId; target_type: PromptBindingTargetType;
   target_id: string | null; preset_id: string; created_at: string; updated_at: string;
-};
-type AssistantPromptSettingsRow = {
-  assistant_id: string; language_mode: PromptLanguageMode; created_at: string; updated_at: string;
 };
 type DefinitionStateRow = {
   assistant_id: string; definition_id: string; enabled: number; sort_order: number | null; updated_at: string;
@@ -140,36 +135,6 @@ export class SQLitePromptingRepository implements
       [scenarioId, targetType, targetId]
     );
     return row ? mapBinding(row) : null;
-  }
-
-  async getAssistantSettings(assistantId: string): Promise<AssistantPromptSettings | null> {
-    const db = databaseCoordinator.openTaskExecutor({ name: 'prompting.getAssistantSettings', feature: 'prompting', priority: 'runtime' });
-    const row = await db.getFirstAsync<AssistantPromptSettingsRow>(
-      'SELECT * FROM assistant_prompt_settings WHERE assistant_id = ?',
-      [assistantId]
-    );
-    return row ? mapAssistantPromptSettings(row) : null;
-  }
-
-  async saveAssistantLanguageMode(
-    assistantId: string,
-    languageMode: PromptLanguageMode
-  ): Promise<AssistantPromptSettings> {
-    const db = databaseCoordinator.openTaskExecutor({ name: 'prompting.saveAssistantLanguageMode', feature: 'prompting', priority: 'runtime' });
-    const now = new Date().toISOString();
-    await db.runAsync(
-      `INSERT INTO assistant_prompt_settings (assistant_id, language_mode, created_at, updated_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(assistant_id) DO UPDATE SET
-         language_mode = excluded.language_mode, updated_at = excluded.updated_at`,
-      [assistantId, languageMode, now, now]
-    );
-    return {
-      assistantId,
-      languageMode,
-      createdAt: (await this.getAssistantSettings(assistantId))?.createdAt || now,
-      updatedAt: now,
-    };
   }
 
   async listDefinitionStates(assistantId: string): Promise<AssistantPromptDefinitionState[]> {
@@ -326,10 +291,6 @@ function mapPresetItem(row: PresetItemRow): PromptPresetItem {
 function mapBinding(row: BindingRow): PromptBinding {
   return { id: row.id, scenarioId: row.scenario_id, targetType: row.target_type,
     targetId: row.target_id, presetId: row.preset_id, createdAt: row.created_at, updatedAt: row.updated_at };
-}
-function mapAssistantPromptSettings(row: AssistantPromptSettingsRow): AssistantPromptSettings {
-  return { assistantId: row.assistant_id, languageMode: row.language_mode,
-    createdAt: row.created_at, updatedAt: row.updated_at };
 }
 function mapDefinitionState(row: DefinitionStateRow): AssistantPromptDefinitionState {
   return { assistantId: row.assistant_id, definitionId: row.definition_id,

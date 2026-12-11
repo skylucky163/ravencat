@@ -59,7 +59,7 @@ export default function useGroupAdminSettings({ adminConfig, onUpdate, onBack }:
     try {
       const result = await runConnectionTestByConfig({
         apiBaseUrl: draft.apiBaseUrl.trim(), apiKey: draft.apiKey.trim(), selectedModel: draft.selectedModel.trim(),
-        requestOptions: { temperature: parsed.temperature, topP: parsed.topP, maxTokens: parsed.maxTokens },
+        requestOptions: { temperature: parsed.temperature, topP: parsed.topP, maxTokens: parsed.maxTokens, maxTokensField: parsed.maxTokensField },
       });
       setTestResult(result.success ? 'success' : 'error');
       setConnectionError(result.errorInfo ? result.errorInfo.message : null);
@@ -81,6 +81,7 @@ export default function useGroupAdminSettings({ adminConfig, onUpdate, onBack }:
     handleTempChange: (value: string, immediate = false) => setField('tempInput', value, immediate),
     handleTopPChange: (value: string, immediate = false) => setField('topPInput', value, immediate),
     handleMaxTokensChange: (value: string) => setField('maxTokens', value),
+    setMaxTokensField: (value: GroupAdminSettingsDraft['maxTokensField']) => setField('maxTokensField', value, true),
     handleContextMessageCountChange: (value: string, immediate = false) => setField('contextMessageCount', value, immediate),
     availableModels, isLoadingModels, showModelPicker, setShowModelPicker, isTesting, testResult,
     handleFetchModels, handleSelectModel, handleTestConnection,

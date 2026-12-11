@@ -2,9 +2,10 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, ScrollView, Text, View } from 'react-native';
 import { useTheme, useThemedStyles } from '@shared/theme';
 import { Button, showAppDialog } from '@shared/ui';
-import { cancelAIScheduleWithProjection, getAISchedule, removeAIScheduleCalendarEvents } from '../application';
+import { cancelAIScheduleWithProjection, getProactiveLifeScheduleDetail, removeAIScheduleCalendarEvents } from '../application';
 import type { AISchedule } from '../domain/AISchedule';
-import { canCancelAISchedule, formatProactiveLifeFullDateTime, resolveAIScheduleCommandErrorMessage } from './proactiveLifeViewModel';
+import type { ProactiveLifeScheduleDetail } from '../domain/ProactiveLifeReadRepository';
+import { canCancelAISchedule, describeProactiveLifeScheduleResult, formatProactiveLifeFullDateTime, resolveAIScheduleCommandErrorMessage } from './proactiveLifeViewModel';
 import { createStyles } from './AIScheduleDetail.styles';
 import { AIScheduleRecurrenceEditor } from './AIScheduleRecurrenceEditor';
 
@@ -27,7 +28,7 @@ export default function AIScheduleDetailContent({
 }) {
   const theme = useTheme();
   const styles = useThemedStyles(createStyles);
-  const [schedule, setSchedule] = useState<AISchedule | null>(null);
+  const [detail, setDetail] = useState<ProactiveLifeScheduleDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -36,12 +37,12 @@ export default function AIScheduleDetailContent({
 
   useEffect(() => {
     let active = true;
-    void getAISchedule({ scheduleId, ownerAIId }).then((outcome) => {
+    void getProactiveLifeScheduleDetail({ scheduleId, ownerAIId }).then((result) => {
       if (!active) return;
-      if (outcome.status === 'found') {
-        setSchedule(outcome.schedule);
+      if (result) {
+        setDetail(result);
       } else {
-        setLoadError(resolveAIScheduleCommandErrorMessage(outcome.code));
+        setLoadError(resolveAIScheduleCommandErrorMessage('not_found'));
       }
     }).catch((error: unknown) => {
       if (active) setLoadError(toMessage(error, '无法读取日程详情。'));
@@ -86,7 +87,7 @@ export default function AIScheduleDetailContent({
       if (outcome.status === 'error') {
         setActionError(resolveAIScheduleCommandErrorMessage(outcome.code));
       } else {
-        setSchedule({ ...selected, systemCalendar: false });
+        setDetail(current => current && { ...current, schedule: { ...current.schedule, systemCalendar: false } });
         onCancelled();
         setCalendarNotice(outcome.calendar === 'synced'
           ? '系统日历提醒已移除，应用内日程和后续重复仍保留。'
@@ -103,7 +104,7 @@ export default function AIScheduleDetailContent({
       </View>
     );
   }
-  if (!schedule) {
+  if (!detail) {
     return (
       <View style={styles.detailLoading}>
         <ActivityIndicator color={theme.colors.brand.primary} />
@@ -111,6 +112,10 @@ export default function AIScheduleDetailContent({
     );
   }
 
+  const { schedule, resultReason } = detail;
+  const resultMessage = occurrenceAt
+    ? schedule.status === 'scheduled' ? null : '日程状态已变化，请刷新后查看后续安排。'
+    : describeProactiveLifeScheduleResult(schedule, resultReason, Date.now());
   return (
     <ScrollView style={styles.detailScroll} contentContainerStyle={styles.detailBody}>
       <Text style={styles.detailTime}>计划时间：{formatProactiveLifeFullDateTime(occurrenceAt ?? schedule.remindAt)}</Text>
@@ -119,9 +124,13 @@ export default function AIScheduleDetailContent({
       <Text style={styles.detailDetails}>实际开始时间：{!occurrenceAt && schedule.claimedAt
         ? formatProactiveLifeFullDateTime(schedule.claimedAt) : '尚未开始'}</Text>
       <Text style={styles.detailSummary}>{schedule.summary}</Text>
+      {resultMessage ? <>
+        <Text style={styles.detailSourceLabel}>执行情况</Text>
+        <Text style={styles.detailDetails}>{resultMessage}</Text>
+      </> : null}
       {schedule.triggerKind === 'unanswered' ? <Text style={styles.detailDetails}>未回复续轮：承接此前尚未收到回复的日程。</Text> : null}
       {canCancelAISchedule(schedule, new Date()) && schedule.triggerKind === 'scheduled'
-        ? <AIScheduleRecurrenceEditor key={schedule.scheduleId} schedule={schedule} onSaved={value => { setSchedule(value); onCancelled(); if (occurrenceAt) onClose(); }} />
+        ? <AIScheduleRecurrenceEditor key={schedule.scheduleId} schedule={schedule} onSaved={value => { setDetail({ schedule: value, resultReason: null }); onCancelled(); if (occurrenceAt) onClose(); }} />
         : schedule.recurrence ? <Text style={styles.detailDetails}>本期重复规则：{schedule.recurrence.frequency === 'daily' ? '每天' : schedule.recurrence.frequency === 'weekly' ? '每周' : '每月'}</Text> : null}
       {schedule.details && schedule.details !== schedule.summary ? (
         <Text style={styles.detailDetails}>{schedule.details}</Text>
@@ -131,14 +140,6 @@ export default function AIScheduleDetailContent({
           <Text style={styles.detailSourceLabel}>来源对话</Text>
           <Text style={styles.detailSourceExcerpt}>{schedule.sourceExcerpt}</Text>
         </>
-      ) : null}
-      {schedule.status !== 'scheduled' ? (
-        <Text style={styles.detailDetails}>{occurrenceAt ? '日程状态已变化，请刷新后查看后续安排。'
-          : schedule.triggerKind === 'unanswered' && schedule.status === 'cancelled' ? '本次续轮已结束或已由新的日程接替，不再单独执行。'
-          : schedule.cancelledReason === 'expired' ? '已跳过：超过原定时间 15 分钟仍未开始，不再补跑。'
-          : schedule.cancelledReason === 'merged_chat' ? '自主执行机会已结束，相关信息已交给正常聊天。'
-          : schedule.cancelledReason === 'merged_schedule' ? '已归并到更新的日程，不单独执行。'
-          : '这条日程已在执行或已结束。'}</Text>
       ) : null}
       {actionError ? <Text style={styles.detailError}>{actionError}</Text> : null}
       {calendarNotice ? <Text style={styles.detailDetails}>{calendarNotice}</Text> : null}

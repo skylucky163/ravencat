@@ -10,6 +10,7 @@ import type { PresentationTheme } from '@shared/theme';
 import NavigationHeader from '@shared/ui/NavigationHeader';
 import { AIInfoCard, showAppDialog } from '@shared/ui';
 import type { AIProfile } from '@features/assistants';
+import { getDirectChatBlock, setDirectChatBlock } from '../../conversation/application/DirectChatBlocking';
 import {
   MenuSection,
   ProtocolIcon,
@@ -115,6 +116,44 @@ export default function AIOptions({
 }: AIOptionsProps) {
   const theme = useTheme();
   const styles = useThemedStyles(createStyles);
+  const assistantId = aiAssistant?.id;
+  const [blockedByUser, setBlockedByUser] = React.useState<boolean | null>(null);
+  React.useEffect(() => {
+    if (!assistantId) return;
+    let active = true;
+    void getDirectChatBlock(assistantId).then(block => {
+      if (active) setBlockedByUser(block.userAt !== null);
+    }).catch(error => {
+      if (active) showAppDialog({ title: '无法读取拉黑状态', message: error instanceof Error ? error.message : '请稍后重试。', tone: 'error' });
+    });
+    return () => { active = false; };
+  }, [assistantId]);
+
+  const handleToggleBlock = () => {
+    if (!aiAssistant || blockedByUser === null) return;
+    const blocked = !blockedByUser;
+    const name = getAssistantDisplayName(aiAssistant);
+    showAppDialog({
+      title: blocked ? '拉黑该 AI' : '解除拉黑',
+      message: blocked ? `确定拉黑「${name}」吗？` : `确定解除对「${name}」的拉黑吗？`,
+      tone: blocked ? 'warning' : 'info',
+      buttons: [
+        { text: '取消', style: 'cancel' },
+        {
+          text: blocked ? '确认拉黑' : '确认解除',
+          style: blocked ? 'destructive' : 'default',
+          onPress: async () => {
+            try {
+              const { block } = await setDirectChatBlock(aiAssistant.id, 'user', blocked);
+              setBlockedByUser(block.userAt !== null);
+            } catch (error) {
+              showAppDialog({ title: '拉黑设置未保存', message: error instanceof Error ? error.message : '请稍后重试。', tone: 'error' });
+            }
+          },
+        },
+      ],
+    });
+  };
 
   const handleDeleteAI = () => {
     if (!aiAssistant?.name || !onDeleteAI) return;
@@ -208,6 +247,13 @@ export default function AIOptions({
   ];
 
   const dangerMenuItems = [
+    ...(assistantId && blockedByUser !== null ? [{
+      key: 'direct-block',
+      title: blockedByUser ? '解除拉黑' : '拉黑该 AI',
+      onPress: handleToggleBlock,
+      danger: !blockedByUser,
+      center: true,
+    }] : []),
     {
       key: 'delete-ai',
       title: '删除当前 AI',

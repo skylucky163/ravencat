@@ -254,6 +254,7 @@ globalThis.__externalCommandGroups = {
 };
 globalThis.__externalCommandRepository = {
   commitMessages: async () => { throw new Error('群消息不能走单聊提交'); },
+  isDirectChatBlockedInTransaction: async () => false,
   async commitMessagesInTransaction(_, input) {
     assert.equal(input.previewText, null);
     assert.equal(input.messages[0].sessionId, 'group-external');

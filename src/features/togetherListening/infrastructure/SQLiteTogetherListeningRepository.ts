@@ -39,6 +39,14 @@ export class SQLiteTogetherListeningRepository implements ITogetherListeningRepo
     });
 
     return database.withExclusiveTransactionAsync(async (transaction) => {
+      // 邀请会直接写入单聊，创建 Activity 时裁决联系权限。
+      if (await transaction.getFirstAsync(
+        `SELECT 1 FROM sessions WHERE id = ?
+         AND (blocked_by_user_at IS NOT NULL OR blocked_by_assistant_at IS NOT NULL)`,
+        [activity.chatSessionId],
+      )) {
+        return { outcome: 'private_chat_blocked' };
+      }
       const currentRow = await transaction.getFirstAsync<TogetherListeningActivityRow>(
         `SELECT * FROM together_listening_activities
          WHERE phase IN (${NON_TERMINAL_PLACEHOLDERS})

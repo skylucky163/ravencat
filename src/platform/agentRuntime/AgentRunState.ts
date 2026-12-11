@@ -2,6 +2,7 @@
 import type {
   AgentTask,
   AgentToolExecutionResult,
+  ModelImageInput,
 } from '@shared/aiTools';
 import type {
   ModelHistoryItem,
@@ -67,7 +68,7 @@ interface AgentRunResultBase {
 }
 
 export interface AgentRunTerminalResult extends AgentRunResultBase {
-  /** 非预期执行异常保留原始原因；受控终态仍由 terminalCode 表达。 */
+  /** 执行异常及调用方捕获的请求失败原因；终态以 terminalCode 为准。 */
   error?: Error;
   status: Extract<AgentRunStatus, 'completed' | 'failed' | 'cancelled'>;
   terminalCode: AgentTerminalCode;
@@ -140,7 +141,7 @@ export function appendToolResultHistory(
   toolCall: ModelToolCall,
   content: string,
   now: number,
-  images?: { url: string }[],
+  images?: ModelImageInput[],
 ): void {
   state.history.push({
     role: 'tool',

@@ -69,7 +69,7 @@ internal object BackupArchive {
     rawInput: InputStream,
     staging: File,
     currentDatabaseContractVersion: Int,
-  ): JSONObject {
+  ) {
     val input = DataInputStream(BufferedInputStream(rawInput))
     val actualMagic = ByteArray(magic.size).also(input::readFully)
     if (!actualMagic.contentEquals(magic)) throw IllegalArgumentException("不是 RavenCat 备份包")
@@ -79,10 +79,10 @@ internal object BackupArchive {
     val header = JSONObject(String(headerBytes, Charsets.UTF_8))
     validateHeader(header)
 
-    return extractZip(input, staging, currentDatabaseContractVersion)
+    extractZip(input, staging, currentDatabaseContractVersion)
   }
 
-  private fun extractZip(input: InputStream, staging: File, currentDatabaseContractVersion: Int): JSONObject {
+  private fun extractZip(input: InputStream, staging: File, currentDatabaseContractVersion: Int) {
     ZipInputStream(input).use { zip ->
       val manifestEntry = zip.nextEntry
         ?: throw IllegalArgumentException("备份包没有清单")
@@ -106,7 +106,6 @@ internal object BackupArchive {
         extractEntry(zip, staging, entry.name, metadata)
       }
       if (seen != expected.keys) throw IllegalArgumentException("备份包内容不完整")
-      return manifest
     }
   }
 
@@ -127,6 +126,8 @@ internal object BackupArchive {
     val contract = manifest.getInt("databaseContractVersion")
     if (contract > currentContract) throw IllegalArgumentException("该备份来自更高版本的 RavenCat")
     if (contract < currentContract) throw IllegalArgumentException("该备份不支持旧数据库契约")
+    manifest.getString("createdAt")
+    manifest.getString("appVersion")
   }
 
   private fun expectedEntries(

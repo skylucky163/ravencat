@@ -1,11 +1,13 @@
 package expo.modules.kimiphonenotifications
 
 import android.Manifest
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Looper
+import android.os.VibratorManager
 import expo.modules.callringtone.CallRingtonePlayback
 import org.junit.After
 import org.junit.Assert.*
@@ -35,6 +37,9 @@ class IncomingCallRingtoneTest {
     shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.VIBRATE)
     context.getSystemService(AudioManager::class.java).ringerMode = AudioManager.RINGER_MODE_NORMAL
     val manager = context.getSystemService(NotificationManager::class.java)
+    // 用户关闭来电振动后，发布路径不能把通道恢复为振动。
+    manager.createNotificationChannel(NotificationChannel(NotificationChannelRegistry.INCOMING_CALL_CHANNEL_ID,
+      "AI 视频电话", NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(false) })
     shadowOf(manager).setNotificationPolicyAccessGranted(true)
     manager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
     val uri = "file:///private/incoming.mp3"
@@ -45,12 +50,14 @@ class IncomingCallRingtoneTest {
       "displayId" to NotificationPublisher.callDisplayId(callId), "callId" to callId,
       "aiId" to "ai", "aiName" to "测试 AI", "sessionId" to "session", "body" to "视频来电",
       "ringtoneUri" to uri, "ringDurationMs" to 30_000,
-    ), null)
+    ), foreground = false)
     assertEquals(true, result["posted"])
     shadowOf(Looper.getMainLooper()).idle()
     val media = created.single()
     assertTrue(media.isPlaying)
     assertTrue(media.isLooping)
+    val vibrator = context.getSystemService(VibratorManager::class.java).defaultVibrator
+    assertFalse(shadowOf(vibrator).isVibrating)
     assertEquals(1, manager.activeNotifications.size)
     NotificationPublisher.dismissIncomingCall(context, callId)
     assertEquals(0, manager.activeNotifications.size)

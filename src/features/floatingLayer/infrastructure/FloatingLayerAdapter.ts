@@ -2,11 +2,9 @@
 
 import type { FloatingLayerPort } from '../application/FloatingLayerPort';
 import {
-  addCaptureScreenRequestListener,
   addConversationDisplayedListener,
   addConversationRefreshListener,
   updateConversationPreview,
-  addSendMessageListener,
   completeScreenCaptureVisibility,
   clearTogetherListeningPresentation,
   getBatteryOptimizationState,
@@ -15,7 +13,6 @@ import {
   openOverlayPermissionSettings,
   openBatteryOptimizationSettings,
   recordFloatingMessageTaskCompletion,
-  restoreAfterScreenCapture,
   requestIgnoreBatteryOptimizations,
   setAppForeground,
   startFloatingLayer,
@@ -26,11 +23,9 @@ import {
 } from '../../../../modules/ravencat-floating-layer';
 
 export const floatingLayerAdapter: FloatingLayerPort = {
-  addCaptureScreenRequestListener,
   addConversationDisplayedListener,
   addConversationRefreshListener,
   updateConversationPreview,
-  addSendMessageListener,
   completeScreenCaptureVisibility,
   clearTogetherListeningPresentation,
   getBatteryOptimizationState,
@@ -39,7 +34,6 @@ export const floatingLayerAdapter: FloatingLayerPort = {
   openOverlayPermissionSettings,
   openBatteryOptimizationSettings,
   recordFloatingMessageTaskCompletion,
-  restoreAfterScreenCapture,
   requestIgnoreBatteryOptimizations,
   setAppForeground,
   startFloatingLayer,

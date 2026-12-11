@@ -1,41 +1,4 @@
-/** Floating Layer 应用层公共出口。 */
-
-
-export {
-  addCaptureScreenRequestListener,
-  addConversationDisplayedListener,
-  addSendMessageListener,
-  completeScreenCaptureVisibility,
-  clearTogetherListeningPresentation,
-  getBatteryOptimizationState,
-  isFloatingLayerRunning,
-  isOverlayPermissionGranted,
-  openOverlayPermissionSettings,
-  openBatteryOptimizationSettings,
-  recordFloatingMessageTaskCompletion,
-  restoreAfterScreenCapture,
-  requestIgnoreBatteryOptimizations,
-  setAppForeground,
-  startFloatingLayer,
-  stopFloatingLayer,
-  updateReplyPreview,
-  updateTargetPreview,
-  updateTogetherListeningPresentation,
-} from './FloatingLayerFacade';
-export type {
-  BatteryOptimizationState,
-  CaptureScreenRequestEvent,
-  EventSubscription,
-  FloatingLayerPort,
-  FloatingTogetherListeningPresentation,
-  ConversationDisplayedEvent,
-  ReplyPreview,
-  ReplyPreviewStatus,
-  SendMessageEvent,
-  TargetPreview,
-  TargetPreviewStatus,
-} from './FloatingLayerPort';
-
+/** 悬浮交互设置页面使用的应用层入口。 */
 export {
   loadFloatingInteractionState,
   reconcileFloatingInteraction,

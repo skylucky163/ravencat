@@ -69,6 +69,11 @@ export async function execute(
     },
   });
 
+  if (result.status === 'skipped') {
+    if (result.reason === 'blocked') delete context.sharedState.requestVideoCallSubmitted;
+    return { success: false, error: result.errorMessage, data: { reason: result.reason } };
+  }
+
   if (result.status === 'failed') {
     return {
       success: false,

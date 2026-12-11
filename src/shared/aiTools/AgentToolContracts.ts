@@ -1,4 +1,5 @@
 /** 定义与业务无关的 Agent 工具描述、执行上下文和结构化结果。 */
+import type { ModelImageInput } from './VisionImageMetadata';
 
 export type JsonSchema = {
   type?: string | readonly string[];
@@ -79,6 +80,8 @@ export interface AgentToolExecutionMetadata {
   completionIntent?: 'finish' | 'continue';
   /** Chat 随正式回复原子保存；不代表工具授权变化。 */
   toolPackageChange?: ToolPackageExposureChange;
+  /** 当前运行可以读取结果正文，Chat 过程记录只保存调用状态。 */
+  modelContentForCurrentRunOnly?: true;
   [key: string]: unknown;
 }
 
@@ -88,7 +91,7 @@ export type AgentToolExecutionResult<T> =
       data: T;
       modelContent: string;
       /** 工具提供的真实视觉输入；只进入模型 history，不创建用户消息。 */
-      modelImages?: { url: string }[];
+      modelImages?: ModelImageInput[];
       metadata?: AgentToolExecutionMetadata;
     }
   | {

@@ -1,4 +1,7 @@
-/** MCP Streamable HTTP 客户端使用的 JSON-RPC 与工具发现类型。 */
+/** MCP Streamable HTTP 客户端使用的协议常量、JSON-RPC 与工具发现类型。 */
+
+/** MCP 2026-07-28 协议的 UnsupportedProtocolVersionError。 */
+export const JSON_RPC_ERROR_UNSUPPORTED_PROTOCOL_VERSION = -32_022;
 
 export interface McpJsonRpcRequest {
   jsonrpc: '2.0';

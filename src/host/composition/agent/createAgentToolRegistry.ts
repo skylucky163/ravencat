@@ -17,7 +17,6 @@ import type {
   AIToolsConfig,
   AgentTool,
   JsonSchema,
-  OpenAIToolDefinition,
   Tool,
   ToolDefinition,
 } from '@shared/aiTools';
@@ -90,7 +89,7 @@ import {
 } from '@features/phoneTools';
 import { productionNetEaseChildTools } from '@features/phoneTools/neteaseComposition';
 import { ReadScreenAccessibilityTool, ReadScreenOcrTool } from '@features/screenCapture';
-import { SendImageTool, SendVoiceMessageTool, SearchChatMessagesTool, ReadChatMessageContextTool, ReadChatFileTool, SearchChatSummariesTool, GetSecondarySummaryTool, EditSecondarySummaryTool, EditPrimarySummaryTool, DeletePrimarySummaryTool, createConfiguredVoiceMessageTool } from '@features/chat';
+import { ReplyToMessageTool, SendImageTool, SendVoiceMessageTool, SearchChatMessagesTool, ReadChatMessageContextTool, ReadChatFileTool, SearchChatSummariesTool, GetSecondarySummaryTool, EditSecondarySummaryTool, EditPrimarySummaryTool, DeletePrimarySummaryTool, createConfiguredVoiceMessageTool, SetDirectChatBlockTool } from '@features/chat';
 import {
   ListStickerGroupsTool,
   ListStickersInGroupTool,
@@ -105,6 +104,7 @@ import {
   RespondToListeningInvitationTool,
 } from '@features/togetherListening';
 import { AgentToolRegistry } from '@platform/agentRuntime';
+import { ReadInAppMailTool, SearchInAppMailTool, SendInAppMailTool } from '@features/mail';
 import type { ToolPackageRuntimeBinding } from './ToolPackageExposure';
 import {
   LegacyAgentToolAdapter,
@@ -129,6 +129,7 @@ interface BuiltInToolRegistrationBase extends LegacyAgentToolMetadata {
   /** 媒体 intent 必须由已接入 Chat 持久提交的场景消费；群聊沿用群任务 fence。 */
   directChatOnly: boolean;
   groupChatAllowed: boolean;
+  mailAllowed?: boolean;
   groupChatForbidden: boolean;
   callForbidden: boolean;
   memoryParticipation: BuiltInToolMemoryParticipation;
@@ -254,6 +255,7 @@ function agentNativeBuiltInTool(
     | 'callOnly'
     | 'directChatOnly'
     | 'groupChatAllowed'
+    | 'mailAllowed'
     | 'groupChatForbidden'
     | 'callForbidden'
     | 'memoryParticipation'
@@ -272,6 +274,7 @@ function agentNativeBuiltInTool(
     callOnly: options.callOnly ?? false,
     directChatOnly: options.directChatOnly ?? false,
     groupChatAllowed: options.groupChatAllowed ?? false,
+    mailAllowed: options.mailAllowed,
     groupChatForbidden: options.groupChatForbidden ?? false,
     callForbidden: options.callForbidden ?? false,
     memoryParticipation: options.memoryParticipation ?? 'none',
@@ -344,6 +347,10 @@ const BUILT_IN_TOOL_REGISTRATIONS: readonly BuiltInToolRegistration[] = [
   agentNativeBuiltInTool(SearchChatMessagesTool, 'chat', PRIVATE_READ, { directChatOnly: true, groupChatAllowed: true, toolPackageId: 'memory' }),
   agentNativeBuiltInTool(ReadChatMessageContextTool, 'chat', PRIVATE_READ, { directChatOnly: true, groupChatAllowed: true, toolPackageId: 'memory' }),
   agentNativeBuiltInTool(ReadChatFileTool, 'chat', PRIVATE_READ, { directChatOnly: true, groupChatAllowed: true, toolPackageId: 'memory' }),
+  agentNativeBuiltInTool(SetDirectChatBlockTool, 'chat', REVERSIBLE_ACTION, { directChatOnly: true, groupChatAllowed: true, callForbidden: true, mailAllowed: true }),
+  agentNativeBuiltInTool(SearchInAppMailTool, 'mail', PRIVATE_READ, { callForbidden: true, toolPackageId: 'mail' }),
+  agentNativeBuiltInTool(ReadInAppMailTool, 'mail', PRIVATE_READ, { callForbidden: true, toolPackageId: 'mail' }),
+  agentNativeBuiltInTool(SendInAppMailTool, 'mail', { ...REVERSIBLE_WRITE, risk: 'external_side_effect' }, { callForbidden: true, toolPackageId: 'mail' }),
   agentNativeBuiltInTool(ReadCallHistoryTool, 'calls', PRIVATE_READ, { directChatOnly: true, groupChatAllowed: true, toolPackageId: 'memory' }),
   agentNativeBuiltInTool(GetSecondarySummaryTool, 'chat', PRIVATE_READ, { directChatOnly: true, groupChatAllowed: true, toolPackageId: 'memory' }),
   agentNativeBuiltInTool(EditSecondarySummaryTool, 'chat', REVERSIBLE_WRITE, { directChatOnly: true, groupChatAllowed: true, toolPackageId: 'memory' }),
@@ -390,6 +397,7 @@ const BUILT_IN_TOOL_REGISTRATIONS: readonly BuiltInToolRegistration[] = [
   agentNativeBuiltInTool(CancelAIScheduleTool, 'companion', SENSITIVE_ACTION, { hostOnly: true }),
   agentNativeBuiltInTool(RemoveAIScheduleCalendarEventsTool, 'companion', SENSITIVE_ACTION, { hostOnly: true }),
   agentNativeBuiltInTool(SendImageTool, 'chat', EXTERNAL_SIDE_EFFECT, { directChatOnly: true, groupChatAllowed: true, toolPackageId: 'media' }),
+  agentNativeBuiltInTool(ReplyToMessageTool, 'chat', EXTERNAL_SIDE_EFFECT, { directChatOnly: true, groupChatAllowed: true, callForbidden: true }),
   agentNativeBuiltInTool(
     SendVoiceMessageTool,
     'chat',
@@ -556,50 +564,14 @@ export function getToolPackageRuntimeBindings(
 /** 暴露偏好由 Prompting 持有，Host 在一次 run 开始时冻结。 */
 export const readDirectToolNamesForHostRun = listAssistantDirectToolNames;
 
-export function getAllToolDefinitions(): OpenAIToolDefinition[] {
-  return BUILT_IN_TOOL_REGISTRATIONS.map(({ tool }) => ({
-    type: 'function',
-    function: tool.definition,
-  }));
-}
-
-/** 权限目录查询，不代表本次模型请求的实际可见 schemas；暴露由 Host 拆包装配裁决。 */
-export function getAuthorizedToolDefinitionsForAI(aiConfig: AIToolsConfig = {}): OpenAIToolDefinition[] {
-  return getPolicyAllowedToolEntries(aiConfig)
-    .map(({ tool }) => ({
-      type: 'function',
-      function: tool.definition,
-    }));
-}
-
 /** 返回当前 policy 真正授权的 Built-in 名称；包含不会直接暴露 schema 的 package child。 */
 export function getRuntimeAllowedToolNamesForAI(aiConfig: AIToolsConfig = {}): string[] {
-  return getPolicyAllowedToolEntries(aiConfig).map(({ tool }) => tool.name);
-}
-
-interface BuiltInToolPolicyEntry {
-  tool: { name: string };
-  hostOnly: boolean;
-  callOnly: boolean;
-  directChatOnly?: boolean;
-  groupChatAllowed?: boolean;
-  groupChatForbidden?: boolean;
-  callForbidden?: boolean;
-  memoryParticipation: BuiltInToolMemoryParticipation;
-  dynamicRunExposure?: boolean;
-  officialToolProvider?: OfficialToolProvider;
-}
-
-export function getPolicyAllowedToolEntriesForAI<T extends BuiltInToolPolicyEntry>(
-  registrations: readonly T[],
-  aiConfig: AIToolsConfig,
-): T[] {
   const isHostAI = aiConfig.isHostAI === true;
   const hasCallCapability = aiConfig.triggerSource === 'call'
     || aiConfig.capabilities?.includes('call.reply') === true;
   const allowedToolNames = new Set(aiConfig.allowedToolNames ?? []);
 
-  return registrations.filter((registration) => {
+  return BUILT_IN_TOOL_REGISTRATIONS.filter((registration) => {
     if (aiConfig.enableTools !== true) return false;
     if (!allowedToolNames.has(registration.tool.name)) return false;
     if (registration.officialToolProvider && !resolveOfficialToolsAPIBaseURL(registration.officialToolProvider, aiConfig.baseURL || aiConfig.apiBaseUrl)) return false;
@@ -614,16 +586,13 @@ export function getPolicyAllowedToolEntriesForAI<T extends BuiltInToolPolicyEntr
     }
     if (registration.callOnly && !hasCallCapability) return false;
     if (registration.hostOnly && !isHostAI) return false;
-    if (registration.directChatOnly && !(registration.groupChatAllowed && aiConfig.triggerSource === 'group_chat') && (aiConfig.triggerSource ?? 'chat') !== 'chat'
+    if (registration.directChatOnly && !(registration.groupChatAllowed && aiConfig.triggerSource === 'group_chat')
+      && !(registration.mailAllowed && aiConfig.triggerSource === 'mail') && (aiConfig.triggerSource ?? 'chat') !== 'chat'
       && !aiConfig.capabilities?.includes('raven_cat.autonomous')) {
       return false;
     }
     return true;
-  });
-}
-
-function getPolicyAllowedToolEntries(aiConfig: AIToolsConfig): BuiltInToolRegistration[] {
-  return getPolicyAllowedToolEntriesForAI(BUILT_IN_TOOL_REGISTRATIONS, aiConfig);
+  }).map(({ tool }) => tool.name);
 }
 
 export interface ToolPermissionDescriptor {

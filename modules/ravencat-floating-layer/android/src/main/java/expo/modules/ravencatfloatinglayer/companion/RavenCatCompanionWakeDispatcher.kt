@@ -6,8 +6,6 @@ import expo.modules.ravencatfloatinglayer.RavenCatCompanionWakeEvent
 import expo.modules.ravencatfloatinglayer.RavenCatCompanionWakeStore
 import java.util.UUID
 
-internal typealias RavenCatCompanionWakeListener = (event: RavenCatCompanionWakeEvent) -> Unit
-
 /** 一次 wake delivery 交给 JS 执行的完整身份。 */
 internal data class RavenCatCompanionWakeDispatch(
   val event: RavenCatCompanionWakeEvent,
@@ -15,28 +13,15 @@ internal data class RavenCatCompanionWakeDispatch(
 )
 
 /**
- * 组装 wake delivery 身份，并维护进程内 JS 观察者。
+ * 组装 wake delivery 身份，并向 JS runner 传递取消请求。
  *
  * 它不拥有执行生命周期：真正的后台执行由 `RavenCatCompanionExecutionHost` 持有。
  * 它也不依赖悬浮 Service 的存活状态。
  */
 internal object RavenCatCompanionWakeDispatcher {
-  @Volatile
-  private var listener: RavenCatCompanionWakeListener? = null
-
   /** execution host 超时收口 → JS runner 取消请求的原生→JS 通道（由 bridge 注册）。 */
   @Volatile
   private var executionCancelListener: ((deliveryEventId: String) -> Unit)? = null
-
-  val isBridgeConnected: Boolean
-    get() = listener != null
-
-  fun setListener(context: Context?, nextListener: RavenCatCompanionWakeListener?) {
-    listener = nextListener
-    if (context != null && nextListener != null) {
-      RavenCatCompanionWakeStore.consumeAllPending(context).forEach(nextListener)
-    }
-  }
 
   fun setExecutionCancelListener(nextListener: ((deliveryEventId: String) -> Unit)?) {
     executionCancelListener = nextListener
@@ -82,11 +67,6 @@ internal object RavenCatCompanionWakeDispatcher {
       ),
       deliveryEventId = deliveryEventId,
     )
-  }
-
-  /** 通知进程内 JS 观察者；它只是附加观察面，不参与执行结果判定。 */
-  fun notifyBridge(event: RavenCatCompanionWakeEvent) {
-    listener?.invoke(event)
   }
 
   /** 请求 JS runner 取消当前 delivery 的执行；没有注册通道时是 no-op（宿主仍按有界等待收口）。 */

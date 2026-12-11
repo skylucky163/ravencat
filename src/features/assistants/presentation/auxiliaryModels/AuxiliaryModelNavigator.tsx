@@ -110,6 +110,7 @@ export default function AuxiliaryModelNavigator({ onBack, route, onNavigate, ref
         temperature: formData.temperature,
         topP: formData.topP,
         maxTokens: formData.maxTokens,
+        maxTokensField: formData.maxTokensField,
       });
 
       if (result.skipped) {

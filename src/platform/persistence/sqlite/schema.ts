@@ -83,8 +83,14 @@ import { MCP_SERVERS_SCHEMA, MCP_TOOL_GRANTS_SCHEMA, MCP_SERVER_ASSISTANTS_SCHEM
 import { WEB_SEARCH_SCHEMA } from './webSearchSchema';
 import { CHAT_BUBBLE_SKINS_SCHEMA } from './chatBubbleSkinSchema';
 import { CHAT_CODE_PREVIEW_SCHEMA } from './chatCodePreviewSchema';
+import {
+  MAIL_MESSAGES_PARTICIPANT_INDEXES, MAIL_MESSAGES_SCHEMA, MAIL_MESSAGES_THREAD_INDEX,
+  MAIL_PENDING_DELIVERIES_INDEX, MAIL_PENDING_DELIVERIES_SCHEMA,
+} from './mailSchema';
 
 export const SCHEMAS: Record<string, string> = {
+  mailMessages: MAIL_MESSAGES_SCHEMA,
+  mailPendingDeliveries: MAIL_PENDING_DELIVERIES_SCHEMA,
   chatCodePreviews: CHAT_CODE_PREVIEW_SCHEMA,
   modelServices: MODEL_SERVICE_SCHEMA,
   chatBubbleSkins: CHAT_BUBBLE_SKINS_SCHEMA,
@@ -111,6 +117,7 @@ export const SCHEMAS: Record<string, string> = {
       temperature REAL DEFAULT 0.7,
       top_p REAL DEFAULT 1.0,
       max_tokens INTEGER DEFAULT 2000,
+      max_tokens_field TEXT CHECK (max_tokens_field IN ('max_tokens', 'max_completion_tokens')),
       enable_tools INTEGER DEFAULT 0,
       disable_thinking INTEGER NOT NULL DEFAULT 0,
       reasoning_effort TEXT NOT NULL DEFAULT 'auto' CHECK (reasoning_effort IN ('auto','minimal','low','medium','high','xhigh','max')),
@@ -168,6 +175,7 @@ export const SCHEMAS: Record<string, string> = {
       temperature REAL,
       top_p REAL,
       max_tokens INTEGER,
+      max_tokens_field TEXT CHECK (max_tokens_field IN ('max_tokens', 'max_completion_tokens')),
       metadata_json TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -205,6 +213,8 @@ export const SCHEMAS: Record<string, string> = {
       last_time TEXT,
       is_active INTEGER DEFAULT 1,
       is_pinned INTEGER DEFAULT 0,
+      blocked_by_user_at TEXT,
+      blocked_by_assistant_at TEXT,
       pinned_at TEXT,
       visible_after_message_id INTEGER,
       visible_after_at TEXT,
@@ -263,6 +273,7 @@ export const SCHEMAS: Record<string, string> = {
       temperature REAL DEFAULT 0.7,
       top_p REAL DEFAULT 1.0,
       max_tokens INTEGER,
+      max_tokens_field TEXT CHECK (max_tokens_field IN ('max_tokens', 'max_completion_tokens')),
       context_message_count INTEGER NOT NULL DEFAULT 20
         CHECK (context_message_count BETWEEN 0 AND 100),
       created_at TEXT NOT NULL,
@@ -668,6 +679,9 @@ export const SCHEMAS: Record<string, string> = {
 };
 
 export const INDEXES: Record<string, string> = {
+  idxMailMessagesThread: MAIL_MESSAGES_THREAD_INDEX,
+  idxMailMessagesParticipants: MAIL_MESSAGES_PARTICIPANT_INDEXES,
+  idxMailPendingDeliveries: MAIL_PENDING_DELIVERIES_INDEX,
   aiGeneratedImages: AI_GENERATED_IMAGES_INDEXES,
   chatSummaryWorkQueue: CHAT_SUMMARY_WORK_QUEUE_TRIGGERS,
   chatFavorites: CHAT_FAVORITES_INDEXES,

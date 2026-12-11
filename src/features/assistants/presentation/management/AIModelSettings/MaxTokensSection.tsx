@@ -1,10 +1,23 @@
-// 可留空的 Max Tokens 输入区块
-
 import React from 'react';
 import { View, Text } from 'react-native';
 import { useTheme, useThemedStyles } from '@shared/theme';
-import { AppTextInput } from '@shared/ui';
+import { AppTextInput, DropdownField } from '@shared/ui';
+import type { MaxTokensField } from '@platform/ai';
 import { createModelSettingsStyles } from './styles';
+
+const fieldOptions = [
+  { value: '', label: '自动（按接口地址）' },
+  { value: 'max_tokens', label: 'max_tokens' },
+  { value: 'max_completion_tokens', label: 'max_completion_tokens' },
+] as const;
+
+export function MaxTokensFieldPicker({ value, onChange }: {
+  value: MaxTokensField | null;
+  onChange(value: MaxTokensField | null): void;
+}) {
+  return <DropdownField label="输出上限字段" value={value ?? ''} options={fieldOptions}
+    onChange={(field) => onChange(field ? field as MaxTokensField : null)} />;
+}
 
 interface MaxTokensSectionProps {
   value: string;
@@ -13,11 +26,6 @@ interface MaxTokensSectionProps {
   error?: string;
 }
 
-/**
- * Max Tokens 区块
- * @param value - 当前值
- * @param onChangeText - 变化回调
- */
 export default function MaxTokensSection({ value, onChangeText, onBlur, error }: MaxTokensSectionProps) {
   const styles = useThemedStyles(createModelSettingsStyles);
   const theme = useTheme();

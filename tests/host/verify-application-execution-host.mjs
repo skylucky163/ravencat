@@ -23,22 +23,25 @@ const owner = loadTypeScriptModule('src/host/runtime/ApplicationExecutionHost.ts
   '@features/companion/composition': { executeFloatingMessage: invoke('floating') },
   './ExecuteConversationTurns': { executeConversationTurns: invoke('conversation') },
   './ExecuteHostRelationshipReply': { executeHostRelationshipReply: invoke('relationship') },
+  './ExecuteMailReply': { executeMailReplyFromHost: invoke('mail') },
+  './ExecuteTogetherListeningDecline': { executeTogetherListeningDecline: invoke('together_decline') },
   './ExecuteCall': { executeCall: invoke('call') },
   '../notifications/CallNotificationAction': { executeCallNotificationAction: invoke('call_action') },
   '../notifications/TogetherListeningNotificationAction': { executeTogetherListeningNotificationAction: invoke('together_action') },
 });
-for (const kind of ['conversation', 'relationship', 'companion', 'floating', 'call', 'call_action', 'together_action']) {
+const kinds = ['conversation', 'relationship', 'companion', 'floating', 'call', 'call_action', 'together_action', 'together_decline', 'mail'];
+for (const kind of kinds) {
   await owner.executeApplicationRequest({ id: kind, kind, data: { identity: kind }, remainingMs: 60_000 });
   assert.equal(received.at(-1).kind, kind);
   assert.deepEqual(received.at(-1).data, { identity: kind });
 }
-assert.equal(completed.length, 7);
+assert.equal(completed.length, kinds.length);
 let release;
 handler = async (_kind, _data, execution) => {
   assert.equal(execution.signal.aborted, false);
   await new Promise(resolve => { release = resolve; });
 };
-const running = owner.executeApplicationRequest({ id: 'waiting', kind: 'conversation', data: {}, remainingMs: 60_000 });
+const running = owner.executeApplicationRequest({ id: 'waiting', kind: 'mail', data: {}, remainingMs: 60_000 });
 await Promise.resolve();
 assert.equal(completed.includes('waiting'), false, '模型尚未结束时请求仍由常驻宿主持有');
 release(); await running;
@@ -61,4 +64,75 @@ handler = async (kind, data, context) => { received.push({ kind, data, context }
 owner.configureApplicationExecutionHost();
 await new Promise(resolve => setImmediate(resolve));
 assert.equal(completed.filter(id => id === 'bridge-ready').length, 1, '握手时到达的请求只消费一次');
-console.log('应用宿主验证通过：七种业务入口、等待终态、预算与失败归还。');
+
+const activity = { id: 'invite-1', hostAiId: 'host-1', chatSessionId: 'private-1', initiator: 'ai', phase: 'declined_by_user' };
+let currentHost = activity.hostAiId;
+let group = false;
+const dispatched = [];
+const sharedTurns = [];
+let appointmentListener;
+const authSnapshot = {};
+let authorizedAtCommit = true;
+const together = loadTypeScriptModule('src/host/runtime/ExecuteTogetherListeningDecline.ts', {
+  '@features/assistants': {
+    getAIAssistantById: async id => ({ id, isHostAI: id === currentHost, systemPrompt: '同一人设', enableTools: true }),
+    subscribeHostAppointmentChanged: listener => {
+      appointmentListener = listener;
+      return () => { appointmentListener = undefined; };
+    },
+  },
+  '@features/assistants/composition': {
+    aiHostRepository: { readCurrentHostAIId: async tx => {
+      assert.equal(tx, authSnapshot, '提交资格应在写入事务内判断');
+      return currentHost;
+    } },
+  },
+  '@features/chat': {
+    getCanonicalChatConversation: async () => ({ id: 'private-1' }),
+    getGroupChat: async () => group ? {} : null,
+  },
+  '@features/chat/composition': {
+    executeOptionalApplicationChatTurn: async request => {
+      sharedTurns.push(request);
+      if (!authorizedAtCommit) {
+        currentHost = 'new-host';
+        appointmentListener();
+      }
+      assert.equal(await request.canCommit(authSnapshot), authorizedAtCommit);
+    },
+    isChatReplyRunCancellationError: () => false,
+  },
+  '@features/togetherListening': {
+    getTogetherListeningActivityById: async id => id === activity.id ? activity : null,
+    runPostUserDeclineFollowUp: async event => dispatched.push({ group: event.id }),
+  },
+  '@platform/device': { postApplicationExecution: async (kind, data) => { dispatched.push({ kind, data }); return true; } },
+  '../composition/ensureHostDatabaseReady': { ensureHostDatabaseReady: async () => {} },
+  './ConversationTurnCoordinator': {
+    toHostChatReplyConfig: async assistant => assistant,
+    getConversationTurnCoordinator: () => ({ runAutonomousFromHost: (sessionId, runId, _priority, run, signal) =>
+      run({ run: { sessionId, runId }, signal }),
+    }),
+  },
+});
+await together.dispatchTogetherListeningDecline(activity);
+assert.deepEqual(dispatched, [{ kind: 'together_decline', data: { activityId: activity.id } }]);
+group = true;
+await together.dispatchTogetherListeningDecline({ ...activity, chatSessionId: 'group-1' });
+assert.deepEqual(dispatched.at(-1), { group: activity.id });
+const lifetime = { signal: new AbortController().signal, executionDeadlineAt: performance.now() + 60_000 };
+await together.executeTogetherListeningDecline({ activityId: activity.id }, lifetime);
+assert.equal(sharedTurns.length, 1);
+assert.deepEqual(sharedTurns[0].run, { sessionId: 'private-1', runId: 'together_decline:invite-1' });
+assert.equal(sharedTurns[0].aiConfig.systemPrompt, '同一人设');
+assert.equal(sharedTurns[0].aiConfig.enableTools, true);
+assert.match(sharedTurns[0].eventText, /拒绝了你发出的一起听邀请/);
+assert.equal(sharedTurns[0].entityId, activity.id);
+assert.equal(appointmentListener, undefined);
+authorizedAtCommit = false;
+await together.executeTogetherListeningDecline({ activityId: activity.id }, lifetime);
+assert.equal(sharedTurns.length, 2);
+await together.executeTogetherListeningDecline({ activityId: activity.id }, lifetime);
+assert.equal(sharedTurns.length, 2, '迟到请求不唤醒已经撤任的 AI');
+assert.equal(appointmentListener, undefined);
+console.log('应用宿主验证通过：业务入口、等待终态、预算与失败归还。');

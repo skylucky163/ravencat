@@ -14,8 +14,7 @@ import { bootstrapSqlite, createSqliteExecutor } from '../../helpers/sqlite-boot
  *   D. 群聊置顶语义与单聊一致；
  *   E. 目标不存在时返回 null（不得静默成功）；
  *   F. clear history 删除消息，不得改动置顶事实；
- *   G. 迁移89：legacy 库（无 pinned_at）补齐列、幂等、迁移后可正常置顶；
- *   H. AIProfile canonical conversation projection 在所有完整 AIProfile 查询入口一致
+ *   G. AIProfile canonical conversation projection 在所有完整 AIProfile 查询入口一致
  *      （getAll / getById / getHostAI / getLedgerAI）。
  *
  * 装配方式：node:sqlite 内存库承载真实 schema；转译真实仓储与真实迁移模块，
@@ -109,20 +108,13 @@ const assistantRepositoryModule = await loadRepository(
     [`from '../domain/HostRepository'`, `from '${hostRepositoryUrl}'`],
   ],
 );
-const { migrateConversationPinTimestamps } = await import(
-  transpileToModuleUrl(read('src/platform/persistence/sqlite/conversationPinMigration.ts'))
-);
 
 // ============================================================================
-// schema fixture（直接执行真实 bootstrap，旧版仅移除迁移目标列）
+// 使用真实数据库初始化。
 // ============================================================================
-async function createDatabase({ withPinnedAt = true } = {}) {
+async function createDatabase() {
   const db = new DatabaseSync(':memory:');
   await bootstrapSqlite(createSqliteExecutor(db));
-  if (!withPinnedAt) {
-    // 只还原迁移 89 所需的旧结构，其他表继续沿用真实 schema。
-    db.exec('ALTER TABLE sessions DROP COLUMN pinned_at; ALTER TABLE group_chats DROP COLUMN pinned_at;');
-  }
   return db;
 }
 
@@ -161,17 +153,6 @@ function insertSession(db, {
 }) {
   const now = new Date().toISOString();
   db.prepare("INSERT INTO chat_conversations(id,kind) VALUES(?,'direct')").run(id);
-  if (!columnNames(db, 'sessions').includes('pinned_at')) {
-    // legacy shape（迁移89 之前）：没有置顶时刻列。
-    db.prepare(
-      `INSERT INTO sessions
-         (id, ai_assistant_id, name, last_message, last_time, is_active, is_pinned,
-          visible_after_message_id, visible_after_at, tags, created_at, updated_at)
-       VALUES (?, ?, '会话', ?, ?, 1, ?, NULL, NULL, '[]', ?, ?)`,
-    ).run(id, aiId, lastMessage, lastTime, isPinned, T1, now);
-    return;
-  }
-
   db.prepare(
     `INSERT INTO sessions
        (id, ai_assistant_id, name, last_message, last_time, is_active, is_pinned, pinned_at,
@@ -183,17 +164,6 @@ function insertSession(db, {
 function insertGroup(db, { id, isPinned = 0, pinnedAt = null, lastMessage = '', lastTime = null }) {
   const now = new Date().toISOString();
   db.prepare("INSERT INTO chat_conversations(id,kind) VALUES(?,'group')").run(id);
-  if (!columnNames(db, 'group_chats').includes('pinned_at')) {
-    // legacy shape（迁移89 之前）：没有置顶时刻列。
-    db.prepare(
-      `INSERT INTO group_chats
-         (id, name, avatar, avatar_media_asset_id, last_message, last_time, last_message_id,
-          is_pinned, created_at, updated_at)
-       VALUES (?, '群聊', NULL, NULL, ?, ?, NULL, ?, ?, ?)`,
-    ).run(id, lastMessage, lastTime, isPinned, T1, now);
-    return;
-  }
-
   db.prepare(
     `INSERT INTO group_chats
        (id, name, avatar, avatar_media_asset_id, last_message, last_time, last_message_id,
@@ -211,7 +181,6 @@ function insertMessage(db, sessionId, text) {
 
 const readSession = (db, sessionId) => db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId);
 const readGroup = (db, groupId) => db.prepare('SELECT * FROM group_chats WHERE id = ?').get(groupId);
-const columnNames = (db, table) => db.prepare(`PRAGMA table_info('${table}')`).all().map((c) => c.name);
 
 // ============================================================================
 // A：canonical conversation 初建语义
@@ -352,55 +321,7 @@ const columnNames = (db, table) => db.prepare(`PRAGMA table_info('${table}')`).a
 }
 
 // ============================================================================
-// G：迁移89 —— legacy 库补齐 pinned_at、幂等、迁移后可用
-// ============================================================================
-{
-  const db = await createDatabase({ withPinnedAt: false });
-  createEnv(db);
-  insertAssistant(db, { id: 'ai_legacy' });
-  insertSession(db, {
-    id: 'session_legacy', aiId: 'ai_legacy', isPinned: 1, lastMessage: 'hi', lastTime: T1,
-  });
-  insertGroup(db, { id: 'group_legacy', isPinned: 1, lastMessage: 'hi', lastTime: T1 });
-
-  assert.ok(!columnNames(db, 'sessions').includes('pinned_at'), 'fixture：legacy 库没有 pinned_at');
-  assert.ok(!columnNames(db, 'group_chats').includes('pinned_at'), 'fixture：legacy 群聊没有 pinned_at');
-
-  await migrateConversationPinTimestamps(globalThis.__PIN_ENV__.executor);
-
-  assert.ok(columnNames(db, 'sessions').includes('pinned_at'), '迁移后 sessions 必须有 pinned_at');
-  assert.ok(columnNames(db, 'group_chats').includes('pinned_at'), '迁移后 group_chats 必须有 pinned_at');
-  assert.equal(
-    readSession(db, 'session_legacy').pinned_at,
-    null,
-    '既有置顶行不得被回填一个伪造的置顶时刻',
-  );
-  assert.equal(readSession(db, 'session_legacy').is_pinned, 1, '迁移不得改动既有置顶状态');
-  assert.equal(readGroup(db, 'group_legacy').is_pinned, 1, '迁移不得改动既有群聊置顶状态');
-
-  const columnCountAfterFirstRun = columnNames(db, 'sessions').length;
-  await migrateConversationPinTimestamps(globalThis.__PIN_ENV__.executor);
-  assert.equal(
-    columnNames(db, 'sessions').filter((name) => name === 'pinned_at').length,
-    1,
-    '重复迁移不得出现重复列',
-  );
-  assert.equal(
-    columnNames(db, 'sessions').length,
-    columnCountAfterFirstRun,
-    '重复迁移不得再改结构（churn）',
-  );
-
-  const repository = new sessionRepositoryModule.SessionRepository();
-  const pinned = await repository.setConversationPinned('session_legacy', true);
-  assert.equal(pinned.isPinned, true, '迁移后必须能正常置顶');
-  assert.ok(pinned.pinnedAt, '迁移后置顶必须能写入 pinned_at');
-  const unpinned = await repository.setConversationPinned('session_legacy', false);
-  assert.equal(unpinned.pinnedAt, null, '迁移后取消置顶必须能清空 pinned_at');
-}
-
-// ============================================================================
-// H：AIProfile canonical conversation projection 在所有查询入口一致
+// G：AIProfile canonical conversation projection 在所有查询入口一致
 // ============================================================================
 {
   const db = await createDatabase();

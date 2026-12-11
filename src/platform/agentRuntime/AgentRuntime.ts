@@ -12,22 +12,15 @@ import {
   AgentRuntimeTerminalError,
   createInitialAgentRunState,
   markRunRunning,
+  markStepCompleted,
   markRunTerminal,
   terminalCodeForAgentCancellation,
   toAgentRunResult,
   type AgentRunResult,
   type AgentRunState,
-  type AgentRunTerminalResult,
 } from './AgentRunState';
 import {
-  AgentRuntimeControl,
-  closeOpenAgentStep,
-  resolveAgentTerminalCode,
-  type ActiveAgentRun,
-} from './AgentRuntimeControl';
-import {
   AgentRunLoop,
-  type AgentBeforeComplete,
   type AgentRunLoopContext,
   type AgentRunModelGateway,
 } from './AgentRunLoop';
@@ -46,20 +39,13 @@ export interface AgentRuntimeRequest {
   initialHistory: readonly ModelHistoryItem[];
   signal?: AbortSignal;
   eventSink?: AgentRunEventSink;
-  /** 仅在模型自然给出最终输出时调用；异常终态不会进入该接缝。 */
-  beforeComplete?: AgentBeforeComplete;
   resolveVisibleToolNames?: () => readonly string[];
-}
-
-export interface AgentRuntimeCancelRequest {
-  runId: string;
-  eventSink?: AgentRunEventSink;
 }
 
 export class AgentRuntime {
   private readonly clock: AgentClock;
   private readonly runLoop: AgentRunLoop;
-  private readonly control = new AgentRuntimeControl();
+  private readonly activeRunIds = new Set<string>();
 
   constructor(dependencies: AgentRuntimeDependencies) {
     this.clock = dependencies.clock ?? { now: () => Date.now() };
@@ -76,75 +62,23 @@ export class AgentRuntime {
 
   async run(request: AgentRuntimeRequest): Promise<AgentRunResult> {
     validateAgentTaskBudget(request.task);
-    const started = await this.control.transition(request.runId, async () => {
-      this.control.assertInactive(request.runId);
-      const state = createInitialAgentRunState(
-        request.runId,
-        request.task,
-        request.initialHistory,
-        this.clock.now()
-      );
+    const { runId, task, initialHistory, eventSink, resolveVisibleToolNames } = request;
+    if (this.activeRunIds.has(runId)) {
+      throw new Error(`Agent run ${runId} is already active`);
+    }
+    this.activeRunIds.add(runId);
+
+    try {
+      const state = createInitialAgentRunState(runId, task, initialHistory, this.clock.now());
       markRunRunning(state, this.clock.now());
-      return {
-        execution: this.startExecution(state, request),
-      };
-    });
-    return await started.execution;
-  }
-
-  async cancel(request: AgentRuntimeCancelRequest): Promise<AgentRunTerminalResult> {
-    const active = this.control.getActive(request.runId);
-    if (active) {
-      active.controller.abort('CANCELLED_BY_USER');
-      return await active.result;
-    }
-
-    return await this.control.transition(request.runId, async () => {
-      const transitionedActive = this.control.getActive(request.runId);
-      if (transitionedActive) {
-        transitionedActive.controller.abort('CANCELLED_BY_USER');
-        return await transitionedActive.result;
-      }
-      throw new Error(`Agent run ${request.runId} is not active`);
-    });
-  }
-
-  private startExecution(
-    state: AgentRunState,
-    request: {
-      signal?: AbortSignal;
-      eventSink?: AgentRunEventSink;
-      beforeComplete?: AgentBeforeComplete;
-      resolveVisibleToolNames?: () => readonly string[];
-    },
-  ): Promise<AgentRunResult> {
-    const controller = new AbortController();
-    const sourceSignal = request.signal;
-    const forwardAbort = (): void => controller.abort(sourceSignal?.reason);
-    if (sourceSignal) {
-      if (sourceSignal.aborted) {
-        forwardAbort();
-      } else {
-        sourceSignal.addEventListener('abort', forwardAbort, { once: true });
-      }
-    }
-    const context: AgentRunLoopContext = {
-      signal: controller.signal,
-      eventSink: request.eventSink,
-      beforeComplete: request.beforeComplete,
-      resolveVisibleToolNames: request.resolveVisibleToolNames,
-    };
-    const execution = Promise.resolve()
-      .then(() => this.executeState(state, context))
-      .finally(() => {
-        if (sourceSignal) {
-          sourceSignal.removeEventListener('abort', forwardAbort);
-        }
-        this.control.removeActive(state.runId, controller);
+      return await this.executeState(state, {
+        signal: request.signal ?? new AbortController().signal,
+        eventSink,
+        resolveVisibleToolNames,
       });
-    const active: ActiveAgentRun = { controller, result: execution };
-    this.control.setActive(state.runId, active);
-    return execution;
+    } finally {
+      this.activeRunIds.delete(runId);
+    }
   }
 
   private async executeState(
@@ -158,11 +92,21 @@ export class AgentRuntime {
         throw new AgentRuntimeTerminalError(terminalCodeForAgentCancellation(context.signal));
       }
     } catch (error) {
-      const terminalCode = resolveAgentTerminalCode(error, context.signal);
+      const terminalCode = error instanceof AgentRuntimeTerminalError ? error.code
+        : context.signal.aborted ? terminalCodeForAgentCancellation(context.signal) : 'RUNTIME_UNAVAILABLE';
       if (!(error instanceof AgentRuntimeTerminalError) && !context.signal.aborted) {
         executionError = error instanceof Error ? error : new Error(String(error));
       }
-      await closeOpenAgentStep(state, context.eventSink, this.clock.now());
+      const step = state.steps[state.steps.length - 1];
+      if (step && step.completedAt === null) {
+        markStepCompleted(step, this.clock.now());
+        await context.eventSink?.({
+          type: 'step_completed',
+          runId: state.runId,
+          stepIndex: step.stepIndex,
+          toolCallCount: step.toolCalls.length,
+        });
+      }
       markRunTerminal(state, terminalCode, state.finalText, this.clock.now());
     }
 

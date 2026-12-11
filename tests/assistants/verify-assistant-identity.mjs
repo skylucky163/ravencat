@@ -1,4 +1,4 @@
-/** Assistant 创建、不可变身份与群成员快照迁移的真实行为验证。 */
+/** Assistant 创建、不可变身份与仓储行为验证。 */
 
 import { repoRoot as ROOT } from '../helpers/repo-root.mjs';
 import assert from 'node:assert/strict';
@@ -88,11 +88,6 @@ function createCoordinator(db) {
   };
 }
 
-const migrationModule = loadTypeScriptModuleWithMocks(
-  'src/platform/persistence/sqlite/assistantIdentityMigration.ts',
-);
-const { migrateAssistantIdentityContract } = migrationModule;
-
 // 实体工厂不得为缺失的 actor key 生成猜测身份。
 {
   const { createAIProfile } = loadTypeScriptModuleWithMocks(
@@ -115,128 +110,6 @@ const { migrateAssistantIdentityContract } = migrationModule;
     createAIProfile({ id: 'assistant-valid', agentId: 'actor-valid' }).agentId,
     'actor-valid',
   );
-}
-
-// 迁移只校正当前成员关系；消息与所有 task 快照均保持历史原值。
-{
-  const db = new DatabaseSync(':memory:');
-  db.exec(`
-    CREATE TABLE ai_assistants (
-      id TEXT PRIMARY KEY,
-      agent_id TEXT UNIQUE
-    );
-    CREATE TABLE group_chat_members (
-      id TEXT PRIMARY KEY,
-      group_id TEXT NOT NULL,
-      ai_assistant_id TEXT NOT NULL,
-      agent_id TEXT NOT NULL,
-      display_order INTEGER NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-    CREATE TABLE messages (
-      id INTEGER PRIMARY KEY,
-      agent_id TEXT
-    );
-    CREATE TABLE group_speech_tasks (
-      id TEXT PRIMARY KEY,
-      ai_assistant_id TEXT NOT NULL,
-      agent_id TEXT NOT NULL,
-      status TEXT NOT NULL
-    );
-
-    INSERT INTO ai_assistants VALUES
-      ('assistant-a', 'actor-a'),
-      ('assistant-b', 'actor-b');
-    INSERT INTO group_chat_members VALUES
-      ('member-a', 'group-1', 'assistant-a', 'stale-actor-a', 0, 'old-time'),
-      ('member-b', 'group-1', 'assistant-b', 'actor-b', 1, 'old-time');
-    INSERT INTO messages VALUES (1, 'stale-actor-a');
-    INSERT INTO group_speech_tasks VALUES
-      ('task-completed', 'assistant-a', 'stale-actor-a', 'completed'),
-      ('task-running', 'assistant-a', 'stale-actor-a', 'running');
-  `);
-
-  const warnings = [];
-  const originalWarn = console.warn;
-  console.warn = (message) => warnings.push(String(message));
-  try {
-    await migrateAssistantIdentityContract(createExecutor(db));
-  } finally {
-    console.warn = originalWarn;
-  }
-
-  assert.deepEqual(
-    db.prepare(
-      'SELECT id, agent_id, updated_at FROM group_chat_members ORDER BY display_order',
-    ).all().map((row) => ({ ...row })),
-    [
-      { id: 'member-a', agent_id: 'actor-a', updated_at: db.prepare(
-        "SELECT updated_at FROM group_chat_members WHERE id = 'member-a'",
-      ).get().updated_at },
-      { id: 'member-b', agent_id: 'actor-b', updated_at: 'old-time' },
-    ],
-    '迁移必须只修正不一致的当前成员快照',
-  );
-  assert.notEqual(
-    db.prepare("SELECT updated_at FROM group_chat_members WHERE id = 'member-a'").get().updated_at,
-    'old-time',
-    '被修正的成员关系必须记录更新时间',
-  );
-  assert.equal(
-    db.prepare('SELECT agent_id FROM messages WHERE id = 1').get().agent_id,
-    'stale-actor-a',
-    '历史消息 actor key 不得回写',
-  );
-  assert.deepEqual(
-    db.prepare('SELECT id, agent_id, status FROM group_speech_tasks ORDER BY id').all()
-      .map((row) => ({ ...row })),
-    [
-      { id: 'task-completed', agent_id: 'stale-actor-a', status: 'completed' },
-      { id: 'task-running', agent_id: 'stale-actor-a', status: 'running' },
-    ],
-    '发言任务保存计划创建时的历史身份快照，迁移不得回写',
-  );
-  assert.equal(warnings.length, 1, '发现 stale 快照时必须产生一次迁移审计诊断');
-
-  const firstUpdatedAt = db.prepare(
-    "SELECT updated_at FROM group_chat_members WHERE id = 'member-a'",
-  ).get().updated_at;
-  await migrateAssistantIdentityContract(createExecutor(db));
-  assert.equal(
-    db.prepare("SELECT updated_at FROM group_chat_members WHERE id = 'member-a'").get().updated_at,
-    firstUpdatedAt,
-    '重复迁移不得再次改写已一致的成员关系',
-  );
-  db.close();
-}
-
-// Assistant owner 缺失稳定 actor key 时必须失败，不生成猜测值。
-{
-  const db = new DatabaseSync(':memory:');
-  db.exec(`
-    CREATE TABLE ai_assistants (id TEXT PRIMARY KEY, agent_id TEXT);
-    CREATE TABLE group_chat_members (
-      id TEXT PRIMARY KEY,
-      group_id TEXT NOT NULL,
-      ai_assistant_id TEXT NOT NULL,
-      agent_id TEXT NOT NULL,
-      display_order INTEGER NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-    INSERT INTO ai_assistants VALUES ('assistant-invalid', NULL);
-    INSERT INTO group_chat_members VALUES
-      ('member-invalid', 'group-1', 'assistant-invalid', 'old-actor', 0, 'old-time');
-  `);
-  await assert.rejects(
-    migrateAssistantIdentityContract(createExecutor(db)),
-    /缺少不可变 agentId/,
-  );
-  assert.equal(
-    db.prepare("SELECT agent_id FROM group_chat_members WHERE id = 'member-invalid'").get().agent_id,
-    'old-actor',
-    '身份 owner 无有效 key 时迁移必须回滚，不能静默生成 fallback',
-  );
-  db.close();
 }
 
 // Fresh schema 必须要求每个 Assistant 都有 actor key。
@@ -471,4 +344,4 @@ const { migrateAssistantIdentityContract } = migrationModule;
   db.close();
 }
 
-console.log('Assistant 创建、不可变身份与群成员快照迁移验证通过。');
+console.log('Assistant 创建、不可变身份与仓储行为验证通过。');

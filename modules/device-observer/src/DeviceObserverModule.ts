@@ -174,13 +174,43 @@ export class DeviceOcrError extends Error {
   }
 }
 
-export type DeviceObserverEventSubscription = {
-  remove(): void;
+/** 无障碍能力来源：内置服务（默认）或独立无障碍助手。 */
+export type AccessibilityProvider = 'builtin' | 'assistant';
+
+/** 权限页使用的无障碍双路事实；同一时刻只有 provider 选中的一路生效。 */
+export type AccessibilityAssistantState = {
+  provider: AccessibilityProvider;
+  builtin: {
+    enabled: boolean;
+    connected: boolean;
+  };
+  assistant: {
+    installed: boolean;
+    signatureMatch: boolean;
+    versionName: string | null;
+    versionCode: number | null;
+    expectedContractVersion: number;
+    /** 最近一次握手读到的助手契约版本；尚未握手为 null。 */
+    contractVersion: number | null;
+    contractCompatible: boolean;
+    /** 系统无障碍开关（主应用按助手组件名读取）。 */
+    accessibilityEnabled: boolean;
+    /** 助手无障碍服务连接事实（以助手收到的系统生命周期回调为准）。 */
+    accessibilityConnected: boolean;
+  };
+  /** 主应用携带的配套助手发布事实；助手 APK 只从 Gitee 发行附件下载。 */
+  companion: {
+    packageName: string;
+    version: string;
+    downloadUrl: string;
+    downloadAvailable: boolean;
+  };
 };
 
-type DeviceObserverEvents = {
-  onConnectionStateChanged: (event: DeviceObserverConnectionState) => void;
-  onWindowStateChanged: (event: DeviceObserverWindowState) => void;
+export type AssistantDownloadProgress = {
+  receivedBytes: number;
+  /** 服务端未给长度时为 -1。 */
+  totalBytes: number;
 };
 
 export type DeviceBatterySnapshot =
@@ -222,6 +252,12 @@ export type DeviceLocationSnapshot =
 
 declare class DeviceObserverNativeModule extends NativeModule {
   readClipboardText(): Promise<DeviceClipboardSnapshot>;
+  getAccessibilityAssistantState(): Promise<AccessibilityAssistantState>;
+  setAccessibilityProvider(provider: AccessibilityProvider): Promise<AccessibilityAssistantState>;
+  downloadAssistantApk(): Promise<void>;
+  installDownloadedAssistantApk(): Promise<void>;
+  openAssistantUninstall(): Promise<void>;
+  discardAssistantDownload(): Promise<void>;
   getLocationAccessState(): Promise<DeviceLocationAccessState>;
   getCurrentLocation(): Promise<DeviceLocationSnapshot>;
   openLocationSettings(): Promise<void>;
@@ -250,7 +286,6 @@ export function getInstalledApplicationInfo(): InstalledApplicationInfo {
   return DeviceObserver.getInstalledApplicationInfo();
 }
 
-const emitter = new EventEmitter<DeviceObserverEvents>(DeviceObserver);
 
 export function openDeviceObserverAccessibilitySettings(): Promise<void> {
   return DeviceObserver.openAccessibilitySettings();
@@ -258,6 +293,50 @@ export function openDeviceObserverAccessibilitySettings(): Promise<void> {
 
 export function getDeviceObserverConnectionState(): Promise<DeviceObserverConnectionState> {
   return DeviceObserver.getConnectionState();
+}
+
+/** 无障碍双路（内置 / 助手）的安装、签名、版本、授权与连接事实。 */
+export function getAccessibilityAssistantState(): Promise<AccessibilityAssistantState> {
+  return DeviceObserver.getAccessibilityAssistantState();
+}
+
+/** 用户显式切换无障碍能力来源；返回切换后的完整状态。 */
+export function setAccessibilityProvider(
+  provider: AccessibilityProvider,
+): Promise<AccessibilityAssistantState> {
+  return DeviceObserver.setAccessibilityProvider(provider);
+}
+
+/**
+ * 从 Gitee 发行附件下载配套助手 APK 并完成哈希/包名/版本/签名校验。
+ * 进度经 onAssistantDownloadProgress 事件推送；失败即删除半成品。
+ */
+export function downloadAssistantApk(): Promise<void> {
+  return DeviceObserver.downloadAssistantApk();
+}
+
+/** 打开系统安装确认页；安装事实由回到应用后重新读取状态确认。 */
+export function installDownloadedAssistantApk(): Promise<void> {
+  return DeviceObserver.installDownloadedAssistantApk();
+}
+
+export function openAssistantUninstall(): Promise<void> {
+  return DeviceObserver.openAssistantUninstall();
+}
+
+/** 放弃安装或安装完成后清理下载缓存。 */
+export function discardAssistantDownload(): Promise<void> {
+  return DeviceObserver.discardAssistantDownload();
+}
+
+const assistantDownloadEmitter = new EventEmitter<{
+  onAssistantDownloadProgress: (progress: AssistantDownloadProgress) => void;
+}>(DeviceObserver);
+
+export function addAssistantDownloadProgressListener(
+  listener: (progress: AssistantDownloadProgress) => void,
+): { remove: () => void } {
+  return assistantDownloadEmitter.addListener('onAssistantDownloadProgress', listener);
 }
 
 export function getDeviceObserverCurrentWindowState(): Promise<DeviceObserverWindowState> {
@@ -318,18 +397,6 @@ export async function deleteDeviceObserverScreenshot(uri: string): Promise<void>
 /** 恢复出厂：清空连接诊断与最近窗口信息，不关闭无障碍权限。 */
 export function clearDeviceObserverDataForFactoryReset(): Promise<void> {
   return DeviceObserver.clearDeviceObserverDataForFactoryReset();
-}
-
-export function addDeviceObserverConnectionStateListener(
-  listener: (event: DeviceObserverConnectionState) => void,
-): DeviceObserverEventSubscription {
-  return emitter.addListener('onConnectionStateChanged', listener);
-}
-
-export function addDeviceObserverWindowStateListener(
-  listener: (event: DeviceObserverWindowState) => void,
-): DeviceObserverEventSubscription {
-  return emitter.addListener('onWindowStateChanged', listener);
 }
 
 function normalizeScreenshotError(error: unknown): DeviceScreenshotError {

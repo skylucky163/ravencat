@@ -61,7 +61,7 @@ export function renderedItemContainsMessageId(
 function isHiddenActivityLifecycle(message: ChatMessage): boolean {
   const metadata = parseMessageMetadata(message);
   return metadata?.type === 'agentActivity'
-    && (metadata.phase === 'started' || metadata.phase === 'responded' || metadata.phase === 'terminal');
+    && (metadata.phase === 'started' || metadata.phase === 'responded' || metadata.phase === 'terminal' || metadata.phase === 'privateSilent');
 }
 
 /** 时间分隔以 presentation item 覆盖的最后一条真实 timeline message 为准。 */
@@ -78,9 +78,11 @@ export function isActionProcessMessage(message: ChatMessage): boolean {
     return true;
   }
 
-  return message.senderType === 'system'
-    && (isToolStatusMessageMetadata(parseMessageMetadata(message))
-      || parseMessageMetadata(message)?.type === 'agentActivity');
+  if (message.senderType !== 'system') return false;
+  const metadata = parseMessageMetadata(message);
+  return isToolStatusMessageMetadata(metadata)
+    || metadata?.blockedScheduleMessage === true
+    || (metadata?.type === 'agentActivity' && metadata.phase !== 'replyDeclined');
 }
 
 export function buildActionGroupPresentationKey(

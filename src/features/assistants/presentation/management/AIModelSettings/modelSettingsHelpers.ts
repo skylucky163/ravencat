@@ -4,7 +4,7 @@ import type { AIModelSettingsUpdate } from '../../../domain/AssistantRepository'
 import type { DraftCommit, DraftErrors } from '@shared/ui/AutoSaveDraftEditor';
 import { readDraftInteger, readDraftNumber } from '@shared/ui/draftValidation';
 
-export interface ConnectionParams { temperature: number | null; topP: number | null; maxTokens: number | null; disableThinking: boolean; reasoningEffort: import('@platform/ai').ReasoningEffort }
+export interface ConnectionParams { temperature: number | null; topP: number | null; maxTokens: number | null; maxTokensField: AIProfile['maxTokensField']; disableThinking: boolean; reasoningEffort: import('@platform/ai').ReasoningEffort }
 export interface ModelSettingsDraft {
   serviceConfigId: string;
   apiBaseUrl: string;
@@ -13,6 +13,7 @@ export interface ModelSettingsDraft {
   tempInput: string;
   topPInput: string;
   maxTokens: string;
+  maxTokensField: AIProfile['maxTokensField'];
   enableTools: boolean;
   disableThinking: boolean;
   reasoningEffort: import('@platform/ai').ReasoningEffort;
@@ -23,6 +24,7 @@ export function getModelSettingsDraft(ai: AIProfile): ModelSettingsDraft {
     apiBaseUrl: ai.apiBaseUrl ?? '', apiKey: ai.apiKey ?? '', selectedModel: ai.model,
     tempInput: ai.temperature === null ? '' : String(ai.temperature),
     topPInput: ai.topP === null ? '' : String(ai.topP), maxTokens: ai.maxTokens === null ? '' : String(ai.maxTokens),
+    maxTokensField: ai.maxTokensField,
     enableTools: ai.enableTools, disableThinking: ai.disableThinking, reasoningEffort: ai.reasoningEffort,
   };
 }
@@ -44,6 +46,8 @@ export function parseModelSettingsDraft(draft: ModelSettingsDraft, changed: (key
       const parsed = readDraftInteger(draft.maxTokens, 'Max Tokens', true);
       if (parsed.error) { errors[key] = parsed.error; continue; }
       patch.maxTokens = parsed.value;
+    } else if (key === 'maxTokensField') {
+      patch.maxTokensField = draft.maxTokensField;
     } else if (key === 'serviceConfigId') {
       patch.serviceConfigId = draft.serviceConfigId || null;
     } else if (key === 'selectedModel') {

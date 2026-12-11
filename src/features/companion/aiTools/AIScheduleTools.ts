@@ -51,7 +51,7 @@ export const CreateAIScheduleTool = {
   name: 'create_ai_schedule',
   definition: {
     name: 'create_ai_schedule',
-    description: '主动伴随开启时安排未来自主唤醒，默认同时写入手机系统日历提醒用户。缺少日历权限会报错。同一安排用 update_ai_schedule 修改。日程只约定到点自主行动，不预写消息内容。',
+    description: '安排未来日程，默认同时写入手机系统日历提醒用户。缺少日历权限会报错。同一安排用 update_ai_schedule 修改。',
     parameters: {
       type: 'object',
       properties: {
@@ -121,7 +121,7 @@ export const UpdateAIScheduleTool = {
   name: 'update_ai_schedule',
   definition: {
     name: 'update_ai_schedule',
-    description: '修改尚未到期的日程，保留原 ID。重复系列只修改下一期即对后续生效，已执行历史不变。只想移除系统日历事件并保留内部提醒时，使用 remove_ai_schedule_calendar_events，可处理历史和整个系列。当前正在执行本日程时，可单独传 next_follow_up_minutes 调整本轮结束后的下一次未回复续轮间隔，不改变用户默认值或开关。',
+    description: '修改尚未到期的日程，保留原 ID。重复系列只修改下一期即对后续生效，已执行历史不变。只想移除系统日历事件并保留内部提醒时，使用 remove_ai_schedule_calendar_events，可处理历史和整个系列。当前正在执行本日程时，可单独传 next_follow_up_minutes 调整本轮结束后的下一次未回复续轮间隔。',
     parameters: {
       type: 'object',
       properties: {
@@ -144,7 +144,7 @@ export const CancelAIScheduleTool = {
   name: 'cancel_ai_schedule',
   definition: {
     name: 'cancel_ai_schedule',
-    description: '取消尚未到期的 AI 日程；取消重复系列的下一期会停止整个系列后续重复，已执行历史保留。取消未回复续轮会结束当前未回复等待，不取消其他正常日程。',
+    description: '取消尚未到期的 AI 日程；取消重复系列的下一期会停止整个系列后续重复，保留已执行历史。取消未回复续轮会结束当前未回复等待。',
     parameters: idParameters(),
   },
   execute: executeCancel,
@@ -154,11 +154,11 @@ export const RemoveAIScheduleCalendarEventsTool = {
   name: 'remove_ai_schedule_calendar_events',
   definition: {
     name: 'remove_ai_schedule_calendar_events',
-    description: '移除自己创建的 AI 日程关联的手机系统日历事件，保留应用内日程。支持单条、整个重复系列或本人所有日程（含历史）。用户要求仅应用内时用本工具，取消整个日程才用 cancel_ai_schedule。',
+    description: '移除 AI 日程关联的手机系统日历事件，保留应用内日程。支持单条、整个重复系列或本人所有日程（含历史）。用户要求仅应用内时用本工具，取消整个日程才用 cancel_ai_schedule。',
     parameters: {
       type: 'object',
       properties: {
-        scope: { type: 'string', enum: ['schedule', 'series', 'all'], description: 'schedule 仅指定一期；series 指定日程所属整个重复系列（含历史和下一期）；all 本人所有日程关联。只有用户明确要求全部清理时使用 all。' },
+        scope: { type: 'string', enum: ['schedule', 'series', 'all'], description: 'schedule 仅指定一期；series 指定日程所属整个重复系列（含历史和下一期）；all 本人所有日程关联。' },
         schedule_id: { type: 'string', description: 'scope 为 schedule/series 时必填，可使用历史一期的 ID；scope=all 时不传。' },
       },
       required: ['scope'],
@@ -183,7 +183,7 @@ async function executeRemoveCalendarEvents(
   const saved = `已将 ${outcome.matchedCount} 条匹配日程设为仅应用内（本次新关闭关联 ${outcome.updatedCount} 条）；应用内提醒、重复规则和历史均保留，未取消任何内部日程。`;
   const calendar = outcome.calendar === 'synced'
     ? `已移除 ${outcome.removedCount} 条日程对应的系统日历事件；匹配日程共 ${outcome.matchedCount} 条。`
-    : `内部关联已关闭，但旧系统日历事件尚未全部移除（${outcome.calendar}，本次已移除 ${outcome.removedCount} 项，待处理 ${outcome.pendingCount ?? '数量暂不可读取'}）。请如实告知用户：恢复日历权限或服务后回到应用同步，或再次调用本工具；不要取消内部日程来代替清理，也不要声称系统日历已经清空。`;
+    : `内部关联已关闭，但旧系统日历事件尚未全部移除（${outcome.calendar}，本次已移除 ${outcome.removedCount} 项，待处理 ${outcome.pendingCount ?? '数量暂不可读取'}）。`;
   return { status: 'success', data, modelContent: `${saved}\n${calendar}\n若用户希望以后新建也只在应用内提醒，创建时显式传 system_calendar=false。` };
 }
 

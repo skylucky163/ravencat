@@ -11,6 +11,7 @@ export interface GroupAdminSettingsDraft {
   tempInput: string;
   topPInput: string;
   maxTokens: string;
+  maxTokensField: GroupChatAdminConfig['maxTokensField'];
   contextMessageCount: string;
 }
 
@@ -21,6 +22,7 @@ export function getGroupAdminSettingsDraft(config?: GroupChatAdminConfig | null)
     tempInput: config?.temperature == null ? '' : String(config.temperature),
     topPInput: config?.topP == null ? '' : String(config.topP),
     maxTokens: config?.maxTokens == null ? '' : String(config.maxTokens),
+    maxTokensField: config?.maxTokensField ?? null,
     contextMessageCount: String(config?.contextMessageCount ?? 20),
   };
 }
@@ -39,6 +41,8 @@ export function parseGroupAdminSettingsDraft(draft: GroupAdminSettingsDraft, cha
       const result = readDraftInteger(draft.maxTokens, 'Max Tokens', true);
       if (result.error) { errors[key] = result.error; continue; }
       patch.maxTokens = result.value;
+    } else if (key === 'maxTokensField') {
+      patch.maxTokensField = draft.maxTokensField;
     } else if (key === 'contextMessageCount') {
       const value = Number(draft[key]);
       if (!draft[key].trim() || !Number.isInteger(value) || value < 0 || value > 100) {

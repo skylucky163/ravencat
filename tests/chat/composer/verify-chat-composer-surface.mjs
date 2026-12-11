@@ -16,37 +16,27 @@ class AnimatedValue {
   setValue(value) { this.value = value; }
   __getValue() { return this.value; }
 }
-const animations = [];
-const Animated = {
-  Value: AnimatedValue,
-  timing(value, config) {
-    animations.push(config);
-    return { start() { value.setValue(config.toValue); } };
-  },
-};
-const Easing = { cubic: value => value ** 3, out: easing => easing };
+const Animated = { Value: AnimatedValue };
 const module = { exports: {} };
 const source = fs.readFileSync(new URL('../../../src/features/chat/presentation/messages/components/useChatComposerSurface.ts', import.meta.url), 'utf8');
 const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-new Function('require', 'module', 'exports', output)((name) => name === 'react' ? React : { Keyboard, Animated, Easing }, module, module.exports);
+new Function('require', 'module', 'exports', output)((name) => name === 'react' ? React : { Keyboard, Animated }, module, module.exports);
 let surface;
 function Composer() { surface = module.exports.useChatComposerSurface(); return null; }
 let renderer;
 await act(async () => { renderer = create(React.createElement(Composer)); });
 await act(async () => surface.setActiveSurface('keyboard'));
 assert.equal(surface.keyboardOffset.__getValue(), 0, '自动转移焦点但没有键盘时不得凭旧高度顶起输入框');
-await act(async () => listeners.get('keyboardWillShow')({ duration: 180, endCoordinates: { height: 280 } }));
-assert.equal(surface.keyboardOffset.__getValue(), 280, '键盘开始出现时同步启动避让');
-assert.equal(animations.at(-1).duration, 180);
 await act(async () => listeners.get('keyboardDidShow')({ endCoordinates: { height: 280 } }));
-assert.equal(surface.keyboardOffset.__getValue(), 280);
-await act(async () => listeners.get('keyboardWillHide')({ duration: 160 }));
-assert.equal(surface.keyboardOffset.__getValue(), 0, '键盘收起开始时同步撤回避让');
+assert.equal(surface.keyboardOffset.__getValue(), 280, '键盘出现后采用实际高度');
 await act(async () => listeners.get('keyboardDidHide')());
+assert.equal(surface.keyboardOffset.__getValue(), 0, '键盘收起后撤回避让');
 await act(async () => surface.setActiveSurface('keyboard'));
 assert.equal(surface.keyboardOffset.__getValue(), 0, '曾经打开键盘也不能借用历史高度');
 await act(async () => surface.setActiveSurface('stickers'));
+await act(async () => listeners.get('keyboardDidShow')({ endCoordinates: { height: 280 } }));
 assert.equal(surface.keyboardOffset.__getValue(), 0);
+assert.equal(surface.activeSurface, 'stickers', '键盘事件不抢占表情面板');
 assert.equal(surface.surfaceHeight, 280, '自定义面板保留独立的历史高度');
 await act(async () => listeners.get('keyboardDidHide')());
 assert.equal(surface.activeSurface, 'stickers', '键盘收起不替代其他面板所有权');

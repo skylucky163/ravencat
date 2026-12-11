@@ -187,7 +187,7 @@ official-replica presentation
 
 `toolNames` 保留真实 runtime identity，`displayNames` 保存 presentation alias。Presentation alias 不得反向参与 authorization、schema validation 或 execution。
 
-所有工具调用都进入同一状态记录与历史上下文通道，不按工具类型隐藏。通话卡片、语音和表情包消息是业务输出，不能替代调用记录。工具意图提出时创建批次状态，执行前被参数或授权校验拒绝的调用也保留失败状态。通话请求成功后停止模型续轮属于等待外部动作，canonical 提交仍保存已完成的工具记录；真实用户取消和 supersede 继续服从原有提交 fence。
+工具进入同一状态记录通道。工具意图提出时创建批次状态，参数或授权校验拒绝也保留失败状态。通话卡片、语音和表情包是独立的业务消息。普通单聊继续使用已提交工具记录构造历史。通话请求成功后停止模型续轮属于等待外部动作，canonical 提交仍保存已完成的工具记录；真实用户取消和 supersede 继续服从原有提交 fence。
 
 ## 11. Streaming 与 persistence
 
@@ -220,6 +220,10 @@ timeline refresh
 Group Chat 属于 Chat，但拥有独立的 speaker planning、持久 task、CAS claim、append 与 termination application flow。
 
 群聊复用 Chat 的 message semantics 和 Agent Runtime adapter，不复制第二套通用 reply engine。群聊是否允许工具或某种 transport 由明确 capability / policy 决定，不由 presentation theme 推断。
+
+每个群成员发言任务拥有独立 run。工具调用参数、结果正文和观察附图由本次 run 提供给同一成员的模型续轮。群聊持久时间线只保存工具批次展示和用量。成员首轮历史、管理员调度、群摘要的原文来源、跨会话群背景和退出快照均跳过工具记录，包括旧版已经落库的工具记录。公开发言及已发送的图片、语音、表情包仍进入各自的业务消息投影。
+
+群成员的工具授权由当前角色的开关、单项授权、主理身份、记忆参与、服务商及各业务前置条件决定。内置注册覆盖群管理、联网与下载、图片／表情／语音／引用、代码作品、协议、朋友圈、账本、应用设置、邮件、记忆、聊天／摘要／通话历史；主理还可按授权使用手机环境、设备控制、日程和一起听相关工具。MCP 只向当前成员开放其已授权的服务和工具。群聊禁止发起视频通话，一起听的发起操作在群聊执行时明确拒绝。
 
 ## 14. Delivery
 

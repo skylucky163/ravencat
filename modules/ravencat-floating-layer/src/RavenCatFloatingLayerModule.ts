@@ -35,18 +35,6 @@ export type RavenCatTogetherListeningPresentation = {
   userAvatar: string | null;
 };
 
-export type RavenCatSendMessageEvent = {
-  text: string;
-  correlationId: string;
-  source: 'floating-panel';
-};
-
-export type RavenCatCaptureScreenRequestEvent = {
-  text: string;
-  correlationId: string;
-  source: 'floating-panel-shot';
-};
-
 /** 原生聊天 viewport 实际展示的持久消息身份。 */
 export type RavenCatConversationDisplayedEvent = {
   sessionId: string;
@@ -63,23 +51,12 @@ export type RavenCatCompanionWakeReason =
   | 'task_reminder'
   | 'user_idle';
 
-export type RavenCatCompanionWakeEvent = {
-  wakeReason: RavenCatCompanionWakeReason;
-  source:
-    | 'companion-service'
-    | 'companion-service-restart'
-    | 'companion-service-pending'
-    | 'alarm-manager'
-    | 'work-manager';
-  eventId: string;
-  createdAtEpochMs: number;
-  scheduleRevision?: number;
-  hostAIId?: string | null;
-  triggerKind?: 'ai_schedule' | null;
-  expectedRemindAtEpochMs?: number | null;
-  projectionToken?: string | null;
-  deliveryEventId?: string | null;
-};
+type RavenCatCompanionWakeSource =
+  | 'companion-service'
+  | 'companion-service-restart'
+  | 'companion-service-pending'
+  | 'alarm-manager'
+  | 'work-manager';
 
 /**
  * Companion 一次 wake 执行宿主的收口结果。
@@ -129,13 +106,11 @@ export type RavenCatNativeHealth = {
   companionSchedulerActive: boolean;
   companionSchedulerDriver: RavenCatCompanionSchedulerDriver;
   companionWakeTimerActive: boolean;
-  bridgeConnected: boolean;
-  eventListenerConnected: boolean;
   companionWakeScheduled: boolean;
   nextCompanionWakeAtEpochMs: number;
   lastNativeWakeAtEpochMs: number;
   lastNativeWakeReason?: RavenCatCompanionWakeReason | null;
-  lastNativeWakeSource?: RavenCatCompanionWakeEvent['source'] | null;
+  lastNativeWakeSource?: RavenCatCompanionWakeSource | null;
   lastNativeWakeBridgeConnected: boolean;
   lastHeadlessTaskStartAtEpochMs: number;
   lastHeadlessTaskStartAccepted: boolean;
@@ -150,8 +125,6 @@ export type RavenCatNativeHealth = {
   lastCompanionExecutionDeliveryEventId?: string | null;
   /** 收口时执行期前台是否真实建立（而不是「start 请求已投递」）。 */
   lastCompanionExecutionForegroundRunning: boolean;
-  pendingNativeWakeCount: number;
-  lastPendingWakeAtEpochMs: number;
 };
 
 
@@ -173,7 +146,6 @@ export type RavenCatBubbleSkin = {
   uri?: string | null;
   dockedUri?: string | null;
   dockedMimeType?: RavenCatBubbleSkin['mimeType'] | null;
-  hasDockedAsset: boolean;
   selected: boolean;
   sizeDp: number;
 };
@@ -219,9 +191,6 @@ export type RavenCatEventSubscription = {
 
 type RavenCatFloatingLayerEvents = {
   onConversationRefresh: () => void;
-  onSendMessage: (event: RavenCatSendMessageEvent) => void;
-  onCaptureScreenRequest: (event: RavenCatCaptureScreenRequestEvent) => void;
-  onCompanionWake: (event: RavenCatCompanionWakeEvent) => void;
   onCompanionExecutionCancel: (event: RavenCatCompanionExecutionCancelEvent) => void;
   onConversationDisplayed: (event: RavenCatConversationDisplayedEvent) => void;
 };
@@ -236,11 +205,11 @@ declare class RavenCatFloatingLayerModule extends NativeModule {
   requestIgnoreBatteryOptimizations(): Promise<void>;
   getBubbleSkins(): Promise<RavenCatBubbleSkin[]>;
   setBubbleSize(id: string, sizeDp: number): Promise<RavenCatBubbleSkin>;
-  importBubbleSkin(payload: ImportRavenCatBubbleSkinPayload): Promise<RavenCatBubbleSkin>;
-  updateBubbleSkinImage(payload: UpdateRavenCatBubbleSkinImagePayload): Promise<RavenCatBubbleSkin>;
-  renameBubbleSkin(payload: { id: string; name: string }): Promise<RavenCatBubbleSkin>;
+  importBubbleSkin(payload: ImportRavenCatBubbleSkinPayload): Promise<void>;
+  updateBubbleSkinImage(payload: UpdateRavenCatBubbleSkinImagePayload): Promise<void>;
+  renameBubbleSkin(payload: { id: string; name: string }): Promise<void>;
   deleteBubbleSkin(id: string): Promise<void>;
-  selectBubbleSkin(id: string): Promise<RavenCatBubbleSkin>;
+  selectBubbleSkin(id: string): Promise<void>;
   getBubbleSkinBackupSource(): Promise<RavenCatBubbleSkinBackupSource>;
   restoreBubbleSkinBackupSettings(settingsJson: string): Promise<void>;
   validateBubbleSkinBackupSettings(settingsJson: string, rootUri: string): Promise<void>;
@@ -268,9 +237,6 @@ declare class RavenCatFloatingLayerModule extends NativeModule {
     succeeded: boolean;
     error?: string | null;
   }): Promise<void>;
-  expand(): Promise<void>;
-  collapse(): Promise<void>;
-  restoreAfterScreenCapture(): Promise<void>;
   completeScreenCaptureVisibility(payload: {
     correlationId: string;
     succeeded: boolean;
@@ -326,17 +292,17 @@ export function setBubbleSize(id: string, sizeDp: number): Promise<RavenCatBubbl
 
 export function importBubbleSkin(
   payload: ImportRavenCatBubbleSkinPayload
-): Promise<RavenCatBubbleSkin> {
+): Promise<void> {
   return RavenCatFloatingLayer.importBubbleSkin(payload);
 }
 
 export function renameBubbleSkin(
   payload: { id: string; name: string }
-): Promise<RavenCatBubbleSkin> {
+): Promise<void> {
   return RavenCatFloatingLayer.renameBubbleSkin(payload);
 }
 
-export function updateBubbleSkinImage(payload: UpdateRavenCatBubbleSkinImagePayload): Promise<RavenCatBubbleSkin> {
+export function updateBubbleSkinImage(payload: UpdateRavenCatBubbleSkinImagePayload): Promise<void> {
   return RavenCatFloatingLayer.updateBubbleSkinImage(payload);
 }
 
@@ -344,7 +310,7 @@ export function deleteBubbleSkin(id: string): Promise<void> {
   return RavenCatFloatingLayer.deleteBubbleSkin(id);
 }
 
-export function selectBubbleSkin(id: string): Promise<RavenCatBubbleSkin> {
+export function selectBubbleSkin(id: string): Promise<void> {
   return RavenCatFloatingLayer.selectBubbleSkin(id);
 }
 
@@ -436,18 +402,6 @@ export function recordFloatingMessageTaskCompletion(payload: {
   return RavenCatFloatingLayer.recordFloatingMessageTaskCompletion(payload);
 }
 
-export function expand(): Promise<void> {
-  return RavenCatFloatingLayer.expand();
-}
-
-export function collapse(): Promise<void> {
-  return RavenCatFloatingLayer.collapse();
-}
-
-export function restoreAfterScreenCapture(): Promise<void> {
-  return RavenCatFloatingLayer.restoreAfterScreenCapture();
-}
-
 export function completeScreenCaptureVisibility(payload: {
   correlationId: string;
   succeeded: boolean;
@@ -493,24 +447,6 @@ export function updateTogetherListeningPresentation(
 
 export function clearTogetherListeningPresentation(activityId?: string | null): Promise<void> {
   return RavenCatFloatingLayer.clearTogetherListeningPresentation(activityId ?? null);
-}
-
-export function addSendMessageListener(
-  listener: (event: RavenCatSendMessageEvent) => void,
-): RavenCatEventSubscription {
-  return emitter.addListener('onSendMessage', listener);
-}
-
-export function addCaptureScreenRequestListener(
-  listener: (event: RavenCatCaptureScreenRequestEvent) => void,
-): RavenCatEventSubscription {
-  return emitter.addListener('onCaptureScreenRequest', listener);
-}
-
-export function addCompanionWakeListener(
-  listener: (event: RavenCatCompanionWakeEvent) => void,
-): RavenCatEventSubscription {
-  return emitter.addListener('onCompanionWake', listener);
 }
 
 /** execution host 超时收口时向 runner 请求取消当前 delivery 的事件。 */

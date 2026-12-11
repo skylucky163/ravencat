@@ -15,9 +15,7 @@ internal object NotificationResponseEvents {
 }
 
 /**
- * 通知动作广播入口。来电 open/accept 已改为直连 IncomingCallActivity 的
- * Activity PendingIntent，不再经过本 Receiver 启动界面（Android 12+ notification
- * trampoline 禁令）；本 Receiver 继续服务消息通知与来电 reject 的无 UI 路径。
+ * 通知动作广播入口。用户打开页面使用直接 Activity PendingIntent，广播消费无界面动作。
  */
 class NotificationActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
@@ -75,10 +73,6 @@ class NotificationActionReceiver : BroadcastReceiver() {
       if (notificationAction == "reject") {
         // 拒接保持无 UI Headless 路径，不启动界面。
         NotificationResponseDispatcher.recordCallAction(appContext, response)
-      } else {
-        // 新版来电通知的 open/accept 已直连 IncomingCallActivity；这里只兜底升级前
-        // 遗留通知的广播，仅记录 response 等 Host 消费，不再 startActivity。
-        NotificationResponseDispatcher.recordForApp(appContext, response)
       }
       return
     }

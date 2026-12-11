@@ -2,7 +2,7 @@ import type { SearchSettings, SearchSettingsChange } from './SearchSettings';
 
 export interface SearchSettingsRepository {
   read(): Promise<SearchSettings>;
-  change(change: SearchSettingsChange): Promise<SearchSettings>;
+  change(change: SearchSettingsChange): Promise<void>;
 }
 
 export interface SearchCredentialStore {

@@ -132,6 +132,11 @@ const MEDIA_ASSET_LEGACY_REFERENCE_QUERY = `
     AND tree.key IN ('mediaAssetId', 'thumbnailMediaAssetId')
     AND TRIM(CAST(tree.value AS TEXT)) <> ''
   UNION ALL
+   SELECT CAST(tree.value AS TEXT), 'chat_favorite', g.id, 'chat_favorite_groups.items_json:' || tree.fullkey
+   FROM chat_favorite_groups g, json_tree(g.items_json) AS tree
+   WHERE tree.type = 'text' AND tree.key IN ('mediaAssetId', 'thumbnailMediaAssetId')
+     AND TRIM(CAST(tree.value AS TEXT)) <> ''
+   UNION ALL
   SELECT CAST(tree.value AS TEXT),
          CASE
            WHEN tree.key = 'thumbnailMediaAssetId' THEN 'chat_thumbnail'
@@ -295,6 +300,11 @@ const MEDIA_ASSET_CANDIDATE_UNREFERENCED_QUERY = `
             AND tree.key IN ('mediaAssetId', 'thumbnailMediaAssetId')
             AND TRIM(CAST(tree.value AS TEXT)) = candidate.asset_id
         )
+     AND NOT EXISTS (
+           SELECT 1 FROM chat_favorite_groups g, json_tree(g.items_json) AS tree
+           WHERE tree.type = 'text' AND tree.key IN ('mediaAssetId', 'thumbnailMediaAssetId')
+             AND TRIM(CAST(tree.value AS TEXT)) = candidate.asset_id
+         )
     AND NOT EXISTS (
           SELECT 1 FROM chat_reply_versions, json_tree(chat_reply_versions.snapshot_json) AS tree
           WHERE tree.type = 'text'

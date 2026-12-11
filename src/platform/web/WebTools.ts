@@ -18,13 +18,13 @@ export interface WebSearchOptions {
   includeImages: boolean;
 }
 
-export interface WebPageOptions {
+interface WebPageOptions {
   startChar?: number;
   find?: string;
   documentVersion?: string;
 }
 
-export interface WebSearchResult {
+interface WebSearchResult {
   query: string;
   source: string;
   engine: WebSearchEngine;
@@ -34,7 +34,7 @@ export interface WebSearchResult {
   images?: { url: string; description: string; sourceUrl?: string }[];
 }
 
-export interface WebPage {
+interface WebPage {
   url: string;
   title: string;
   contentType: string;
@@ -48,7 +48,7 @@ export interface WebPage {
   links: { title: string; url: string }[];
 }
 
-export interface WebDownload {
+interface WebDownload {
   url: string;
   uri: string;
   fileName: string;

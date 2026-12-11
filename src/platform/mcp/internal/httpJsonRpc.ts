@@ -11,9 +11,6 @@ import type {
 /** JSON-RPC 标准错误码：Method not found（Server 不实现请求的方法）。 */
 export const JSON_RPC_ERROR_METHOD_NOT_FOUND = -32601;
 
-/** MCP 2026-07-28 规范保留错误码：UnsupportedProtocolVersionError。 */
-export const JSON_RPC_ERROR_UNSUPPORTED_PROTOCOL_VERSION = -32022;
-
 /** tools/list 分页、响应体上限与默认超时的共用默认值。 */
 export const MCP_TOOLS_LIST_DEFAULTS = {
   maxListPages: 20,
@@ -569,14 +566,7 @@ export async function listAllMcpTools(
       );
     }
     const response = await options.requestPage(cursor, options.signal);
-    const result = requireResultObject(response, 'tools/list');
-    if (options.requireCompleteResult) {
-      requireCompleteMcpResult(result, 'tools/list');
-    }
-    const pageTools = result.tools;
-    if (!Array.isArray(pageTools)) {
-      throw new McpClientError('PROTOCOL_ERROR', 'tools/list 响应缺少 tools 数组');
-    }
+    const { result, pageTools } = readMcpToolsPage(response, options.requireCompleteResult);
     for (const value of pageTools) {
       if (!value || typeof value !== 'object' || Array.isArray(value)) {
         throw new McpClientError('PROTOCOL_ERROR', 'tools/list 响应包含非法工具项');
@@ -627,6 +617,17 @@ export async function listAllMcpTools(
   } while (true);
 
   return { tools, nextCursor: null };
+}
+
+/** 只读探测与列表分页共用同一页响应的协议边界。 */
+export function readMcpToolsPage(response: McpJsonRpcResponse, requireComplete: boolean) {
+  const result = requireResultObject(response, 'tools/list');
+  if (requireComplete) requireCompleteMcpResult(result, 'tools/list');
+  const pageTools = result.tools;
+  if (!Array.isArray(pageTools)) {
+    throw new McpClientError('PROTOCOL_ERROR', 'tools/list 响应缺少 tools 数组');
+  }
+  return { result, pageTools };
 }
 
 interface McpHeaderParameterDescriptor {

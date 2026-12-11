@@ -167,39 +167,31 @@ assert.deepEqual(
 assert.deepEqual(capturedRuntimeRequest.resolveVisibleToolNames(), ['built_in', 'open_tool_package', 'mcp_list_tools', 'mcp_call_tool']);
 assert.deepEqual(capturedModelInstructions, { catalog: '固定工具目录' });
 assert.equal(disposeCount, 1, '成功后必须释放 MCP lifecycle');
-await assert.rejects(
-  assembly.cancelHostAgentRun({ runId: 'success' }),
-  /not active/,
-  '成功后不得残留 active runtime',
-);
 
 await assert.rejects(
   assembly.runHostAgent(createSyntheticRequest('failure', 'fail')),
   /synthetic failure/,
 );
 assert.equal(disposeCount, 2, '失败后必须释放 MCP lifecycle');
-await assert.rejects(
-  assembly.cancelHostAgentRun({ runId: 'failure' }),
-  /not active/,
-  '失败后不得残留 active runtime',
-);
 
-const pendingExecution = assembly.runHostAgent(createSyntheticRequest('cancelled', 'pending'));
+const cancelController = new AbortController();
+const pendingExecution = assembly.runHostAgent({
+  ...createSyntheticRequest('cancelled', 'pending'),
+  signal: cancelController.signal,
+});
 while (pendingRuntime === null) {
   await Promise.resolve();
 }
-const cancelled = await assembly.cancelHostAgentRun({ runId: 'cancelled' });
-assert.equal(cancelled.terminalCode, 'CANCELLED_BY_USER');
+cancelController.abort('CANCELLED_BY_USER');
 assert.equal((await pendingExecution).terminalCode, 'CANCELLED_BY_USER');
 assert.equal(disposeCount, 3, '取消后必须释放 MCP lifecycle');
 assert.equal(releasedToolRuns.length, 3, '成功、失败、取消都必须释放 Tool 的临时查询队列');
-await assert.rejects(
-  assembly.cancelHostAgentRun({ runId: 'cancelled' }),
-  /not active/,
-  '取消后不得残留 active runtime',
-);
 
 assert.equal(registryCreations, 3, '每次 Host run 必须且只能创建一个 Built-in Registry');
+for (const runId of ['success', 'failure', 'cancelled']) {
+  assert.equal((await assembly.runHostAgent(createSyntheticRequest(runId))).terminalCode, 'COMPLETED',
+    '终态后应能再次使用相同 runId');
+}
 for (const stage of ['registry', 'direct', 'mcp']) {
   const gate = { started: deferred(), release: deferred() };
   preparationGate = stage === 'registry' ? gate : null;

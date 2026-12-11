@@ -10,6 +10,7 @@ import android.graphics.Color
 internal object NotificationChannelRegistry {
   const val MESSAGE_CHANNEL_ID = "ai_reply_v3_native"
   const val INCOMING_CALL_CHANNEL_ID = "ai_incoming_calls_v2_native"
+  const val INCOMING_CALL_BANNER_CHANNEL_ID = "ai_incoming_call_banner_v1"
   const val TOGETHER_LISTENING_CHANNEL_ID = "together_listening_live_v1"
   const val MESSAGE_GROUP_ID = "kimiphone_messages"
   val vibrationPattern = longArrayOf(250L, 200L, 250L, 200L)
@@ -50,6 +51,20 @@ internal object NotificationChannelRegistry {
         enableLights(true)
         lightColor = Color.rgb(58, 155, 239)
         setShowBadge(true)
+      },
+    )
+    manager.createNotificationChannel(
+      NotificationChannel(
+        INCOMING_CALL_BANNER_CHANNEL_ID,
+        "AI 来电横幅",
+        NotificationManager.IMPORTANCE_HIGH,
+      ).apply {
+        description = "RavenCat 在后台时的来电提示"
+        group = MESSAGE_GROUP_ID
+        setLockscreenVisibility(Notification.VISIBILITY_PRIVATE)
+        setSound(null, null)
+        enableVibration(false)
+        setShowBadge(false)
       },
     )
     manager.createNotificationChannel(

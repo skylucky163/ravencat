@@ -35,8 +35,6 @@ export function CategoryList({ expenseGroups, incomeGroups, onRecordLongPress, m
               category={group.category}
               type="expense"
               total={group.total}
-              percentage={group.percentage}
-              count={group.count}
               color={group.color}
               records={group.records}
               onRecordLongPress={onRecordLongPress}
@@ -61,8 +59,6 @@ export function CategoryList({ expenseGroups, incomeGroups, onRecordLongPress, m
               category={group.category}
               type="income"
               total={group.total}
-              percentage={group.percentage}
-              count={group.count}
               color={group.color}
               records={group.records}
               onRecordLongPress={onRecordLongPress}

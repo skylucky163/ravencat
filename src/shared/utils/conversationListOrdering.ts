@@ -51,7 +51,7 @@ function toTimestamp(value?: string | null): number | null {
 }
 
 /** 普通区排序时间：只认真实消息活动，没有可见消息时回落到创建时间。 */
-export function resolveNormalOrderingTime(key: ConversationOrderingKey): number {
+function resolveNormalOrderingTime(key: ConversationOrderingKey): number {
   return toTimestamp(key.lastActivityAt) ?? toTimestamp(key.createdAt) ?? 0;
 }
 
@@ -59,7 +59,7 @@ export function resolveNormalOrderingTime(key: ConversationOrderingKey): number 
  * 置顶区排序时间：真实消息活动与「最近置顶时刻」取较晚者。
  * 于是刚置顶立刻到顶部，之后的新消息又能重新洗牌。
  */
-export function resolvePinnedOrderingTime(key: ConversationOrderingKey): number {
+function resolvePinnedOrderingTime(key: ConversationOrderingKey): number {
   return Math.max(
     resolveNormalOrderingTime(key),
     toTimestamp(key.pinnedAt) ?? 0,
@@ -67,11 +67,11 @@ export function resolvePinnedOrderingTime(key: ConversationOrderingKey): number 
 }
 
 /** 按分区取排序时间：pinned 用置顶区规则，普通会话绝不参考 pinnedAt。 */
-export function resolveConversationOrderingTime(key: ConversationOrderingKey): number {
+function resolveConversationOrderingTime(key: ConversationOrderingKey): number {
   return key.isPinned ? resolvePinnedOrderingTime(key) : resolveNormalOrderingTime(key);
 }
 
-export function compareConversationOrdering(
+function compareConversationOrdering(
   left: ConversationOrderingKey,
   right: ConversationOrderingKey,
 ): number {

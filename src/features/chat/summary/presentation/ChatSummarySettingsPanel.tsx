@@ -5,7 +5,7 @@ import { AppTextInput, ToggleField, showAppDialog } from '@shared/ui';
 import { AutoSaveErrors } from '@shared/ui/AutoSaveErrors';
 import { useAutoSaveDraft } from '@shared/ui/useAutoSaveDraft';
 import { ThemedSurface, useTheme, useThemedStyles } from '@shared/theme';
-import type { ChatSummarySettings, ChatSummarySettingsPatch } from '../domain/ChatSummaryRepository';
+import { hasChatSummaryFixedStart, type ChatSummarySettings, type ChatSummarySettingsPatch } from '../domain/ChatSummaryRepository';
 import { createChatSummaryStyles } from './chatSummaryStyles';
 
 export interface ChatSummarySettingsEditor { flush(): Promise<boolean> }
@@ -71,11 +71,11 @@ export default forwardRef<ChatSummarySettingsEditor, {
       {thresholdEditor.errors.trigger && <Text style={styles.danger}>{thresholdEditor.errors.trigger}</Text>}
     </>}
     <ToggleField layout="inline" rowStyle={styles.switchRow} label="开启一级摘要"
-      value={settings.generationEnabled} disabled={busy || settings.fixedMessageId !== null}
+      value={settings.generationEnabled} disabled={busy || hasChatSummaryFixedStart(settings)}
       onValueChange={(generationEnabled) => { void saveSwitch({ generationEnabled }); }}>
       <View style={styles.rowText}>
         <Text style={styles.body}>开启一级摘要</Text>
-        <Text style={styles.subtitle}>{settings.fixedMessageId !== null
+        <Text style={styles.subtitle}>{hasChatSummaryFixedStart(settings)
           ? '已固定消息起点，一级摘要暂停生成；取消固定后需手动开启，从原进度继续。'
           : group ? '按整理条数与处理进度自动归纳聊天，关闭后仅保留近期消息窗口。'
             : '保留单聊注入条数的近期原文，更早的聊天与通话按批次归纳；摘要与对应原文成功后交接。'}</Text>

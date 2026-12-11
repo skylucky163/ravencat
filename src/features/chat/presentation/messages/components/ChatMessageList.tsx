@@ -42,7 +42,6 @@ import {
   type ResolvedMessageAIIdentity,
   type MessageTranslationBlock,
 } from './chatMessageRenderUtils';
-import { createLayoutProbeCellRenderer } from '../MessageBubble/layoutProbe';
 import {
   buildTogetherListeningActivityCardViewModel,
   parseTogetherListeningMessageMetadata,
@@ -60,10 +59,7 @@ import {
   renderedItemContainsMessageId,
   segmentContiguousAgentActions,
 } from './chatActionGrouping';
-import {
-  computeRunTailFlagsForTimeline,
-  resolvePresentationRunIdentity,
-} from './chatPresentationRun';
+import { computeRunTailFlagsForTimeline } from './chatPresentationRun';
 import { createMessageListStyles } from './chatStyles';
 import { useAgentTransientTimeline } from './useAgentTransientTimeline';
 import {
@@ -155,6 +151,7 @@ interface ChatMessageListProps {
    * @param msg - 被长按的消息对象
    */
   onMessageLongPress?: (msg: ChatMessage, position: { x: number; y: number }) => void;
+  onTurnLongPress?: (runId: string, position: { x: number; y: number }) => void;
   onShareMessage?: (messageId: number) => void;
   shareableMessageKeys?: ReadonlySet<string>;
 
@@ -308,6 +305,7 @@ function ChatMessageList({
   userName,
   showAssistantName = false,
   onMessageLongPress,
+  onTurnLongPress,
   onShareMessage,
   shareableMessageKeys,
   onOpenAssistantProfile,
@@ -342,15 +340,16 @@ function ChatMessageList({
     messages,
   );
   const activeRewriteId = regeneration?.activeRunId;
-  // 已到达的新回复与原版退出同帧呈现；等待模型或只有思考时保留原气泡。
+  // 点击重写即整轮退出时间线，原回复如同不存在；失败由持久 owner 恢复原版。
+  const hiddenRunId = regeneration?.sourceRunId ?? null;
+  const timelineMessages = useMemo(() => completeTimelineMessages.filter((message) =>
+    !hiddenRunId || message.turnRunId !== hiddenRunId || message.turnItemIndex == null
+  ), [completeTimelineMessages, hiddenRunId]);
+  // 新正文到达后淡入接替原位置；只有思考或等待宿主时不制造交接动画。
   const hasNewReply = Boolean(activeRewriteId && completeTimelineMessages.some(message =>
     message.turnRunId === activeRewriteId && message.senderType === 'assistant'
     && (message.text.trim() || getMessageSticker(message) || getMessageVoice(message))
   ));
-  const hiddenRunId = hasNewReply ? regeneration?.sourceRunId : null;
-  const timelineMessages = useMemo(() => completeTimelineMessages.filter((message) =>
-    !hiddenRunId || message.turnRunId !== hiddenRunId || message.turnItemIndex == null
-  ), [completeTimelineMessages, hiddenRunId]);
   const versionedRunIds = regeneration?.versionedRunIds;
   const latestReplyRunId = versionedRunIds?.length
     ? timelineMessages.findLast(message => message.senderType === 'assistant')?.turnRunId
@@ -588,12 +587,11 @@ function ChatMessageList({
         voice,
         resolvedAIIdentity,
         bubbleRenderState,
-        translation: translations[msg.id] || null,
+        translation: translations[msg.id]?.originalText === undefined || translations[msg.id].originalText === msg.text
+          ? translations[msg.id] ?? null : null,
         processCard,
         togetherListeningCard,
         isAssistantOutputTail: actionGroup ? false : tailFlags?.isAssistantOutputTail ?? false,
-        isRunTail: tailFlags?.isRunTail ?? false,
-        presentationRunKey: actionGroup?.runKey ?? resolvePresentationRunIdentity(msg).key,
         key,
       };
       const cachedItem = renderedItemCacheRef.current.get(key);
@@ -756,6 +754,7 @@ function ChatMessageList({
           isVoiceTranscriptExpanded={expandedVoiceTranscriptIds.has(item.msg.id)}
           onOpenAssistantProfile={onOpenAssistantProfile}
           onMessageLongPress={onMessageLongPress}
+          onTurnLongPress={onTurnLongPress}
           onShareMessage={canShare ? onShareMessage : undefined}
           onRetryMessage={onRetryMessage}
           onHideTranslation={onHideTranslation}
@@ -781,6 +780,7 @@ function ChatMessageList({
       selectionKeyForItem,
       expandedVoiceTranscriptIds,
       onMessageLongPress,
+      onTurnLongPress,
       onShareMessage,
       shareableMessageKeys,
       interactionProfile.showAssistantInlineActions,
@@ -811,33 +811,6 @@ function ChatMessageList({
   const listData = useMemo<ChatListItem[]>(() => showPaperNoteFooter
     ? [...renderedData, paperNoteFooter]
     : renderedData, [renderedData, showPaperNoteFooter, paperNoteFooter]);
-
-  // 开发态布局探针：FlashList 自己测量并缓存 cell 尺寸（`dist/recyclerview/ViewHolder.js`），
-  // 只有通过 `CellRendererComponent` 才能拿到 cell 这一层的真实 onLayout（它的 y 就是消息在
-  // 列表内容里的偏移）。`createLayoutProbeCellRenderer` 在探针关闭时返回 undefined，
-  // FlashList 于是使用默认容器，渲染树与生产完全一致。
-  //
-  // data 走 ref 而不是 effect 同步：cell 的首次 onLayout 与本次 commit 同批到达，
-  // 用 effect 会晚一帧，把 index 解析成上一条消息。
-  const probeDataRef = useRef(renderedData);
-  probeDataRef.current = renderedData;
-  const resolveProbeIdentity = useCallback((index: number) => {
-    const item = probeDataRef.current[index];
-    if (!item) {
-      return undefined;
-    }
-    return {
-      messageId: item.msg.id,
-      senderType: item.msg.senderType,
-      isMe: item.msg.isMe,
-      themeId: theme.id,
-      presentationRunKey: item.presentationRunKey ?? null,
-    };
-  }, [theme.id]);
-  const probeCellRenderer = useMemo(
-    () => createLayoutProbeCellRenderer(resolveProbeIdentity),
-    [resolveProbeIdentity]
-  );
 
   /**
    * 内容高度不足以产生滚动时的补页。
@@ -888,7 +861,8 @@ function ChatMessageList({
     [requestBottomFollow, requestBootstrapPageIfContentTooShort]
   );
 
-  if (!timelineMessages.length) {
+  // 召唤会话唯一内容可能正在重写：隐藏期间保留空列表而不是闪现空会话占位。
+  if (!timelineMessages.length && !hiddenRunId) {
     if (interactionProfile.emptyStateSurface === 'official-replica') {
       return (
         <Pressable style={styles.officialReplicaEmptyContainer} onPress={onDismissInputSurface}>
@@ -925,7 +899,6 @@ function ChatMessageList({
             renderItem={renderItem}
             keyExtractor={keyExtractor}
             getItemType={getChatListItemType}
-            CellRendererComponent={probeCellRenderer}
             renderScrollComponent={TextSelectionScrollView}
             nestedScrollEnabled
             scrollEnabled={isListScrollEnabled}

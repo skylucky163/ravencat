@@ -1,6 +1,6 @@
 /** Host 组合各设置 owner；工具分包不改变业务数据所有权或媒体视觉链路。 */
 import { Dimensions } from 'react-native';
-import { Asset } from 'expo-asset';
+import { resolveBundledImageUri } from '@platform/device';
 import { DEFAULT_MOMENTS_COVER_SOURCE } from '@features/moments';
 import { getGroupAvatarForAssistant } from '@features/chat';
 import {
@@ -114,14 +114,14 @@ async function showSelection(selection: { mediaAssetId: string | null; legacyUri
 const emptyParameters = { type: 'object', properties: {}, additionalProperties: false };
 const targetParameters = { type: 'object', properties: agentProperty, additionalProperties: false };
 
-const getUserAvatar = tool<Record<string, never>>('get_user_avatar', '获取并查看当前用户头像，无需参数；沿用当前 AI 的视觉能力。', emptyParameters,
+const getUserAvatar = tool<Record<string, never>>('get_user_avatar', '获取并查看当前用户头像。', emptyParameters,
   async (_input, context) => ViewImageTool.execute({ target: 'user_avatar' }, context));
-const getAIAvatar = tool<TargetInput>('get_ai_avatar', '获取并查看 AI 头像；不填 agent_id 获取自己，填写稳定 agentId 可查看其他 AI 的公开头像。', targetParameters,
+const getAIAvatar = tool<TargetInput>('get_ai_avatar', '获取并查看 AI 的当前头像。不填 agent_id 获取自己，填写 agentId 可查看其他 AI 的头像。', targetParameters,
   async (input, context) => {
     const target = await targetFor(context, input.agent_id, 'avatar_read');
     return ViewImageTool.execute({ target: 'assistant_avatar', selector: target.agentId }, context);
   });
-const getGroupAvatar = tool<{ group_id?: string }>('get_group_avatar', '获取并查看群聊头像。群聊中省略 group_id 表示当前群；其他场景必须指定群聊 ID。普通 AI 只能查看自己当前仍启用的群成员关系所在群，当前主理 AI 可查看所有群。沿用当前 AI 的视觉能力。',
+const getGroupAvatar = tool<{ group_id?: string }>('get_group_avatar', '获取并查看群聊头像。群聊中省略 group_id 表示当前群；其他场景必须指定群聊 ID。一般只能查看自己当前仍启用的群成员关系所在群，主理 AI 可查看所有群。',
   { type: 'object', properties: { group_id: { type: 'string', minLength: 1, maxLength: 120, description: '群聊身份背景中的 group_id，或跨会话背景中 kind=group 的 conversationId；只有在当前群聊中才可省略。' } }, additionalProperties: false },
   async (input, context) => {
     if (input.group_id === undefined && context.task.type !== 'group_chat_reply') {
@@ -131,11 +131,10 @@ const getGroupAvatar = tool<{ group_id?: string }>('get_group_avatar', '获取�
     const actor = await targetFor(context, undefined, 'avatar_read');
     const selection = await getGroupAvatarForAssistant(groupId, actor.id, actor.isHostAI);
     if (selection.status === 'not_found') return failure('SETTING_TARGET_UNAVAILABLE', '目标群聊不存在或已被删除。');
-    if (selection.status === 'forbidden') return failure('SETTING_ACCESS_DENIED', '普通 AI 只能查看自己当前仍启用的群成员关系所在群的头像。');
+    if (selection.status === 'forbidden') return failure('SETTING_ACCESS_DENIED', '你只能查看自己当前仍启用的群成员关系所在群的头像。');
     let imageUri = selection.avatar ?? undefined;
     if (selection.avatarMediaAssetId === null && selection.avatar === null) {
-      const bundled = await Asset.fromModule(getDefaultGroupAvatarAsset()).downloadAsync();
-      imageUri = bundled.localUri!;
+      imageUri = await resolveBundledImageUri(getDefaultGroupAvatarAsset());
     }
     const result = await viewImageSource({ mediaAssetId: selection.avatarMediaAssetId ?? undefined,
       imageUri, label: `${selection.name}的群头像` }, context);
@@ -144,7 +143,7 @@ const getGroupAvatar = tool<{ group_id?: string }>('get_group_avatar', '获取�
     return { ...result, data: { ...result.data as Record<string, unknown>, ...group },
       modelContent: `${JSON.stringify(group)}\n${result.modelContent}` };
   });
-const getChatBackground = tool<TargetInput>('get_chat_background', `获取并查看单聊实际背景，并说明是独立设置、玻璃主题全局图还是默认绘制。${ownOrHost}`, targetParameters,
+const getChatBackground = tool<TargetInput>('get_chat_background', `获取并查看单聊实际背景。${ownOrHost}`, targetParameters,
   async (input, context) => {
     const target = await targetFor(context, input.agent_id, 'manage');
     const selection = await getWallpaperImageSelection(chatKey(target));
@@ -159,17 +158,17 @@ const getCallBackground = tool<TargetInput>('get_call_background', `获取并查
     const target = await targetFor(context, input.agent_id, 'manage');
     return showSelection(await getCallBackgroundImageSelection(target.id), `${target.name}的通话背景`, 'call', context);
   });
-const getGlobalBackground = tool<Record<string, never>>('get_global_background', '获取并查看玻璃主题全局背景图，无需参数；不切换当前主题。', emptyParameters,
+const getGlobalBackground = tool<Record<string, never>>('get_global_background', '获取并查看玻璃主题全局背景图。', emptyParameters,
   async (_input, context) => {
     await targetFor(context, undefined, 'global');
     return showSelection(await getWallpaperImageSelection('app'), '玻璃主题全局背景', 'global_glass', context);
   });
-const getMomentsCover = tool<Record<string, never>>('get_moments_cover', '获取并查看当前朋友圈（时刻）封面，无需参数。', emptyParameters,
+const getMomentsCover = tool<Record<string, never>>('get_moments_cover', '获取并查看用户的朋友圈（时刻）封面。查看自己的朋友圈封面用 get_own_space_cover。', emptyParameters,
   async (_input, context) => {
     const selection = await getCurrentUserMomentsCoverImageSelection();
     if (selection.mediaAssetId !== null || selection.legacyUri !== null) return showSelection(selection, '朋友圈封面', 'moments_cover', context);
-    const bundled = await Asset.fromModule(DEFAULT_MOMENTS_COVER_SOURCE).downloadAsync();
-    return showSelection({ mediaAssetId: null, legacyUri: bundled.localUri! }, '朋友圈默认封面', 'default_cover', context);
+    const imageUri = await resolveBundledImageUri(DEFAULT_MOMENTS_COVER_SOURCE);
+    return showSelection({ mediaAssetId: null, legacyUri: imageUri }, '朋友圈默认封面', 'default_cover', context);
   });
 
 const setAIAvatar = tool<ImageInput>('set_ai_avatar', `更换或恢复 AI 头像，可自主布置自己的头像。${ownOrHost}${imageInstructions}`, imageParameters(true),
@@ -178,7 +177,7 @@ const setAIAvatar = tool<ImageInput>('set_ai_avatar', `更换或恢复 AI 头像
     const result = await changeAssistantAvatarFromMediaAsset(target.id, selectedImageId(input), context.abortSignal, guardFor(context, target.id));
     return success({ agentId: target.agentId, action: input.action, ...result });
   });
-const setChatBackground = tool<ImageInput>('set_chat_background', `更换或恢复 AI 单聊背景；只修改目标单聊，不修改群聊或全局背景。${ownOrHost}${imageInstructions}`, imageParameters(true),
+const setChatBackground = tool<ImageInput>('set_chat_background', `更换或恢复 AI 单聊背景。${ownOrHost}${imageInstructions}`, imageParameters(true),
   async (input, context) => {
     const target = await targetFor(context, input.agent_id, 'manage');
     const result = await changeWallpaperFromMediaAsset(chatKey(target), { mediaAssetId: selectedImageId(input), aspect: screenAspect(), signal: context.abortSignal }, guardFor(context, target.id));
@@ -200,35 +199,35 @@ const setMomentsCover = tool<ImageInput>('set_moments_cover', `更换或恢复�
     await targetFor(context, undefined, 'global');
     return success({ action: input.action, ...await changeCurrentUserMomentsCoverFromMediaAsset(selectedImageId(input), context.abortSignal, guardFor(context, null)) });
   });
-const setGlobalBackground = tool<ImageInput>('set_global_background', `更换或恢复玻璃主题全局背景图；其他主题下也可保存，不自动切换主题。${imageInstructions}`, imageParameters(false),
+const setGlobalBackground = tool<ImageInput>('set_global_background', `更换或恢复玻璃主题全局背景图。${imageInstructions}`, imageParameters(false),
   async (input, context) => {
     await targetFor(context, undefined, 'global');
     const result = await changeWallpaperFromMediaAsset('app', { mediaAssetId: selectedImageId(input), aspect: screenAspect(), signal: context.abortSignal }, guardFor(context, null));
-    return success({ action: input.action, ...result, message: '已保存玻璃主题背景选择；使用玻璃主题时显示，不改变独立设置的单聊背景。' });
+    return success({ action: input.action, ...result, message: '已保存玻璃主题背景选择。' });
   });
-const setAIName = tool<TargetInput & { name: string }>('set_ai_name', `修改 AI 公开名称，可在权限范围内自主使用，无需逐次向用户确认。${ownOrHost}不修改用户私有昵称、人设或历史消息。`,
+const setAIName = tool<TargetInput & { name: string }>('set_ai_name', `修改 AI 公开名称，自主使用，无需向用户确认。${ownOrHost}不修改用户私有昵称、人设或历史消息。`,
   { type: 'object', properties: { ...agentProperty, name: { type: 'string', minLength: 1, pattern: '\\S', description: '新的公开名称，不能为空。' } }, required: ['name'], additionalProperties: false },
   async (input, context) => {
     const target = await targetFor(context, input.agent_id, 'manage');
     const name = input.name.trim();
     await changeAssistantPublicName(target.id, name, guardFor(context, target.id));
-    return success({ agentId: target.agentId, name, message: '公开名称已保存；用户若设置了私有昵称，其界面仍可能显示昵称。' });
+    return success({ agentId: target.agentId, name, message: '公开名称已保存。' });
   });
 
 const getOwnSpaceCover = tool<Record<string, never>>('get_own_space_cover',
-  '获取并查看自己的 AI 个人空间封面，个人主页与自己的朋友圈顶部共用这张图片，无需参数。自定义封面返回媒体 ID；未设置时查看默认星空图片，默认图片没有媒体 ID。沿用当前 AI 的视觉能力。', emptyParameters,
+  '获取并查看自己的个人空间封面，个人主页与自己的朋友圈顶部共用这张图片。自定义封面返回媒体 ID；未设置时查看默认星空图片，默认图片没有媒体 ID。', emptyParameters,
   async (_input, context) => {
     const selection = await getAssistantSpaceCoverImageSelection(context.task.assistantId);
     if (selection === null) throw new SettingTargetUnavailableError('当前 AI 已不存在。');
     if (selection.mediaAssetId !== null) {
       return showSelection({ ...selection, legacyUri: null }, '自己的 AI 个人空间封面（主页与朋友圈共用）', 'space_cover', context);
     }
-    const bundled = await Asset.fromModule(DEFAULT_ASSISTANT_SPACE_COVER_SOURCE).downloadAsync();
-    return showSelection({ mediaAssetId: null, legacyUri: bundled.localUri! }, '自己的 AI 个人空间默认封面（主页与朋友圈共用）', 'default_space_cover', context);
+    const imageUri = await resolveBundledImageUri(DEFAULT_ASSISTANT_SPACE_COVER_SOURCE);
+    return showSelection({ mediaAssetId: null, legacyUri: imageUri }, '自己的 AI 个人空间默认封面（主页与朋友圈共用）', 'default_space_cover', context);
   });
 
 const setOwnSpaceCover = tool<{ media_asset_id: string }>('set_own_space_cover',
-  '更换自己的 AI 个人空间封面，同时更新个人主页与自己的朋友圈顶部，不修改用户的朋友圈封面。只需传入消息、下载或图片工具提供的 media_asset_id；系统自动居中裁剪为 2:1，不拉伸、不修改原图。可自主使用，无需逐次确认；不确定图片内容时先看图。',
+  '更换自己的 AI 个人空间封面，同时更新个人主页与自己的朋友圈顶部。只需传入消息、下载或图片工具提供的 media_asset_id；系统自动居中裁剪为 2:1。可自主使用，无需逐次确认；不确定图片内容时先看图。',
   { type: 'object', properties: { media_asset_id: { type: 'string', minLength: 1, maxLength: 120, description: '已有图片的媒体 ID。' } },
     required: ['media_asset_id'], additionalProperties: false },
   async (input, context) => {

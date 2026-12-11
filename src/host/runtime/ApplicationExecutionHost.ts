@@ -10,6 +10,8 @@ import { executeHostRelationshipReply } from './ExecuteHostRelationshipReply';
 import { executeCall } from './ExecuteCall';
 import { executeCallNotificationAction } from '../notifications/CallNotificationAction';
 import { executeTogetherListeningNotificationAction } from '../notifications/TogetherListeningNotificationAction';
+import { executeMailReplyFromHost } from './ExecuteMailReply';
+import { executeTogetherListeningDecline } from './ExecuteTogetherListeningDecline';
 
 export interface ApplicationExecutionContext {
   requestId: string;
@@ -33,6 +35,8 @@ export async function executeApplicationRequest(request: ApplicationExecutionReq
       case 'call': await executeCall(data); break;
       case 'call_action': await executeCallNotificationAction(data); break;
       case 'together_action': await executeTogetherListeningNotificationAction(data); break;
+      case 'together_decline': await executeTogetherListeningDecline(data, execution); break;
+      case 'mail': await executeMailReplyFromHost(data, execution); break;
       default: throw new Error(`未知应用执行请求：${request.kind}`);
     }
   } finally {

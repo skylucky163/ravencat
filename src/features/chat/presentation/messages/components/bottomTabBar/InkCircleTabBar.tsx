@@ -48,7 +48,7 @@ function InkCircle({ active, color }: { active: boolean; color: string }) {
   );
 }
 
-export default function InkCircleTabBar({ activeTab, onTabChange, unreadCount = 0 }: BottomTabBarVariantProps) {
+export default function InkCircleTabBar({ activeTab, onTabChange, badgeCounts }: BottomTabBarVariantProps) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const tokens = theme.components.tabBar;
@@ -60,7 +60,7 @@ export default function InkCircleTabBar({ activeTab, onTabChange, unreadCount = 
       <View style={styles.items} role="tablist">
         {TABS.map(tab => {
           const active = activeTab === tab.id;
-          const badgeCount = tab.id === 'ai' ? unreadCount : 0;
+          const badgeCount = badgeCounts[tab.id] ?? 0;
           return (
             <TabBarButton key={tab.id} tab={tab} active={active} badgeCount={badgeCount}
               onPress={() => onTabChange(tab.id)}>

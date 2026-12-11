@@ -144,8 +144,6 @@ export interface StickerRepository {
     stickerIds: readonly string[],
     modelConfigId: string,
   ): Promise<StickerEmbedding[]>;
-  countReadyStickers(): Promise<number>;
-  countValidStickerEmbeddings(context: StickerEmbeddingModelContext): Promise<number>;
   /** ready 且当前模型向量缺失 / stale 的 Sticker，供 embedding worker 领取。 */
   listReadyStickersNeedingEmbedding(
     context: StickerEmbeddingModelContext,

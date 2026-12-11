@@ -101,13 +101,25 @@ const copyChatMessageText = loadTypeScriptModule('src/features/chat/presentation
   '../../../messages/domain/ChatCodeBlock': codeBlock,
 });
 let favoriteTarget;
+const dialogs = [];
+const deletedIds = [];
+const retryDialogs = [];
+const retriedIds = [];
+const deletionDialog = load('src/features/chat/presentation/messages/components/confirmChatMessageDeletion.ts', {
+  '@shared/ui': { showAppDialog: dialog => dialogs.push(dialog) },
+  '../../../messages/application/DeleteChatMessage': { deleteChatMessage: async id => { deletedIds.push(id); return [id]; } },
+  '../../../messages/application/DeleteChatSelection': { deleteChatReplyTurn: async () => [] },
+});
 const stickerSubmissions = [];
 let acceptStickerSubmission = true;
+let fixedContextTarget = null;
+let onFixedContextChanged;
+const fixedContextWrites = [];
 const Detail = load('src/features/chat/presentation/messages/ChatDetail/index.tsx', {
   'react-native': { ...native, Animated: { View: 'AnimatedView' }, ToastAndroid: { show: noop } },
   'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView', useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
   '@features/assistants': { getAssistantDisplayName: () => 'AI' },
-  '@shared/ui': { showAppDialog: noop }, '@shared/theme': themeApi,
+  '@shared/ui': { showAppDialog: dialog => retryDialogs.push(dialog) }, '@shared/theme': themeApi,
   '../components/copyChatMessageText': copyChatMessageText,
   '@features/integrations': {},
   '../components/ChatHeader': component('ChatHeader'),
@@ -130,6 +142,7 @@ const Detail = load('src/features/chat/presentation/messages/ChatDetail/index.ts
   '../components/chatTypes': {},
   '../components/chatStyles': { createChatDetailStyles: () => ({}) },
   './useChatDetail': { useChatDetail: () => ({ messages: [], voiceRecordingState: 'idle',
+    retrySend: async id => { retriedIds.push(id); },
     sendSticker: async sticker => { stickerSubmissions.push({ sticker, direct: true }); return true; },
     sendMessage: async (text, replyTo, attachments, options) => {
       if (!acceptStickerSubmission) return false;
@@ -139,9 +152,11 @@ const Detail = load('src/features/chat/presentation/messages/ChatDetail/index.ts
     },
   }) },
   './useChatTurnExecutionStatus': { useChatTurnExecutionStatus: () => ({ statusText: null, canStop: false }) },
-  './useChatRegeneration': { useChatRegeneration: () => ({ sourceRunId: null, eligibleRunId: 'interrupted-run', versionedRunIds: ['interrupted-run'] }) },
+  './useChatRegeneration': { useChatRegeneration: () => ({ sourceRunId: null, eligibleRunId: 'interrupted-run', eligibleMessageId: 8,
+    versionedRunIds: ['interrupted-run'], replyRunByInputMessageId: {} }) },
+  '../components/useChatReplyTurnActions': { useChatReplyTurnActions: () => ({ speech: [], translationTargets: [] }) },
   '../../../reply/application/CancelChatReply': { cancelChatReply: noop },
-  './useAttachmentDraft': { useAttachmentDraft: () => ({ readyAttachments: [], clearAttachment: noop,
+  './useAttachmentDraft': { useAttachmentDraft: () => ({ readyAttachments: [],
     withAttachmentSubmission: submit => submit([], noop),
   }) },
   '../../../reply/application/RequestUserReply': { requestUserReply: async () => true },
@@ -155,11 +170,12 @@ const Detail = load('src/features/chat/presentation/messages/ChatDetail/index.ts
   '../../../messages/domain/ChatCodeBlock': codeBlock,
   '../../../messages/domain/chatMessageMetadata': metadata,
   '../../../messages/application/AgentTransientTimeline': timeline,
-  '../../../messages/application/DeleteChatMessage': {},
+  '../components/confirmChatMessageDeletion': deletionDialog,
   '../../../messages/application/VoiceMessagePlaybackCoordinator': { voiceMessagePlaybackCoordinator: { stop: noop } },
   '../../../conversation/application/ChatTogetherListeningGateway': { shouldShowTogetherListeningChatEntry: () => false },
-  '../../../summary/application/ChatSummary': { getChatSummarySettings: async () => ({ fixedMessageId: null }) },
-  '../../../summary/application/ChatSummaryRuntime': { subscribeChatSummaryChanged: () => noop },
+  '../../../summary/application/ChatSummary': { getChatFixedContextStartTarget: async () => fixedContextTarget,
+    setFixedChatContextStart: async (sessionId, messageId) => { fixedContextWrites.push([sessionId, messageId]); } },
+  '../../../summary/application/ChatSummaryRuntime': { subscribeChatSummaryChanged: listener => { onFixedContextChanged = listener; return noop; } },
   '../../../summary/domain/ChatContext': { projectChatContextMessage: () => ({ kind: 'dialogue' }) },
   '../../../messages/events/ChatEvents': { setChatEventBus: () => noop },
   '../../shell/ChatTextDraftProvider': { useChatTextDraft: () => ({ text: '', ready: true,
@@ -167,11 +183,35 @@ const Detail = load('src/features/chat/presentation/messages/ChatDetail/index.ts
   }) },
 }).default;
 let detail;
-const detailProps = { session: { id: 'single' }, currentUser: { name: '用户' }, aiAssistants: [] };
+const openedMemorySpaces = [];
+const detailProps = { session: { id: 'single' }, currentUser: { name: '用户' }, aiAssistants: [],
+  aiAssistant: { id: 'assistant-1' }, onOpenMemory: id => openedMemorySpaces.push(id) };
 await act(async () => { detail = create(React.createElement(Detail, detailProps)); });
+const requestRetry = detail.root.findByType('ChatMessageList').props.onRetryMessage;
+await act(async () => requestRetry(119));
+const retryDialog = retryDialogs.shift();
+assert.equal(retryDialog.message, '该消息未发送成功，是否重新发送？');
+await act(async () => retryDialog.buttons.find(button => button.text === '取消').onPress?.());
+assert.deepEqual(retriedIds, [], '点击红点或取消均不重发');
+await act(async () => requestRetry(119));
+await act(async () => retryDialogs.shift().buttons.find(button => button.text === '确认').onPress());
+assert.deepEqual(retriedIds, [119], '确认后只重发对应消息');
+const quickAction = detail.root.findByType('ChatInputArea').props.onMoonKimiQuickActionPress;
+quickAction({ id: 'other' });
+quickAction({ id: 'memory' });
+assert.deepEqual(openedMemorySpaces, ['assistant-1'], 'Moon Kimi 记忆入口只打开当前 AI 的记忆空间');
 const actionButton = label => detail.root.findAllByType('TouchableOpacity').find(node => node.props.accessibilityLabel === label);
+const longPress = message => act(async () => detail.root.findByType('ChatMessageList').props.onMessageLongPress(message, { x: 100, y: 300 }));
+const notice = { id: 120, sessionId: 'single', senderType: 'system', text: '已更改昵称', status: 'sent' };
+await longPress({ ...notice, id: -1 });
+assert.equal(dialogs.length, 0, '临时系统提示不能删除');
+await longPress(notice);
+assert.deepEqual(dialogs[0].buttons.map(button => button.text), ['取消', '删除']);
+assert.deepEqual(deletedIds, [], '长按只请求确认');
+await act(async () => dialogs[0].buttons.find(button => button.text === '删除').onPress());
+assert.deepEqual(deletedIds, [notice.id], '确认后只提交所选系统提示的 ID');
 const openMessage = async message => {
-  await act(async () => detail.root.findByType('ChatMessageList').props.onMessageLongPress(message, { x: 100, y: 300 }));
+  await longPress(message);
   assert.equal(detail.root.findByType('Modal').props.visible, true, '展示正文长按必须打开菜单');
 };
 for (const status of ['streaming', 'sent']) {
@@ -224,6 +264,16 @@ assert.deepEqual(inlineButtons().map(button => button.props.accessibilityLabel),
 await act(async () => inline.update(React.createElement(InlineActions, { text: '' })));
 assert.equal(inline.toJSON(), null, '没有可用操作时不留占位');
 await act(async () => inline.unmount());
+
+// 静默轮的行动步骤没有正文，但已固定时仍可取消。
+fixedContextTarget = { kind: 'turn', runId: 'silent-run' };
+await act(async () => onFixedContextChanged('single'));
+await act(async () => detail.root.findByType('ChatMessageList').props.onTurnLongPress('silent-run', { x: 100, y: 300 }));
+const clearFixed = actionButton('取消固定');
+assert.equal(clearFixed.props.disabled, false);
+await act(async () => clearFixed.props.onPress());
+assert.deepEqual(fixedContextWrites, [['single', null]]);
+
 await act(async () => detail.unmount());
 timeline.clearAgentTransientTimelineRun('interrupted-run', 'single');
 

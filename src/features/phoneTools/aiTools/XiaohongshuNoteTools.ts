@@ -42,21 +42,21 @@ function textField(maxLength: number, description: string): ToolDefinition['para
 }
 
 export const XiaohongshuGetPageTool = stepTool('xiaohongshu_get_page',
-  '只读确认当前前台包名、小红书页面类型、键盘状态、输入字段摘要及可执行步骤。随时可调用，包括失败后；窗口不可靠与页面不匹配分别报告。不会点击，不读取其他应用页面。', noArgs, () => ({ operation: 'get_page' }));
+  '只读确认当前前台包名、小红书页面类型、键盘状态、输入字段摘要及可执行步骤。随时可调用；窗口不可靠与页面不匹配分别报告。', noArgs, () => ({ operation: 'get_page' }));
 export const XiaohongshuEnterPublishingTool = stepTool('xiaohongshu_enter_publishing',
-  '从小红书主页面点击发布入口，只停在从相册选择/写文字的创作菜单，返回实际页面。部分机型与版本适配，不自动执行后续步骤。', noArgs, () => ({ operation: 'enter_publishing' }));
+  '从小红书主页面点击发布入口，只停在从相册选择/写文字的创作菜单，返回实际页面。适配部分机型与版本。', noArgs, () => ({ operation: 'enter_publishing' }));
 export const XiaohongshuOpenTextEntryTool = stepTool('xiaohongshu_open_text_entry',
   '在创作菜单选择写文字，停在写想法/写长文分叉页，返回实际页面。下一步应调用 start_text_note 走文字卡片路线。', noArgs, () => ({ operation: 'open_text_entry' }));
 export const XiaohongshuStartTextNoteTool = stepTool('xiaohongshu_start_text_note',
-  '在写想法/写长文分叉页选择写想法，进入文字卡片输入页。不选择写长文，返回当前页面。', noArgs, () => ({ operation: 'start_text_note' }));
+  '在写想法/写长文分叉页选择写想法，进入文字卡片输入页。返回当前页面。', noArgs, () => ({ operation: 'start_text_note' }));
 export const XiaohongshuSetCardTextTool = stepTool<{ text: string }>('xiaohongshu_set_card_text',
-  '在写想法的文字卡片输入页整体设置卡片文字，保留换行；确认文字后返回页面，不生成卡片、不发布。可重新设置。', textField(300, '卡片文字'), args => ({ operation: 'set_card_text', text: args.text }));
+  '在写想法的文字卡片输入页整体设置卡片文字，保留换行；确认文字后返回页面。可重新设置。', textField(300, '卡片文字'), args => ({ operation: 'set_card_text', text: args.text }));
 export const XiaohongshuSetTitleTool = stepTool<{ text: string }>('xiaohongshu_set_title',
   '在笔记编辑页整体设置标题，确认后返回当前页面。可重新设置。', textField(20, '笔记标题'), args => ({ operation: 'set_title', text: args.text }));
 export const XiaohongshuSetBodyTool = stepTool<{ text: string }>('xiaohongshu_set_body',
   '在笔记编辑页整体替换正文，确认后返回当前页面。应先写正文再加话题；重新写正文会清掉原有话题格式，需要重新添加话题。', textField(500, '笔记正文，话题通过单独工具逐个添加'), args => ({ operation: 'set_body', text: args.text }));
 export const XiaohongshuAddTopicTool = stepTool<{ tag: string }>('xiaohongshu_add_topic',
-  '在笔记编辑页只添加一个精确话题，返回本次结果和当前页面；不批量操作。会覆盖系统剪贴板，不保存或恢复原内容；已存在的同名话题不重复粘贴。',
+  '在笔记编辑页只添加一个精确话题，返回本次结果和当前页面。会覆盖系统剪贴板，不保存或恢复原内容。',
   { type: 'object', properties: { tag: { type: 'string', minLength: 1, maxLength: 20, pattern: '^[^\\s#]+$', description: '单个话题名称，不含 # 或空白，保留大小写' } }, required: ['tag'], additionalProperties: false },
   args => ({ operation: 'add_topic', tag: args.tag }));
 export const XiaohongshuSelectStyleTool = stepTool<{ slot: number }>('xiaohongshu_select_style',
@@ -68,12 +68,12 @@ export const XiaohongshuSetVisibilityTool = stepTool<{ visibility: 'public' | 'p
   { type: 'object', properties: { visibility: { type: 'string', enum: ['public', 'private'] } }, required: ['visibility'], additionalProperties: false },
   args => ({ operation: 'set_visibility', visibility: args.visibility }));
 export const XiaohongshuNextTool = stepTool('xiaohongshu_next',
-  '仅在卡片输入或样式预览页点击一次下一步，返回实际到达的页面；应用可能跳过预览直接进入笔记编辑，必须依据返回页面选择下一步，不重复补点，不会点击发布。', noArgs, () => ({ operation: 'next' }));
+  '仅在卡片输入或样式预览页点击一次下一步，返回实际到达的页面；应用可能跳过预览直接进入笔记编辑，必须依据返回页面选择下一步，不重复补点。', noArgs, () => ({ operation: 'next' }));
 export const XiaohongshuGoBackTool = stepTool('xiaohongshu_go_back',
-  '在小红书创作页面只返回一次，页面未识别时也可显式调用；键盘打开时先收起键盘。返回当前页面；遇到存草稿/不保存返回确认时停下交给用户，不擅自丢弃编辑。不操作其他前台应用。', noArgs, () => ({ operation: 'back' }));
+  '在小红书创作页面只返回一次，页面未识别时也可显式调用；键盘打开时先收起键盘。返回当前页面。', noArgs, () => ({ operation: 'back' }));
 export const XiaohongshuPreparePublishTool = stepTool('xiaohongshu_prepare_publish',
-  '在键盘收起的待发布页只读核对笔记并取得十分钟内有效的一次性 draft_id，不点击发布。可停在这里让用户检查；修改内容或返回后需要重新取得凭据。', noArgs, () => ({ operation: 'prepare_publish' }));
+  '在键盘收起的待发布页只读核对笔记并取得十分钟内有效的一次性 draft_id。修改内容或返回后需要重新取得凭据。', noArgs, () => ({ operation: 'prepare_publish' }));
 export const XiaohongshuPublishPreparedNoteTool = stepTool<{ draft_id: string }>('xiaohongshu_publish_prepared_note',
-  '消费本 AI 的一次性 draft_id，只尝试一次发布。结果不确定时禁止自动重试或重新准备发布，须人工检查。',
+  '消费本 AI 的一次性 draft_id，只尝试一次发布。结果不确定时禁止自动重试或重新准备发布。',
   { type: 'object', properties: { draft_id: { type: 'string', minLength: 1 } }, required: ['draft_id'], additionalProperties: false },
   args => ({ operation: 'publish', draft_id: args.draft_id }));

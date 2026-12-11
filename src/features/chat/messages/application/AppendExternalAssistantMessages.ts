@@ -241,7 +241,7 @@ export async function appendExternalAssistantMessages(
       await groups.updatePreviewInTransaction(transaction, params.sessionId, last.id, previewText, last.createdAt);
       return committed;
     })
-    : await repository.commitMessages({ messages, previewText });
+    : await repository.commitMessages({ messages, previewText, requireDirectChatOpen: true });
 
   const tracksArrival = Boolean(params.aiId && params.aiName && params.delivery !== 'none');
   const messageIds = insertedMessages.map((message) => message.id);

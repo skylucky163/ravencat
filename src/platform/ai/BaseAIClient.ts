@@ -10,6 +10,7 @@ import { getErrorDisplayInfo, redactAIErrorMessage } from './errorMapping';
 import { normalizeAIBaseURL } from './baseUrl';
 import { beginAIHttpCapture } from './HttpExchangeCapture';
 import { buildThinkingParameters } from './reasoning';
+import { countRequestImages, stripVisionImageSourceMetadata, visionRequestImageLimits } from './VisionRequestImages';
 import { OpenAIMessageDecoder, usesLeadingThinkTags, reasoningReplayContract, type AssistantTextResult, type ReasoningCompletionContext } from './OpenAIMessageDecoder';
 import type {
   AIClientConfig,
@@ -31,7 +32,6 @@ import type {
   EmbeddingResponse,
 } from './types';
 
-const maxTokensFieldCache = new Map<string, string>();
 interface DecodedCompletionResponse extends OpenAIChatCompletionResponse {
   extraction: AssistantTextResult;
   parsedToolCalls: ToolCall[];
@@ -58,7 +58,6 @@ function parseHTTPErrorBody(rawText: string): string {
 export class BaseAIClient {
   config: AIClientConfig;
   baseURL: string;
-  private maxTokensFieldName: string;
   private readonly parseThinkTags: boolean;
 
   private reasoningContext(hasToolCalls: boolean): ReasoningCompletionContext {
@@ -68,13 +67,8 @@ export class BaseAIClient {
   constructor(config: AIClientConfig) {
     this.config = { ...config };
 
-    this.baseURL = this.buildBaseURL(this.config.baseURL);
+    this.baseURL = normalizeAIBaseURL(this.config.baseURL);
     this.parseThinkTags = usesLeadingThinkTags(config);
-    this.maxTokensFieldName = getCachedMaxTokensFieldName(this.baseURL, this.config.model);
-  }
-
-  private buildBaseURL(baseURL: string): string {
-    return normalizeAIBaseURL(baseURL);
   }
 
   private buildRequestMessages(
@@ -92,20 +86,28 @@ export class BaseAIClient {
     return requestMessages;
   }
 
-  private buildRequestBody({
+  private async buildRequestBody({
     messages,
     tools,
     toolChoice,
     responseFormat,
     stream = false,
+    signal,
   }: {
     messages: ChatMessage[];
     tools?: ToolDefinition[];
     toolChoice?: 'auto' | 'none' | { type: 'function'; function: { name: string } };
     responseFormat?: ChatOptions['responseFormat'];
     stream?: boolean;
-  }): Record<string, unknown> {
+    signal?: AbortSignal;
+  }): Promise<Record<string, unknown>> {
     const providerHostname = new URL(this.baseURL).hostname;
+    const imageCount = countRequestImages(messages);
+    const visionImageLimits = visionRequestImageLimits(providerHostname, imageCount);
+    if (visionImageLimits !== null && imageCount > 0) {
+      const { prepareVisionRequestImages } = await import('./VisionRequestImages');
+      messages = await prepareVisionRequestImages(messages, visionImageLimits, signal);
+    }
     const requestBody: Record<string, unknown> = {
       model: this.config.model,
       messages,
@@ -141,11 +143,15 @@ export class BaseAIClient {
       return { ...wireMessage, ...reasoningReplay };
     });
 
+    // 图片元数据只服务本次请求组装，不进入出站报文。
+    requestBody.messages = stripVisionImageSourceMetadata(requestBody.messages as ChatMessage[]);
+
     if (this.config.temperature !== null && this.config.temperature !== undefined) {
       requestBody.temperature = this.config.temperature;
     }
     if (this.config.maxTokens !== null && this.config.maxTokens !== undefined) {
-      requestBody[this.maxTokensFieldName] = this.config.maxTokens;
+      const field = this.config.maxTokensField ?? (providerHostname === 'api.openai.com' ? 'max_completion_tokens' : 'max_tokens');
+      requestBody[field] = this.config.maxTokens;
     }
     if (this.config.topP !== null && this.config.topP !== undefined) {
       requestBody.top_p = this.config.topP;
@@ -194,6 +200,7 @@ export class BaseAIClient {
         url: `${this.baseURL}/chat/completions`,
         apiKey: this.config.apiKey,
         requestBody,
+        omitHttpDiagnosticBodies: this.config.omitHttpDiagnosticBodies,
         signal: options.signal,
         onDelta: options.onDelta,
         parseThinkTags: this.parseThinkTags,
@@ -204,7 +211,7 @@ export class BaseAIClient {
     const url = `${this.baseURL}/chat/completions`;
     const body = JSON.stringify(requestBody);
     let capture = await beginAIHttpCapture({ url, requestBody: body,
-      model: String(requestBody.model ?? ''), transport: 'stream' }, this.config.apiKey);
+      model: String(requestBody.model ?? ''), transport: 'stream' }, this.config.apiKey, this.config.omitHttpDiagnosticBodies);
     let failure: unknown;
     let protocolIssues: readonly AIProtocolIssue[] = [];
     try {
@@ -226,14 +233,6 @@ export class BaseAIClient {
         capture?.setResponse(response.status, rawText);
         await capture?.finish(httpError);
         capture = null;
-        const fallbackRequestBody = this.buildMaxTokensFallbackRequestBody(requestBody, errorMessage);
-
-        if (fallbackRequestBody) {
-          const data = await this.sendStreamingRequestOnce(fallbackRequestBody, options);
-          this.rememberMaxTokensFieldName(getRequestBodyMaxTokensFieldName(fallbackRequestBody) || 'max_tokens');
-          return data;
-        }
-
         const responseFormatFallbackRequestBody = this.buildResponseFormatFallbackRequestBody(
           requestBody,
           errorMessage
@@ -245,8 +244,6 @@ export class BaseAIClient {
 
         throw httpError;
       }
-
-      this.rememberMaxTokensFieldName(getRequestBodyMaxTokensFieldName(requestBody) || 'max_tokens');
 
       return await readOpenAICompatibleSSE(response, options.onDelta,
         capture ? (chunk) => capture.appendResponse(chunk) : undefined,
@@ -267,7 +264,7 @@ export class BaseAIClient {
     const url = `${this.baseURL}/chat/completions`;
     const body = JSON.stringify(requestBody);
     let capture = await beginAIHttpCapture({ url, requestBody: body,
-      model: String(requestBody.model ?? ''), transport: 'complete' }, this.config.apiKey);
+      model: String(requestBody.model ?? ''), transport: 'complete' }, this.config.apiKey, this.config.omitHttpDiagnosticBodies);
     let failure: unknown;
     let protocolIssues: readonly AIProtocolIssue[] = [];
     try {
@@ -282,21 +279,6 @@ export class BaseAIClient {
         const httpError = new AIHttpError(response.status, errorMessage);
         await capture?.finish(httpError);
         capture = null;
-        const fallbackRequestBody = this.buildMaxTokensFallbackRequestBody(requestBody, errorMessage);
-
-        if (fallbackRequestBody) {
-          console.warn('[BaseAIClient] Retrying request with alternate max tokens field', {
-            model: this.config.model,
-            requestURL: `${this.baseURL}/chat/completions`,
-            fromField: getRequestBodyMaxTokensFieldName(requestBody),
-            toField: getRequestBodyMaxTokensFieldName(fallbackRequestBody),
-          });
-
-          const data = await this.sendRequestOnce(fallbackRequestBody, options);
-          this.rememberMaxTokensFieldName(getRequestBodyMaxTokensFieldName(fallbackRequestBody) || 'max_tokens');
-          return data;
-        }
-
         const imageFallbackRequestBody = options.allowImageContentFallback === false || (response.status !== 400 && response.status !== 422)
           ? null
           : this.buildImageContentFallbackRequestBody(requestBody, errorMessage);
@@ -327,8 +309,6 @@ export class BaseAIClient {
         throw httpError;
       }
 
-      this.rememberMaxTokensFieldName(getRequestBodyMaxTokensFieldName(requestBody) || 'max_tokens');
-
       const data = JSON.parse(rawText) as OpenAIChatCompletionResponse;
       const providerError = readProviderError(data);
       if (providerError !== null) throw new Error(`模型接口错误：${providerError}`);
@@ -347,63 +327,6 @@ export class BaseAIClient {
       failure = error;
       throw error;
     } finally { await capture?.finish(failure, protocolIssues); }
-  }
-
-  private rememberMaxTokensFieldName(fieldName: string): void {
-    if (fieldName !== 'max_tokens' && fieldName !== 'max_completion_tokens') {
-      return;
-    }
-
-    this.maxTokensFieldName = fieldName;
-    setCachedMaxTokensFieldName(this.baseURL, this.config.model, fieldName);
-  }
-
-  private buildMaxTokensFallbackRequestBody(
-    requestBody: Record<string, unknown>,
-    errorMessage: string
-  ): Record<string, unknown> | null {
-    if (!requestBody || typeof requestBody !== 'object') {
-      return null;
-    }
-
-    const rawMessage = typeof errorMessage === 'string' ? errorMessage : String(errorMessage || '');
-    const lowerMsg = rawMessage.toLowerCase();
-    const hasMaxTokens = Object.prototype.hasOwnProperty.call(requestBody, 'max_tokens');
-    const hasMaxCompletionTokens = Object.prototype.hasOwnProperty.call(requestBody, 'max_completion_tokens');
-
-    if (
-      hasMaxTokens
-      && !hasMaxCompletionTokens
-      && (
-        lowerMsg.includes("unsupported parameter: 'max_tokens'")
-        || lowerMsg.includes('max_tokens is not supported')
-        || (lowerMsg.includes('max_tokens') && lowerMsg.includes('max_completion_tokens'))
-      )
-    ) {
-      const nextRequestBody = omitKey(requestBody, 'max_tokens');
-      return {
-        ...nextRequestBody,
-        max_completion_tokens: requestBody.max_tokens,
-      };
-    }
-
-    if (
-      hasMaxCompletionTokens
-      && !hasMaxTokens
-      && (
-        lowerMsg.includes("unsupported parameter: 'max_completion_tokens'")
-        || lowerMsg.includes('max_completion_tokens is not supported')
-        || (lowerMsg.includes('max_completion_tokens') && lowerMsg.includes('max_tokens'))
-      )
-    ) {
-      const nextRequestBody = omitKey(requestBody, 'max_completion_tokens');
-      return {
-        ...nextRequestBody,
-        max_tokens: requestBody.max_completion_tokens,
-      };
-    }
-
-    return null;
   }
 
   private buildImageContentFallbackRequestBody(
@@ -476,6 +399,8 @@ export class BaseAIClient {
   private createErrorResponse(errorMessage: string, httpStatus: number | null = null): ChatResponse {
     return {
       httpStatus,
+      parameterRejected: (httpStatus === null || httpStatus === 400 || httpStatus === 422)
+        && getErrorDisplayInfo(errorMessage).isParamError === true,
       text: '',
       messageId: null,
       promptTokens: 0,
@@ -592,9 +517,10 @@ export class BaseAIClient {
         messages,
         includeSystemPrompt
       );
-      const requestBody = this.buildRequestBody({
+      const requestBody = await this.buildRequestBody({
         messages: requestMessages,
         responseFormat,
+        signal,
       });
 
       const data = await this.sendRequest(requestBody, { signal, allowImageContentFallback });
@@ -658,9 +584,10 @@ export class BaseAIClient {
         messages,
         includeSystemPrompt
       );
-      const requestBody = this.buildRequestBody({
+      const requestBody = await this.buildRequestBody({
         messages: requestMessages,
         stream: true,
+        signal,
       });
 
       return await this.sendStreamingRequest(requestBody, { signal, onDelta, allowImageContentFallback });
@@ -695,11 +622,12 @@ export class BaseAIClient {
         messages,
         includeSystemPrompt
       );
-      const requestBody = this.buildRequestBody({
+      const requestBody = await this.buildRequestBody({
         messages: requestMessages,
         tools,
         toolChoice,
         stream: true,
+        signal,
       });
 
       const response = await this.sendStreamingRequest(requestBody, {
@@ -741,10 +669,11 @@ export class BaseAIClient {
 
     try {
       const requestMessages = this.buildRequestMessages(messages, includeSystemPrompt);
-      const requestBody = this.buildRequestBody({
+      const requestBody = await this.buildRequestBody({
         messages: requestMessages,
         tools,
         toolChoice,
+        signal,
       });
 
       const data = await this.sendRequest(requestBody, { signal, allowImageContentFallback });
@@ -840,18 +769,6 @@ export class BaseAIClient {
         success: false,
         error: error instanceof Error ? error.message : 'Connection failed',
       };
-    }
-  }
-
-  /**
-   * 更新配置
-   * @param newConfig - 新配置
-   */
-  updateConfig(newConfig: Partial<AIClientConfig>): void {
-    this.config = { ...this.config, ...newConfig };
-
-    if (newConfig.baseURL) {
-      this.baseURL = this.buildBaseURL(newConfig.baseURL);
     }
   }
 
@@ -1084,6 +1001,7 @@ async function sendStreamingRequestWithXMLHttpRequest(params: {
   url: string;
   apiKey: string;
   requestBody: Record<string, unknown>;
+  omitHttpDiagnosticBodies?: true;
   signal?: AbortSignal;
   onDelta?: (delta: ChatStreamDelta) => void | Promise<void>;
   parseThinkTags: boolean;
@@ -1091,7 +1009,7 @@ async function sendStreamingRequestWithXMLHttpRequest(params: {
 }): Promise<ChatResponse> {
   const body = JSON.stringify(params.requestBody);
   const capture = await beginAIHttpCapture({ url: params.url, requestBody: body,
-    model: String(params.requestBody.model ?? ''), transport: 'stream' }, params.apiKey);
+    model: String(params.requestBody.model ?? ''), transport: 'stream' }, params.apiKey, params.omitHttpDiagnosticBodies);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const parser = createOpenAICompatibleSSEParser(params.onDelta, params.parseThinkTags, params.signal, params.reasoningContext);
@@ -1586,34 +1504,6 @@ function shouldRetryWithoutResponseFormat(message: string): boolean {
     || normalized.includes('invalid')
     || normalized.includes('unrecognized')
   );
-}
-
-function getMaxTokensFieldCacheKey(baseURL: string, model: string): string {
-  return `${String(baseURL || '').trim()}::${String(model || '').trim()}`;
-}
-
-function getCachedMaxTokensFieldName(baseURL: string, model: string): string {
-  return maxTokensFieldCache.get(getMaxTokensFieldCacheKey(baseURL, model)) || 'max_tokens';
-}
-
-function setCachedMaxTokensFieldName(baseURL: string, model: string, fieldName: string): void {
-  maxTokensFieldCache.set(getMaxTokensFieldCacheKey(baseURL, model), fieldName);
-}
-
-function getRequestBodyMaxTokensFieldName(requestBody: Record<string, unknown>): string | null {
-  if (!requestBody || typeof requestBody !== 'object') {
-    return null;
-  }
-
-  if (Object.prototype.hasOwnProperty.call(requestBody, 'max_completion_tokens')) {
-    return 'max_completion_tokens';
-  }
-
-  if (Object.prototype.hasOwnProperty.call(requestBody, 'max_tokens')) {
-    return 'max_tokens';
-  }
-
-  return null;
 }
 
 function omitKey<T extends Record<string, unknown>>(source: T, keyToOmit: string): Omit<T, string> {

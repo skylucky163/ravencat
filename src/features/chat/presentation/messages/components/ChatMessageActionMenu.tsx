@@ -17,6 +17,7 @@ import type { ChatStickerAction } from './useChatStickerAction';
 
 interface ChatMessageActionMenuProps {
   visible: boolean;
+  scope?: 'message' | 'user' | 'turn';
   onClose: () => void;
   position?: { x: number; y: number } | null;
   onCopy?: () => void;
@@ -52,6 +53,7 @@ const MENU_PADDING_VERTICAL = 10;
 
 function ChatMessageActionMenu({
   visible,
+  scope = 'message',
   onClose,
   position,
   onCopy,
@@ -77,13 +79,16 @@ function ChatMessageActionMenu({
   const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = useWindowDimensions();
 
   // 通用槽位保持顺序，表情专属操作追加到末尾，避免原有操作跳位。
+  const replyActions: ActionItem[] = [
+    { key: 'rewriteAI', label: scope === 'user' ? '重答' : '重写', icon: 'reload-outline', onPress: onRegenerate },
+    { key: 'history', label: scope === 'user' ? '回复版本' : '历史版本', icon: 'time-outline', onPress: onHistory },
+    { key: 'delete', label: scope === 'turn' ? '删除整轮' : '删除', icon: 'trash-outline', onPress: onDelete },
+  ];
   const actions: ActionItem[] = [
     { key: 'copy', label: '复制', icon: 'copy-outline', onPress: onCopy },
     { key: 'selectText', label: '选择文字', icon: 'text-outline', onPress: onSelectText },
     { key: 'rewrite', label: '改写', icon: 'pencil-outline', onPress: onRewrite },
-    { key: 'rewriteAI', label: '重写', icon: 'reload-outline', onPress: onRegenerate },
-    { key: 'history', label: '历史版本', icon: 'time-outline', onPress: onHistory },
-    { key: 'delete', label: '删除', icon: 'trash-outline', onPress: onDelete },
+    ...replyActions,
     { key: 'multi', label: '多选', icon: 'list-outline', onPress: onMultiSelect },
     { key: 'fixedStart', label: isFixedStart ? '取消固定' : '固定', icon: 'pin-outline', onPress: onFixedStart },
     {

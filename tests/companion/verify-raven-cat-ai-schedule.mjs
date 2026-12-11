@@ -6,7 +6,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { RAVEN_CAT_SELF_WAKES_SCHEMA } from '../helpers/legacy-self-wake-schema-fixture.mjs';
 import { loadSqliteModule } from '../helpers/sqlite-bootstrap-fixture.mjs';
 
 const require = createRequire(import.meta.url);
@@ -677,51 +676,4 @@ drifted83Db.exec(`
 await schema.migrateRavenCatAISchedulesCompletionDisposition(migrationExecutorFor(drifted83Db));
 await assertLatestMigratedSchema(drifted83Db);
 
-// 旧 Self Wake 升级：稳定 identity／执行 anchor／工具授权搬运，失败原子回滚。
-const unifiedMigration = await importTypeScriptModule('src/platform/persistence/sqlite/companionScheduleMigration.ts');
-function legacyDatabase() {
-  const legacyDb = new DatabaseSync(':memory:');
-  legacyDb.exec(schema.RAVEN_CAT_AI_SCHEDULES_SCHEMA);
-  legacyDb.exec(RAVEN_CAT_SELF_WAKES_SCHEMA);
-  legacyDb.exec(`CREATE TABLE assistant_tool_permissions (assistant_id TEXT, tool_name TEXT, enabled INTEGER, updated_at TEXT, PRIMARY KEY (assistant_id, tool_name));
-    INSERT INTO assistant_tool_permissions VALUES ('host-ai', 'schedule_self_wake', 0, 'old'), ('host-b', 'schedule_self_wake', 1, 'old'), ('host-b', 'create_ai_schedule', 0, 'new');`);
-  for (const status of ['scheduled', 'claimed', 'consumed', 'superseded']) {
-    const claimed = status === 'claimed' || status === 'consumed';
-    legacyDb.prepare(`INSERT INTO raven_cat_self_wakes (wake_id, owner_ai_id, wake_at, note, status, claimed_by_run_id, claimed_at, consumed_at, superseded_at, created_at, updated_at) VALUES (?, 'host-ai', '2026-10-12T08:00:00.000Z', ?, ?, ?, ?, ?, ?, '2026-10-01T08:00:00.000Z', '2026-10-12T08:00:02.000Z')`)
-      .run(status, status === 'scheduled' ? 'x'.repeat(5000) : status === 'claimed' ? '💙'.repeat(3000) : null, status, claimed ? `run-${status}` : null, claimed ? '2026-10-12T08:00:01.000Z' : null, status === 'consumed' ? '2026-10-12T08:00:02.000Z' : null, status === 'superseded' ? '2026-10-11T08:00:00.000Z' : null);
-  }
-  return legacyDb;
-}
-const legacyDb = legacyDatabase();
-await unifiedMigration.migrateCompanionSchedules(migrationExecutorFor(legacyDb));
-assert.equal(legacyDb.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'raven_cat_self_wakes'").get().n, 0);
-assert.equal(legacyDb.prepare('SELECT COUNT(*) AS n FROM raven_cat_ai_schedules').get().n, 4);
-const migratedRun = legacyDb.prepare("SELECT * FROM raven_cat_ai_schedules WHERE schedule_id = 'consumed'").get();
-assert.equal(migratedRun.claimed_by_run_id, 'run-consumed');
-assert.equal(migratedRun.claimed_at, '2026-10-12T08:00:01.000Z');
-assert.equal(migratedRun.consumed_at, '2026-10-12T08:00:02.000Z');
-assert.equal(migratedRun.completion_disposition, 'agent_terminal');
-assert.equal(legacyDb.prepare("SELECT status FROM raven_cat_ai_schedules WHERE schedule_id = 'superseded'").get().status, 'cancelled');
-assert.equal(legacyDb.prepare("SELECT length(details) AS n FROM raven_cat_ai_schedules WHERE schedule_id = 'scheduled'").get().n, 4000);
-for (const row of legacyDb.prepare('SELECT * FROM raven_cat_ai_schedules').all()) {
-  assert.ok(domain.createAIScheduleFromRow(row), '迁移后每条记录必须能被真实 domain mapping 读取，包括 Unicode 长正文');
-}
-assert.deepEqual(legacyDb.prepare('SELECT assistant_id, tool_name, enabled FROM assistant_tool_permissions ORDER BY assistant_id').all().map((row) => ({ ...row })), [
-  { assistant_id: 'host-ai', tool_name: 'create_ai_schedule', enabled: 0 },
-  { assistant_id: 'host-b', tool_name: 'create_ai_schedule', enabled: 0 },
-]);
-await unifiedMigration.migrateCompanionSchedules(migrationExecutorFor(legacyDb));
-assert.equal(legacyDb.prepare('SELECT COUNT(*) AS n FROM raven_cat_ai_schedules').get().n, 4);
-const failedLegacyDb = legacyDatabase();
-const failingExecutor = migrationExecutorFor(failedLegacyDb);
-await assert.rejects(unifiedMigration.migrateCompanionSchedules({
-  ...failingExecutor,
-  execAsync: async (sql) => {
-    if (sql.includes('INSERT INTO assistant_tool_permissions')) throw new Error('migration interrupted');
-    await failingExecutor.execAsync(sql);
-  },
-}), /migration interrupted/);
-assert.equal(failedLegacyDb.prepare('SELECT COUNT(*) AS n FROM raven_cat_self_wakes').get().n, 4);
-assert.equal(failedLegacyDb.prepare('SELECT COUNT(*) AS n FROM raven_cat_ai_schedules').get().n, 0);
-
-console.log('AI 日程：事务开关、状态机、旧计划迁移与回滚行为检查通过。');
+console.log('AI 日程：事务开关、状态机与完成状态结构升级检查通过。');

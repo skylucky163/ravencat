@@ -1,19 +1,27 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { ActivityIndicator, BackHandler } from 'react-native';
 
 import { useCallRuntime } from './CallRuntimeProvider';
 import CallActiveScreen from './CallActiveScreen';
+import CallIncomingScreen from './CallIncomingScreen';
+import { aiCallRuntimeService } from '../application/runtime/AICallRuntimeService';
+import type { CallSession } from '../domain/CallSession';
 import { EmptyState } from '@shared/ui';
 
 interface CallScreenProps {
   callId: string;
+  admittedCall: CallSession | null;
   onClose: () => void;
   onMinimize: () => void;
 }
 
-export default function CallScreen({ callId, onClose, onMinimize }: CallScreenProps) {
+export default function CallScreen({ callId, admittedCall, onClose, onMinimize }: CallScreenProps) {
   const runtime = useCallRuntime(callId);
-  const call = runtime?.call;
+  const incoming = useSyncExternalStore(
+    subscribeIncomingPresentation,
+    () => aiCallRuntimeService.getIncomingPresentation(callId),
+  );
+  const call = incoming ?? runtime?.call ?? admittedCall;
   const state = call?.state;
   const exitHandledRef = useRef(false);
   const close = useCallback(() => {
@@ -22,11 +30,8 @@ export default function CallScreen({ callId, onClose, onMinimize }: CallScreenPr
     onClose();
   }, [onClose]);
 
-  // incoming requested/ringing 的唯一 surface 是原生 CallStyle / IncomingCallActivity，
-  // RN 不提供任何 incoming UI；异常路由进入 /calls/:id 时由 route guard 退出该页面，
-  // acceptCall() 进入 active 后才由 Host 打开现有 CallActiveScreen。
-  const isNativeIncomingSurface = call?.direction === 'incoming'
-    && (state === 'requested' || state === 'ringing');
+  // 接听时先保持原页面，直到媒体视图已投影真实的接通状态。
+  const showIncoming = call?.direction === 'incoming' && (runtime?.call?.state !== 'active' || runtime.isLoading);
 
   const isTerminalState = state === 'ended' || state === 'missed' || state === 'rejected' || state === 'failed';
 
@@ -35,7 +40,7 @@ export default function CallScreen({ callId, onClose, onMinimize }: CallScreenPr
   // 因未登记自动恢复抑制会立即重新挂载通话页。
   useEffect(() => {
     const onHardwareBackPress = () => {
-      if (!isNativeIncomingSurface && !isTerminalState) {
+      if (!showIncoming && !isTerminalState) {
         onMinimize();
       } else {
         close();
@@ -45,18 +50,20 @@ export default function CallScreen({ callId, onClose, onMinimize }: CallScreenPr
 
     const subscription = BackHandler.addEventListener('hardwareBackPress', onHardwareBackPress);
     return () => subscription.remove();
-  }, [close, isNativeIncomingSurface, isTerminalState, onMinimize]);
+  }, [close, isTerminalState, onMinimize, showIncoming]);
 
   useEffect(() => {
     // 终态即退出展示；媒体退场仍由 Headless 宿主等待，不阻塞返回原位置。
-    if (isNativeIncomingSurface || isTerminalState || runtime?.shouldExit) {
+    if (isTerminalState || runtime?.shouldExit) {
       close();
     }
-  }, [close, isNativeIncomingSurface, isTerminalState, runtime?.shouldExit]);
+  }, [close, isTerminalState, runtime?.shouldExit]);
 
-  if (isNativeIncomingSurface || isTerminalState || runtime?.shouldExit || exitHandledRef.current) {
+  if (isTerminalState || runtime?.shouldExit || exitHandledRef.current) {
     return null;
   }
+
+  if (showIncoming) return <CallIncomingScreen call={call} />;
 
   if (!runtime) return <ActivityIndicator />;
 
@@ -72,4 +79,8 @@ export default function CallScreen({ callId, onClose, onMinimize }: CallScreenPr
   }
 
   return <CallActiveScreen callId={callId} onMinimize={onMinimize} runtime={runtime} />;
+}
+
+function subscribeIncomingPresentation(listener: () => void): () => void {
+  return aiCallRuntimeService.subscribeIncomingPresentation(listener);
 }

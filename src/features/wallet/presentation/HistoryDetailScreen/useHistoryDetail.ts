@@ -6,16 +6,12 @@ import { useState, useCallback, useMemo } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import { getLedgerRangeSummary, getWalletCategories } from '../../composition';
 import { DEFAULT_WALLET_CATEGORIES, type WalletCategories } from '../../domain/WalletRecord';
-import type { TimeRange, SummaryData, CategoryGroupData } from '../historyTypes';
+import type { LedgerRangeSummary } from '../../domain/LedgerRepository';
+import type { TimeRange, CategoryGroupData } from '../historyTypes';
 
-interface UseHistoryDetailOptions {
-  timeRange: TimeRange;
-  initialData?: SummaryData;
-}
-
-export function useHistoryDetail({ timeRange, initialData }: UseHistoryDetailOptions) {
-  const [loading, setLoading] = useState(!initialData);
-  const [summary, setSummary] = useState<SummaryData | undefined>(initialData);
+export function useHistoryDetail(timeRange: TimeRange) {
+  const [loading, setLoading] = useState(true);
+  const [summary, setSummary] = useState<LedgerRangeSummary>();
   const [categories, setCategories] = useState<WalletCategories>(DEFAULT_WALLET_CATEGORIES);
 
   const loadData = useCallback(async () => {
@@ -25,10 +21,7 @@ export function useHistoryDetail({ timeRange, initialData }: UseHistoryDetailOpt
         getWalletCategories(),
       ]);
       setCategories(availableCategories);
-      setSummary({
-        timeRange,
-        ...data,
-      });
+      setSummary(data);
     } finally {
       setLoading(false);
     }
@@ -100,7 +93,6 @@ export function useHistoryDetail({ timeRange, initialData }: UseHistoryDetailOpt
     loading,
     categories,
     summary,
-    categoryGroups,
     expenseGroups,
     incomeGroups,
     pieData,

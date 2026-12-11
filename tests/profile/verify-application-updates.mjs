@@ -260,7 +260,7 @@ globalThis.__DEV__ = false;
 let checkButtonPresses = 0;
 const { ProfileContent } = load('src/features/profile/presentation/ProfileContent.tsx', {
   'react-native': { Text: 'Text', TouchableOpacity: 'TouchableOpacity', View: 'View' },
-  'lucide-react-native': { Database: 'Icon', RefreshCw: 'Icon', Star: 'Icon', UserRound: 'Icon' },
+  'lucide-react-native': { Database: 'Icon', Mail: 'Icon', RefreshCw: 'Icon', Star: 'Icon', UserRound: 'Icon' },
   '@shared/ui': { UserAvatar: 'Avatar' },
   '@shared/theme': { ThemedSurface: 'Surface', useTheme: () => ({ colors: { feedback: { error: '#f00' }, text: { primary: '#333' } } }) },
   '@platform/device/DeviceStatus': { getInstalledApplicationInfo: () => ({ name: 'RavenCat', version: '2.0.0', buildNumber: '123' }) },
@@ -268,15 +268,20 @@ const { ProfileContent } = load('src/features/profile/presentation/ProfileConten
   './ProfileTab.styles': { createProfileStyles: () => ({}) },
 });
 const profileProps = { profile: { name: '测试用户' }, hasLoadedProfile: false,
-  onOpenProfile() {}, onOpenFavorites() {}, onOpenDataManagement() {}, onCheckUpdates() { checkButtonPresses++; },
-  checkingUpdates: false, availableUpdateVersion: '2.1.0', updateProgress: null, updateDownloaded: false };
+  onOpenProfile() {}, onOpenFavorites() {}, onOpenMail() {}, onOpenDataManagement() {}, onCheckUpdates() { checkButtonPresses++; },
+  mailUnreadCount: 7, checkingUpdates: false, availableUpdateVersion: '2.1.0', updateProgress: null, updateDownloaded: false };
 await renderer.act(async () => { mounted = renderer.create(React.createElement(ProfileContent, profileProps)); });
 const updateMenuItem = () => mounted.root.findAllByType('TouchableOpacity')
   .find((item) => item.props.accessibilityLabel.split('，')[0] === '检查更新');
+const mailMenuItem = () => mounted.root.findAllByType('TouchableOpacity')
+  .find((item) => item.props.accessibilityLabel.split('，')[0] === '邮箱');
+assert.equal(mailMenuItem().props.accessibilityLabel, '邮箱，7 封未读');
+assert.ok(mailMenuItem().findAllByType('Text').some(text => text.props.children === '7 封未读'));
 assert.match(updateMenuItem().props.accessibilityLabel, /有新版本/);
 await renderer.act(async () => { updateMenuItem().props.onPress(); });
 assert.equal(checkButtonPresses, 1);
-await renderer.act(async () => { mounted.update(React.createElement(ProfileContent, { ...profileProps, checkingUpdates: true, updateProgress: 0.5 })); });
+await renderer.act(async () => { mounted.update(React.createElement(ProfileContent, { ...profileProps, mailUnreadCount: 0, checkingUpdates: true, updateProgress: 0.5 })); });
+assert.equal(mailMenuItem().props.accessibilityLabel, '邮箱');
 assert.equal(updateMenuItem().props.disabled, true);
 assert.match(updateMenuItem().props.accessibilityLabel, /下载 50%/);
 globalThis.__DEV__ = true;
@@ -298,19 +303,35 @@ const nativeComponents = Object.fromEntries(['ActivityIndicator', 'ScrollView', 
 const { default: PermissionScreen } = load('src/features/companion/presentation/CompanionSystemAccessScreen.tsx', {
   './CompanionDiagnosticsSheet': { CompanionDiagnosticsSheet: () => null },
   '@expo/vector-icons': { Ionicons: 'Icon' },
-  '@shared/theme': { ThemedSurface: 'Surface', useTheme: () => ({ colors: { brand: { primary: '#333' }, text: { tertiary: '#999' } } }), useThemedStyles: () => ({}) },
+  'lucide-react-native': { Check: 'Icon', ChevronDown: 'Icon', Download: 'Icon' },
+  '@shared/theme': {
+    ThemedSurface: 'Surface',
+    useTheme: () => ({ colors: { brand: { primary: '#333' }, text: { secondary: '#666', tertiary: '#999' }, feedback: { error: '#c00' } } }),
+    useThemedStyles: () => ({}),
+  },
   '@shared/ui/NavigationHeader': () => null,
   '@shared/ui': { ToggleField: 'ToggleField' },
   'react-native': { ...nativeComponents, Platform: { Version: 33 }, Linking: { openSettings: async () => {} },
     AppState: { addEventListener: (_event, listener) => { onForeground = listener; return { remove() {} }; } } },
   'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
   '../application': { getCompanionNotificationDiagnostics: async () => ({ postNotificationsGranted: true, notificationsEnabled: true, channelImportance: 3 }), requestCompanionNotificationPermission: async () => {} },
-  '@features/calls': { getIncomingCallDiagnostics: async () => ({ fullScreenIntentAllowed: true, incomingCallChannelImportance: 3 }),
-    openFullScreenIntentSettings: async () => {}, openIncomingCallNotificationSettings: async () => {} },
+  '@features/calls': { getIncomingCallDiagnostics: async () => ({ incomingCallBannerEnabled: true, incomingCallChannelImportance: 3 }),
+    openIncomingCallNotificationSettings: async () => {} },
   '@features/floatingLayer': { getBatteryOptimizationState: async () => ({ ignoringBatteryOptimizations: false }),
     isOverlayPermissionGranted: async () => false, openBatteryOptimizationSettings: async () => {},
     openOverlayPermissionSettings: async () => {}, requestIgnoreBatteryOptimizations: async () => {} },
-  '@features/deviceControl': { getDeviceObserverConnectionState: async () => ({ accessibilityEnabled: false }), openDeviceObserverSettings: async () => {},
+  '@features/deviceControl': {
+    getAccessibilityAssistantState: async () => ({
+      provider: 'builtin',
+      builtin: { enabled: false, connected: false },
+      assistant: {
+        installed: false, signatureMatch: false, versionName: null, versionCode: null,
+        expectedContractVersion: 1, contractVersion: null, contractCompatible: false,
+        accessibilityEnabled: false, accessibilityConnected: false,
+      },
+      companion: { packageName: 'com.skylucky.kimiphone.accessibility', version: '1.0.0', downloadUrl: '', downloadAvailable: false },
+    }),
+    openDeviceObserverSettings: async () => {},
     getNotificationListenerAccessState: async () => ({ status: notificationAccess ? 'granted' : 'not_granted' }),
     openNotificationListenerSettings: async () => { openedNotificationSettings++; return { status: 'settings_open_dispatched', reason: null }; } },
   './CompanionSettingsShared.styles': { createStyles: () => ({}) },

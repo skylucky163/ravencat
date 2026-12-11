@@ -1,5 +1,6 @@
 import type { DatabaseTransactionExecutor } from '@platform/persistence';
-import type { AgentToolExecutionContext } from '@shared/aiTools';
+import type { LocalImageInspection } from '@platform/device';
+import type { AgentToolExecutionContext, VisionImageSourceMetadata } from '@shared/aiTools';
 import { createRuntimeSlot } from '@shared/runtime/RuntimeSlot';
 import type { AIDownloadedImageRepository } from '../domain/AIDownloadedImageRepository';
 import type { AIGeneratedImageRepository } from '../domain/AIGeneratedImageRepository';
@@ -13,8 +14,8 @@ export interface AIImageRuntimeDependencies {
     | { status: 'ambiguous'; candidates: { id: string; name: string }[] }
     | { status: 'not_found'; message: string }
   >;
-  view(input: { assistantId: string; imageUri: string; mimeType: string; isAnimated: boolean; contextText: string; signal: AbortSignal }): Promise<{
-    parts: ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[];
+  view(input: { assistantId: string; imageUri: string; inspection: LocalImageInspection; contextText: string; signal: AbortSignal }): Promise<{
+    parts: ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string }; sourceMetadata?: VisionImageSourceMetadata })[];
     route: string; ocrSucceeded: boolean | null;
   }>;
 }

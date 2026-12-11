@@ -15,7 +15,7 @@ export function useProfileAvatar(profile: UserProfile) {
     category: PERSISTENT_IMAGE_CATEGORY.userAvatar, entityId: profile.id, committedUri: profile.avatar,
   });
   const save = useCallback(async () => {
-    await commitAvatar((uri, draft) => draft ? updateCurrentUserAvatarFromDraft(draft) : updateCurrentUserProfile({ avatar: uri }),
+    await commitAvatar((_uri, draft) => draft ? updateCurrentUserAvatarFromDraft(draft) : updateCurrentUserProfile({ avatar: null }),
       (next) => next.avatar);
     dirty.current = false;
     setError(null);

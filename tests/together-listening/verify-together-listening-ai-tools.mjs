@@ -68,7 +68,7 @@ const baseObservation = {
   status: 'snapshot_available', playbackState: 'playing', mediaId: 'song-1',
   title: '夜曲', artist: '周杰伦', album: '十一月的萧邦',
 };
-const context = { aiConfig: { id: 'host-a' }, sessionId: 'chat-1' };
+const context = { aiConfig: { id: 'host-a' }, sessionId: 'chat-1', triggerSource: 'chat' };
 
 function harness({
   observation = baseObservation,
@@ -76,6 +76,7 @@ function harness({
   initial = [],
   projectionFails = false,
   currentLyric = null,
+  privateChatBlocked = false,
 } = {}) {
   let rows = [...initial];
   let nextId = 1;
@@ -87,6 +88,7 @@ function harness({
     async getCurrent() { return rows.find((row) => ['pending_user_response', 'pending_ai_response', 'active'].includes(row.phase)) ?? null; },
     async getById(id) { return rows.find((row) => row.id === id) ?? null; },
     async createIfNoCurrent(activity) {
+      if (privateChatBlocked) return { outcome: 'private_chat_blocked' };
       const current = rows.find((row) => ['pending_user_response', 'pending_ai_response', 'active'].includes(row.phase)) ?? null;
       if (current) return { outcome: 'conflict', activity: current };
       rows.push(activity);
@@ -136,6 +138,16 @@ function activity(phase, endReason = null) {
   };
 }
 
+// 群聊发起在读取 Activity 或媒体之前拒绝，本例无需装配运行时。
+{
+  const result = await inviteTool.execute({}, { ...context, sessionId: 'group-1', triggerSource: 'group_chat' });
+  assert.deepEqual(result, {
+    success: false,
+    errorCode: 'group_chat_not_supported',
+    error: '暂不支持在群聊内发起一起听',
+  });
+}
+
 {
   const state = harness();
   const result = await inviteTool.execute({}, context);
@@ -147,6 +159,14 @@ function activity(phase, endReason = null) {
   });
   assert.equal(state.rows().length, 1);
   assert.equal(state.projections().at(-1)?.phase, 'pending_user_response');
+}
+{
+  const state = harness({ privateChatBlocked: true });
+  const result = await inviteTool.execute({}, context);
+  assert.equal(result.success, false);
+  assert.equal(result.errorCode, 'private_chat_blocked');
+  assert.equal(state.rows().length, 0);
+  assert.equal(state.projections().length, 0);
 }
 {
   const currentLyric = { text: '当前歌曲正在播的这一句', startTimeMs: 20_000, positionMs: 21_000 };

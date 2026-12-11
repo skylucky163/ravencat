@@ -1,6 +1,6 @@
 /** 表情包图库：全部收藏项的浏览与基础 metadata 管理。 */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FlatList, Pressable, ScrollView, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { ThemedSurface, useTheme } from '@shared/theme';
@@ -10,8 +10,8 @@ import {
   editStickerMetadata,
   toggleStickerFavorite,
 } from '../../application/StickerCommands';
-import { listStickerGroups, listStickers, resolveStickerMedia } from '../../application/StickerQueries';
-import type { Sticker, StickerGroup } from '../../domain/Sticker';
+import { getStickerById, listStickerGroups, listStickers, resolveStickerMedia } from '../../application/StickerQueries';
+import type { Sticker, StickerGroup, StickerMetadataPatch } from '../../domain/Sticker';
 import { useStickerSystemStyles } from './styles';
 import { StickerAnnotationStatus } from './StickerAnnotationStatus';
 import { StickerThumbnail } from './StickerThumbnail';
@@ -35,6 +35,7 @@ export default function StickerSystemLibraryScreen() {
   const [draftEmotion, setDraftEmotion] = useState('');
   const [showErrors, setShowErrors] = useState(false);
   const [previewUri, setPreviewUri] = useState<string | null>(null);
+  const editorRequest = useRef(0);
   const nameError = draftName.trim() ? undefined : '请填写表情名称';
 
   const reload = useCallback(async () => {
@@ -56,37 +57,61 @@ export default function StickerSystemLibraryScreen() {
     });
     return () => {
       mounted = false;
+      editorRequest.current += 1;
     };
   }, [reload]);
 
   const groupNameById = new Map(groups.map((group) => [group.id, group.name]));
+  const processingById = new Map(progress?.items.map(row => [row.sticker.id, row]));
 
-  const openEditor = useCallback((sticker: Sticker) => {
-    setEditing(sticker);
-    setDraftName(sticker.name);
-    setDraftDescription(sticker.description ?? '');
-    setDraftTags(sticker.tags.join('、'));
-    setDraftEmotion(sticker.emotion ?? '');
-    setShowErrors(false);
+  const openEditor = useCallback(async (stickerId: string) => {
+    const request = ++editorRequest.current;
+    try {
+      const sticker = await getStickerById(stickerId);
+      if (request !== editorRequest.current) return;
+      setEditing(sticker);
+      setDraftName(sticker.name);
+      setDraftDescription(sticker.description ?? '');
+      setDraftTags(sticker.tags.join('、'));
+      setDraftEmotion(sticker.emotion ?? '');
+      setShowErrors(false);
+    } catch (error) {
+      if (request === editorRequest.current) {
+        showAppDialog({ title: '加载表情信息失败', message: getErrorMessage(error), tone: 'error' });
+      }
+    }
+  }, []);
+
+  const closeEditor = useCallback(() => {
+    editorRequest.current += 1;
+    setEditing(null);
+    setPreviewUri(null);
   }, []);
 
   const handleSaveMetadata = useCallback(async () => {
     if (!editing) return;
     setShowErrors(true);
     if (nameError) return;
+    // 识别可能在编辑期间完成，未修改的字段应保留提交时的值。
+    const patch: StickerMetadataPatch = {};
+    if (draftName !== editing.name) patch.name = draftName;
+    if (draftDescription !== (editing.description ?? '')) patch.description = draftDescription;
+    if (draftTags !== editing.tags.join('、')) {
+      patch.tags = draftTags.split(/[、,，]/).map((tag) => tag.trim()).filter(Boolean);
+    }
+    if (draftEmotion !== (editing.emotion ?? '')) patch.emotion = draftEmotion;
+    if (Object.keys(patch).length === 0) {
+      closeEditor();
+      return;
+    }
     try {
-      await editStickerMetadata(editing.id, {
-        name: draftName,
-        description: draftDescription,
-        tags: draftTags.split(/[、,，]/).map((tag) => tag.trim()).filter(Boolean),
-        emotion: draftEmotion,
-      });
-      setEditing(null);
+      await editStickerMetadata(editing.id, patch);
+      setEditing(current => current === editing ? null : current);
       await reload();
     } catch (error) {
       showAppDialog({ title: '保存失败', message: getErrorMessage(error), tone: 'error' });
     }
-  }, [draftDescription, draftEmotion, draftName, draftTags, editing, nameError, reload]);
+  }, [closeEditor, draftDescription, draftEmotion, draftName, draftTags, editing, nameError, reload]);
 
   const handleDelete = useCallback((sticker: Sticker) => {
     showAppDialog({
@@ -118,57 +143,62 @@ export default function StickerSystemLibraryScreen() {
           data={stickers}
           keyExtractor={(item) => item.id}
           contentContainerStyle={{ paddingHorizontal: theme.spacing.lg, paddingTop: theme.spacing.sm }}
-          renderItem={({ item }) => (
-            <ThemedSurface variant="card" nativeGlass={false} style={[styles.card, { marginHorizontal: 0, marginBottom: theme.spacing.sm }]}>
-              <TouchableOpacity
-                accessibilityRole="button"
-                accessibilityLabel={`编辑「${item.name}」`}
-                activeOpacity={0.7}
-                style={[styles.row, { borderBottomWidth: 0 }]}
-                onPress={() => openEditor(item)}
-              >
-                <StickerThumbnail sticker={item} style={styles.thumbnail} />
-                <View style={{ flex: 1, marginLeft: theme.spacing.md }}>
-                  <Text style={styles.rowTitle} numberOfLines={1}>
-                    {item.name}
-                  </Text>
-                  <StickerAnnotationStatus
-                    status={progress?.items.find(row => row.sticker.id === item.id)?.sticker.annotationStatus ?? item.annotationStatus}
-                    automaticRecognitionEnabled={progress?.automaticRecognitionEnabled ?? null}
-                    manuallyRequested={progress?.items.find(row => row.sticker.id === item.id)?.manuallyRequested ?? false}
-                    style={styles.rowSubtitle} />
-                  <Text style={styles.rowSubtitle} numberOfLines={1}>
-                    {[
-                      item.groupId ? groupNameById.get(item.groupId) ?? '未知分组' : '未分组',
-                      item.emotion ?? null,
-                      item.tags.slice(0, 3).join('、') || null,
-                    ].filter(Boolean).join(' · ')}
-                  </Text>
-                </View>
+          renderItem={({ item }) => {
+            const row = processingById.get(item.id);
+            const processing = row && row.sticker.semanticRevision >= item.semanticRevision ? row : undefined;
+            const metadata = processing?.sticker ?? item;
+            return (
+              <ThemedSurface variant="card" nativeGlass={false} style={[styles.card, { marginHorizontal: 0, marginBottom: theme.spacing.sm }]}>
                 <TouchableOpacity
-                  accessibilityLabel={item.isFavorite ? '取消收藏' : '收藏'}
-                  style={styles.rowIconButton}
-                  onPress={() => {
-                    toggleStickerFavorite(item.id).then(reload).catch((error) => {
-                      showAppDialog({ title: '操作失败', message: getErrorMessage(error), tone: 'error' });
-                    });
-                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`编辑「${metadata.name}」`}
+                  activeOpacity={0.7}
+                  style={[styles.row, { borderBottomWidth: 0 }]}
+                  onPress={() => void openEditor(item.id)}
                 >
-                  <Ionicons
-                    name={item.isFavorite ? 'star' : 'star-outline'}
-                    size={20}
-                    color={theme.colors.text.secondary}
-                  />
+                  <StickerThumbnail sticker={item} style={styles.thumbnail} />
+                  <View style={{ flex: 1, marginLeft: theme.spacing.md }}>
+                    <Text style={styles.rowTitle} numberOfLines={1}>
+                      {metadata.name}
+                    </Text>
+                    <StickerAnnotationStatus
+                      status={metadata.annotationStatus}
+                      automaticRecognitionEnabled={progress?.automaticRecognitionEnabled ?? null}
+                      manuallyRequested={processing?.manuallyRequested ?? false}
+                      style={styles.rowSubtitle} />
+                    <Text style={styles.rowSubtitle} numberOfLines={1}>
+                      {[
+                        item.groupId ? groupNameById.get(item.groupId) ?? '未知分组' : '未分组',
+                        metadata.emotion ?? null,
+                        metadata.tags.slice(0, 3).join('、') || null,
+                      ].filter(Boolean).join(' · ')}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    accessibilityLabel={item.isFavorite ? '取消收藏' : '收藏'}
+                    style={styles.rowIconButton}
+                    onPress={() => {
+                      toggleStickerFavorite(item.id).then(reload).catch((error) => {
+                        showAppDialog({ title: '操作失败', message: getErrorMessage(error), tone: 'error' });
+                      });
+                    }}
+                  >
+                    <Ionicons
+                      name={item.isFavorite ? 'star' : 'star-outline'}
+                      size={20}
+                      color={theme.colors.text.secondary}
+                    />
+                  </TouchableOpacity>
                 </TouchableOpacity>
-              </TouchableOpacity>
-            </ThemedSurface>
-          )}
+              </ThemedSurface>
+            );
+          }}
         />
       )}
 
       <ModalSheet
         visible={editing !== null}
-        onClose={() => { setEditing(null); setPreviewUri(null); }}
+        onClose={closeEditor}
         title="编辑表情信息"
       >
         <ScrollView style={styles.editorScroll} keyboardShouldPersistTaps="handled">
@@ -203,13 +233,13 @@ export default function StickerSystemLibraryScreen() {
             onPress={() => {
               if (!editing) return;
               const target = editing;
-              setEditing(null);
+              closeEditor();
               handleDelete(target);
             }}
           >
             <Text style={[styles.actionButtonText, styles.dangerActionText]}>删除</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.actionButton} onPress={() => setEditing(null)}>
+          <TouchableOpacity style={styles.actionButton} onPress={closeEditor}>
             <Text style={styles.actionButtonText}>取消</Text>
           </TouchableOpacity>
           <TouchableOpacity

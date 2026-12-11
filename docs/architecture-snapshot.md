@@ -7,7 +7,6 @@
 ### 顶层入口
 
 ```text
-├── App.tsx
 └── index.js
 ```
 
@@ -88,6 +87,10 @@
         ├── favorites.tsx
         ├── image-generation.tsx
         ├── index.tsx
+        ├── mail
+            ├── [threadId].tsx
+            ├── compose.tsx
+            └── index.tsx
         ├── mcp-tools
             ├── [serverId].tsx
             ├── index.tsx
@@ -184,6 +187,7 @@
             ├── ModelServiceErrors.ts
             ├── ModelServices.ts
             ├── presentation
+                ├── AssistantMultiSelect.tsx
                 ├── auxiliaryModels
                     ├── AuxiliaryModelCenterScreen.tsx
                     ├── auxiliaryModelDraft.ts
@@ -226,13 +230,11 @@
                     ├── conversationListItems.ts
                     ├── FormFields.tsx
                     ├── index.tsx
-                    ├── sharedModelConfig.ts
                     ├── StepIndicator.tsx
                     ├── styles.ts
                     ├── useAddAIConnectionTest.ts
                     ├── useAddAIForm.ts
-                    ├── useAddAIFormState.ts
-                    └── useAddAIModelSelection.ts
+                    └── useAddAIFormState.ts
                 └── profile
                     ├── AssistantModelSettingsScreen.tsx
                     ├── AssistantProfile.styles.ts
@@ -250,7 +252,6 @@
         ├── backup
             ├── application
                 ├── BackupRuntime.ts
-                ├── BackupTargetCatalog.ts
                 ├── CreateLocalBackup.ts
                 └── RestoreBackup.ts
             ├── composition.ts
@@ -322,12 +323,11 @@
             ├── composition.ts
             ├── domain
                 ├── CallAIConfig.ts
-                ├── CallBackgroundRepository.ts
                 ├── CallEvent.ts
                 ├── CallHistory.ts
+                ├── CallMediaSelectionRepositories.ts
                 ├── CallParticipant.ts
                 ├── CallRepository.ts
-                ├── CallRingtoneRepository.ts
                 ├── CallSession.ts
                 └── CallSummary.ts
             ├── index.ts
@@ -344,6 +344,7 @@
                 ├── CallHistoryDetailScreen.tsx
                 ├── CallHistoryScreen.tsx
                 ├── callHistoryStyles.ts
+                ├── CallIncomingScreen.tsx
                 ├── CallRingtoneSettings.tsx
                 ├── CallRuntimeProvider.tsx
                 ├── CallScreen.tsx
@@ -395,10 +396,13 @@
                     ├── ChatTextDraftStore.ts
                     ├── ChatTogetherListeningGateway.ts
                     ├── ConversationPin.ts
-                    └── ResolveCanonicalConversation.ts
+                    ├── DirectChatBlocking.ts
+                    ├── ResolveCanonicalConversation.ts
+                    └── SetDirectChatBlockTool.ts
                 ├── domain
                     ├── ChatTextDraftRepository.ts
                     ├── ConversationRef.ts
+                    ├── DirectChatBlock.ts
                     └── SessionRepository.ts
                 └── infrastructure
                     ├── AssistantChatLifecycle.ts
@@ -472,6 +476,7 @@
                     ├── PersistChatImageAttachment.ts
                     ├── PrepareChatAttachments.ts
                     ├── ReadChatMessageContext.ts
+                    ├── ReadChatReplyTurn.ts
                     ├── ReceiveExternalAIMessage.ts
                     ├── RecordAssistantNicknameChange.ts
                     ├── RecordAssistantRecycleLifecycle.ts
@@ -592,7 +597,6 @@
                         ├── ChatHeader.tsx
                         ├── chatHistoryPagination.ts
                         ├── ChatInputArea.tsx
-                        ├── chatInputLimits.ts
                         ├── chatInputStyles.ts
                         ├── chatMediaResolutionCache.ts
                         ├── ChatMessageActionMenu.tsx
@@ -618,6 +622,7 @@
                         ├── ChatVoiceRecordingFeedback.tsx
                         ├── ChatVoiceReviewPanel.tsx
                         ├── ChatWallpaperSettings.tsx
+                        ├── confirmChatMessageDeletion.ts
                         ├── copyChatMessageText.ts
                         ├── longPastePreference.ts
                         ├── LongPasteToggle.tsx
@@ -639,6 +644,7 @@
                         ├── useChatFavoriteAction.ts
                         ├── useChatMessageSelection.ts
                         ├── useChatMessageShare.ts
+                        ├── useChatReplyTurnActions.ts
                         ├── useChatSaveImagesAction.ts
                         ├── useChatStickerAction.ts
                         ├── useChatTimelineSync.ts
@@ -653,7 +659,6 @@
                         ├── FileAttachmentCard.tsx
                         ├── ImageAttachmentCard.tsx
                         ├── index.tsx
-                        ├── layoutProbe.ts
                         ├── MessageBubbleContent.tsx
                         ├── messageBubbleTypes.ts
                         ├── OfficialReplicaProcessCard.tsx
@@ -692,6 +697,8 @@
                     ├── ChatAgentTimeline.ts
                     ├── ChatAgentToolTimelineProjector.ts
                     ├── ChatStreamingReplyProjector.ts
+                    ├── ReplyToMessageIntent.ts
+                    ├── ReplyToMessageTool.ts
                     ├── SendImageTool.ts
                     ├── SendVoiceMessageTool.ts
                     ├── SharedMomentSendIntent.ts
@@ -717,6 +724,7 @@
                     ├── ChatRunMutationFence.ts
                     ├── ChatTurnPresentationRuntime.ts
                     ├── CommittedAssistantSegmentDelivery.ts
+                    ├── ExecuteOptionalApplicationChatTurn.ts
                     ├── ExecuteUserReplyTurn.ts
                     ├── MemoryParticipationPolicy.ts
                     ├── ProcessAIReply.ts
@@ -729,6 +737,7 @@
                     ├── RequestUserReply.ts
                     ├── ResolveChatImageModelInput.ts
                     ├── RunChatVisibleAgent.ts
+                    ├── RunMailChatTurn.ts
                     └── SingleTransactionTurnCommit.ts
                 ├── delivery
                     ├── AIMessageEvents.ts
@@ -846,7 +855,6 @@
                 ├── ProactiveLifeScreen.styles.ts
                 ├── ProactiveLifeScreen.tsx
                 ├── proactiveLifeViewModel.ts
-                ├── useCompanionFloatingBridge.ts
                 └── useProactiveLifeCalendar.ts
         ├── deviceControl
             ├── aiTools
@@ -925,6 +933,27 @@
             ├── presentation
                 └── TranslationModelPicker.tsx
             └── TranslateMessageText.ts
+        ├── mail
+            ├── application
+                ├── Mail.ts
+                ├── MailReadTools.ts
+                └── SendInAppMailTool.ts
+            ├── composition.ts
+            ├── domain
+                ├── Mail.ts
+                └── MailRepository.ts
+            ├── index.ts
+            ├── infrastructure
+                └── SQLiteMailRepository.ts
+            └── presentation
+                ├── MailComposerScreen.styles.ts
+                ├── MailComposerScreen.tsx
+                ├── MailInboxScreen.tsx
+                ├── MailRefreshButton.tsx
+                ├── MailScreen.styles.ts
+                ├── MailScreen.tsx
+                ├── useMailQuery.ts
+                └── useMailUnreadCount.ts
         ├── mcpTools
             ├── application
                 ├── DeleteMcpServer.ts
@@ -1192,7 +1221,6 @@
             ├── application
                 ├── GetPromptCenterSnapshot.ts
                 ├── ManageAssistantPrompts.ts
-                ├── ManageMcpServices.ts
                 ├── ManagePromptCustomBlocks.ts
                 ├── ManagePromptDefaults.ts
                 ├── PromptingRuntimeDependencies.ts
@@ -1534,6 +1562,8 @@
             ├── ExecuteCall.ts
             ├── ExecuteConversationTurns.ts
             ├── ExecuteHostRelationshipReply.ts
+            ├── ExecuteMailReply.ts
+            ├── ExecuteTogetherListeningDecline.ts
             ├── FloatingConversationProjection.ts
             ├── HostModelRunPreparation.ts
             ├── MemoryEmbeddingQueueCoordinator.ts
@@ -1551,7 +1581,6 @@
             ├── AgentRunLoop.ts
             ├── AgentRunState.ts
             ├── AgentRuntime.ts
-            ├── AgentRuntimeControl.ts
             ├── AgentRuntimeGuards.ts
             ├── AgentToolExecutor.ts
             ├── AgentToolRegistry.ts
@@ -1584,7 +1613,8 @@
             ├── OpenAIClient.ts
             ├── OpenAIMessageDecoder.ts
             ├── reasoning.ts
-            └── types.ts
+            ├── types.ts
+            └── VisionRequestImages.ts
         ├── device
             ├── BackgroundRuntime.ts
             ├── CallPresentationSurface.ts
@@ -1621,12 +1651,14 @@
             ├── randomUUID.ts
             ├── RealtimeSpeechAudioSource.ts
             ├── RebaseLegacyMediaReference.ts
+            ├── ResolveBundledImageUri.ts
             ├── SaveImageToGallery.ts
             ├── SystemAlarm.ts
             ├── SystemCalendar.ts
             ├── TemporarySpeechAudioStore.ts
             ├── TextSelection.tsx
             ├── usePersistentAvatarDraft.ts
+            ├── VisionImageResize.ts
             ├── VoiceRecording.ts
             └── XiaohongshuAutomation.ts
         ├── index.ts
@@ -1659,7 +1691,6 @@
                 ├── agentRuntimeSchema.ts
                 ├── aiImageSchema.ts
                 ├── applicationSettingsMigration.ts
-                ├── assistantIdentityMigration.ts
                 ├── assistantNicknameHistoryMigration.ts
                 ├── auxiliaryModelDefaultsSchema.ts
                 ├── backupSnapshot.ts
@@ -1676,15 +1707,12 @@
                 ├── chatToolPackageSchema.ts
                 ├── chatTurnObservabilitySchema.ts
                 ├── chatTurnPresentationSchema.ts
-                ├── companionScheduleMigration.ts
                 ├── connection.ts
-                ├── conversationPinMigration.ts
-                ├── conversationTurnIntegrityRepair.ts
                 ├── defaultRecords.ts
                 ├── groupMembershipSchema.ts
-                ├── groupMentionMetadataMigration.ts
                 ├── hostAIRelationshipSchema.ts
                 ├── initialization.ts
+                ├── mailSchema.ts
                 ├── mcpSchema.ts
                 ├── mediaAssetSchema.ts
                 ├── memoryV3Schema.ts
@@ -1704,7 +1732,6 @@
                 ├── stickerSchema.ts
                 ├── togetherListeningSchema.ts
                 ├── translationModelSchema.ts
-                ├── userProfileSchema.ts
                 ├── wallpaperSelectionSchema.ts
                 └── webSearchSchema.ts
             └── typeAssertions.ts
@@ -1720,9 +1747,11 @@
             ├── AgentToolInputSchema.ts
             ├── HostModelRunPreparation.ts
             ├── index.ts
+            ├── mailToolNames.ts
             ├── ToolCompletionIntent.ts
             ├── ToolContext.ts
-            └── ToolContracts.ts
+            ├── ToolContracts.ts
+            └── VisionImageMetadata.ts
         ├── audio
             └── AudioPlaybackState.ts
         ├── avatar
@@ -1754,10 +1783,8 @@
                 ├── GlassScene.tsx
                 ├── GlassSurface.tsx
                 └── ThemedSurface.tsx
-            ├── constants.ts
             ├── glassBlur.ts
             ├── index.ts
-            ├── legacyTokens.ts
             ├── ThemeProvider.tsx
             ├── themeRegistry.ts
             ├── themes
@@ -1788,7 +1815,6 @@
             ├── AudioPlaybackBar.tsx
             ├── AutoSaveDraftEditor.ts
             ├── AutoSaveErrors.tsx
-            ├── AvatarImage.d.ts
             ├── AvatarImage.tsx
             ├── BackgroundPickerCard.tsx
             ├── Button.tsx
@@ -1834,7 +1860,6 @@
             ├── useAutoSaveFeedback.ts
             ├── useBusyBackHandler.ts
             ├── useFloatingTabBarScrollPadding.ts
-            ├── UserAvatar.d.ts
             └── UserAvatar.tsx
         └── utils
             ├── conversationListOrdering.ts
@@ -1856,6 +1881,7 @@
                                 └── androidoverlayruntime
                                     ├── CallPresentationReturn.kt
                                     ├── DraggableOverlayBehavior.kt
+                                    ├── IncomingCallLaunchCover.kt
                                     ├── OverlayBoundsResolver.kt
                                     ├── OverlayGeometry.kt
                                     ├── OverlayInteractionExclusion.kt
@@ -2014,11 +2040,7 @@
                                         ├── SoftLockController.kt
                                         ├── SoftLockWindowOwner.kt
                                         ├── SystemAlarmController.kt
-                                        ├── SystemCalendarController.kt
-                                        ├── XiaohongshuNoteAutomation.kt
-                                        ├── XiaohongshuPage.kt
-                                        ├── XiaohongshuPublishReceipts.kt
-                                        └── XiaohongshuTextInput.kt
+                                        └── SystemCalendarController.kt
                                     ├── model
                                         ├── AppLaunchResult.kt
                                         ├── DeviceControlRuntimeLifecycle.kt
@@ -2056,10 +2078,7 @@
                                         ├── SoftLockControllerTest.kt
                                         ├── SoftLockWindowOwnerTest.kt
                                         ├── SystemAlarmControllerTest.kt
-                                        ├── SystemCalendarControllerTest.kt
-                                        ├── XiaohongshuPageTest.kt
-                                        ├── XiaohongshuPublishReceiptsTest.kt
-                                        └── XiaohongshuTextInputTest.kt
+                                        └── SystemCalendarControllerTest.kt
                                     ├── model
                                         └── SoftLockCommandTest.kt
                                     ├── runtime
@@ -2079,23 +2098,21 @@
                         └── expo
                             └── modules
                                 └── deviceobserver
+                                    ├── AccessibilityAssistantClient.kt
+                                    ├── AccessibilityAssistantInstaller.kt
+                                    ├── AccessibilityProviderRouter.kt
                                     ├── AccessibilityScreenshotWriter.kt
                                     ├── AppUsageQuery.kt
                                     ├── DeviceBatteryQuery.kt
                                     ├── DeviceClipboardQuery.kt
-                                    ├── DeviceCurrentWindowFence.kt
-                                    ├── DeviceForegroundWindowResolver.kt
                                     ├── DeviceLocationQuery.kt
                                     ├── DeviceObserverAccessibilityService.kt
                                     ├── DeviceObserverConnectionStore.kt
                                     ├── DeviceObserverModule.kt
                                     ├── DeviceOcrSnapshot.kt
                                     ├── DeviceScreenshot.kt
-                                    ├── DeviceScreenshotWindowFence.kt
                                     ├── DeviceSemanticSnapshot.kt
-                                    ├── DeviceSemanticWindowFence.kt
                                     ├── DeviceWindowObservationSource.kt
-                                    ├── DeviceWindowObservationTracker.kt
                                     ├── DeviceWindowState.kt
                                     ├── InstalledLaunchableAppQuery.kt
                                     ├── ManagedScreenshotFile.kt
@@ -2105,12 +2122,8 @@
                         └── expo
                             └── modules
                                 └── deviceobserver
-                                    ├── DeviceForegroundWindowResolverTest.kt
                                     ├── DeviceOcrSnapshotBuilderTest.kt
-                                    ├── DeviceScreenshotWindowFenceTest.kt
-                                    ├── DeviceSemanticWindowFenceTest.kt
                                     ├── DeviceWindowObservationSourceTest.kt
-                                    ├── DeviceWindowObservationTrackerTest.kt
                                     └── ManagedScreenshotFileTest.kt
         ├── index.ts
         └── src
@@ -2140,8 +2153,6 @@
                         └── expo
                             └── modules
                                 └── kimiphonenotifications
-                                    ├── IncomingCallActivity.kt
-                                    ├── IncomingCallSurfaceRegistry.kt
                                     ├── KimiPhoneNotificationsModule.kt
                                     ├── KimiPhoneNotificationsPackage.kt
                                     ├── MessageArrivalProgress.kt
@@ -2352,7 +2363,6 @@
                                     ├── RavenCatAIScheduleSchedulerTest.kt
                                     ├── RavenCatCompanionCompletionRingTest.kt
                                     ├── RavenCatCompanionWakeStoreConcurrencyTest.kt
-                                    ├── RavenCatCompanionWakeStorePendingQueueTest.kt
                                     ├── RavenCatTogetherListeningPresentationStoreRoundTripTest.kt
                                     ├── RavenCatTogetherListeningPresentationStoreTest.kt
                                     ├── service
@@ -2389,6 +2399,24 @@
         ├── index.ts
         └── src
             └── RealtimeSpeechAudioSourceModule.ts
+    ├── vision-image
+        ├── android
+            └── src
+                ├── main
+                    └── java
+                        └── expo
+                            └── modules
+                                └── visionimage
+                                    ├── SampledVisionResize.kt
+                                    ├── VisionImageModule.kt
+                                    └── VisionImageResizer.kt
+                └── test
+                    └── java
+                        └── expo
+                            └── modules
+                                └── visionimage
+                                    └── SampledVisionResizeTest.kt
+        └── index.ts
     ├── voice-message-audio
         ├── android
             └── src

@@ -23,12 +23,15 @@ import type {
   UpsertStatefulTimelineEntryInput,
   UpsertStatefulTimelineEntryResult,
 } from '../domain/MessageRepository';
-import { CHAT_RECORD_STATISTICS_SQL, timelineOrderedMessagesCte, timelineProjectionOrderBy, timelineCursorCondition, type TimelineOrderRow } from './ChatTimelineSql';
+import { CHAT_NON_TOOL_MESSAGE_SQL, CHAT_RECORD_STATISTICS_SQL, timelineOrderedMessagesCte, timelineProjectionOrderBy, timelineCursorCondition, type TimelineOrderRow } from './ChatTimelineSql';
 import { shouldShowTimeSeparatorBefore } from '../domain/MessageTimeSeparator';
 import { cancelRegenerationInTransaction } from './ChatMessageMutationSql';
-import { deleteReplyVersionsForMessages, editSelectedReplyVersion } from '../../reply/infrastructure/ChatReplyVersionSql';
+import { deleteReplyVersionsForMessages, findReplyVersionSet, updateReplyVersionSnapshot } from '../../reply/infrastructure/ChatReplyVersionSql';
 import type { ChatRecordStatistics } from '../domain/ChatRecordStatistics';
-import type { CallTranscriptSearch, ChatMessageRecord, ChatMessageSearchInput, ChatMessageSearchPage } from '../domain/ChatMessageSearch';
+import type {
+  CallTranscriptSearch, ChatConversationSearchCursor, ChatConversationSearchInput, ChatConversationSearchPage,
+  ChatMessageRecord, ChatMessageSearchInput, ChatMessageSearchPage, ChatMessageSearchQuery, ChatSearchRecord,
+} from '../domain/ChatMessageSearch';
 import type { ChatMessageContext, ChatMessageContextInput } from '../domain/ChatMessageContext';
 import { buildGroupMentionModelText, getMessageAttachments, isCallStatusMessageMetadata, parseMessageMetadata } from '../domain/chatMessageMetadata';
 import { getChatMessageActions } from '../domain/ChatMessageActions';
@@ -180,15 +183,27 @@ function normalizeMessageIds(messageIds: readonly number[]): number[] {
 }
 
 export class MessageRepository implements IMessageRepository {
-  searchMessagesForUser(input: ChatMessageSearchInput, calls?: CallTranscriptSearch): Promise<ChatMessageSearchPage> {
-    return this.searchMessages(input, calls);
+  async searchMessagesForUser(input: ChatConversationSearchInput, calls?: CallTranscriptSearch): Promise<ChatConversationSearchPage> {
+    const { entries, hasMore } = await this.searchMessages(input, calls, { after: input.after });
+    if (!hasMore) return { entries, nextCursor: null };
+    const last = entries[entries.length - 1];
+    return { entries, nextCursor: 'messageId' in last
+      ? { createdAt: last.createdAt, messageId: last.messageId }
+      : { createdAt: last.createdAt, entryId: last.entryId } };
   }
 
   async searchMessagesForAssistant(assistantId: string, input: ChatMessageSearchInput, calls?: CallTranscriptSearch): Promise<ChatMessageSearchPage> {
-    return this.searchMessages(input, calls, assistantId);
+    const offset = input.offset ?? 0;
+    const { entries, hasMore } = await this.searchMessages(input, calls, { offset }, assistantId);
+    return { entries, nextOffset: hasMore ? offset + entries.length : null };
   }
 
-  private async searchMessages(input: ChatMessageSearchInput, calls?: CallTranscriptSearch, assistantId?: string): Promise<ChatMessageSearchPage> {
+  private async searchMessages(
+    input: ChatMessageSearchQuery,
+    calls: CallTranscriptSearch | undefined,
+    pagination: { after: ChatConversationSearchCursor | undefined } | { offset: number },
+    assistantId?: string,
+  ): Promise<{ entries: ChatSearchRecord[]; hasMore: boolean }> {
     const db = databaseCoordinator.openTaskExecutor({ name: 'chat.searchMessages', feature: 'chat', priority: assistantId === undefined ? 'interactive' : 'runtime' });
     return db.withExclusiveTransactionAsync(async tx => {
       const conditions = [
@@ -203,8 +218,17 @@ export class MessageRepository implements IMessageRepository {
       if (assistantId !== undefined) { conditions.push(MESSAGE_LOOKUP_ACCESS); params.push(assistantId, assistantId); }
       if (input.from !== undefined) { conditions.push('julianday(m.created_at) >= julianday(?)'); params.push(input.from); }
       if (input.to !== undefined) { conditions.push('julianday(m.created_at) <= julianday(?)'); params.push(input.to); }
-      const offset = input.offset ?? 0;
       const callMatches = calls?.(input, assistantId);
+      const after = 'after' in pagination ? pagination.after : undefined;
+      let cursorCondition = '';
+      const cursorParams: (string | number)[] = [];
+      if (after) {
+        // 同一时刻先排消息再排通话发言，与联合查询的排序保持一致。
+        const tie = 'messageId' in after ? '(messageId < ? OR messageId IS NULL)' : '(messageId IS NULL AND entryId < ?)';
+        cursorCondition = `WHERE julianday(createdAt) < julianday(?) OR (julianday(createdAt) = julianday(?) AND ${tie})`;
+        cursorParams.push(after.createdAt, after.createdAt, 'messageId' in after ? after.messageId : after.entryId);
+      }
+      const offset = 'offset' in pagination ? pagination.offset : 0;
       const page = await tx.getAllAsync<{
         messageId: number | null; callId: string; entryId: string; createdAt: string; text: string;
         role: 'user' | 'assistant'; name: string; assistantId: string | null;
@@ -214,8 +238,9 @@ export class MessageRepository implements IMessageRepository {
             NULL AS text, NULL AS role, NULL AS name, NULL AS assistantId
           FROM chat_visible_messages m ${MESSAGE_LOOKUP_JOINS} WHERE ${conditions.join(' AND ')}
           ${callMatches ? 'UNION ALL ' + callMatches.sql : ''}
-        ) SELECT * FROM matches ORDER BY julianday(createdAt) DESC, messageId DESC, entryId DESC LIMIT 21 OFFSET ?`,
-        [...params, ...(callMatches?.params ?? []), offset],
+        ) SELECT * FROM matches ${cursorCondition}
+          ORDER BY julianday(createdAt) DESC, messageId DESC, entryId DESC LIMIT 21 OFFSET ?`,
+        [...params, ...(callMatches?.params ?? []), ...cursorParams, offset],
       );
       const selected = page.slice(0, 20);
       const rows = await tx.getAllAsync<MessageLookupRow>(
@@ -232,7 +257,7 @@ export class MessageRepository implements IMessageRepository {
           text: row.text, createdAt: row.createdAt,
           author: { role: row.role, name: row.name, assistantId: row.assistantId },
         }),
-        nextOffset: page.length > 20 ? offset + 20 : null,
+        hasMore: page.length > 20,
       };
     });
   }
@@ -454,6 +479,19 @@ export class MessageRepository implements IMessageRepository {
     }
   }
 
+  async getQuotableUserMessage(sessionId: string, messageId: number): Promise<ChatMessage | null> {
+    const db = databaseCoordinator.openTaskExecutor({ name: 'chat.getQuotableUserMessage', feature: 'chat', priority: 'interactive' });
+    const row = await db.getFirstAsync<MessageRow>(
+      `SELECT m.* FROM chat_visible_messages m LEFT JOIN sessions s ON s.id = m.session_id
+       WHERE m.id = ? AND m.session_id = ? AND m.sender_type = 'user'
+         AND m.id > COALESCE(s.visible_after_message_id, 0)`,
+      [messageId, sessionId],
+    );
+    if (!row) return null;
+    const message = this.mapRowToEntity(row);
+    return getChatMessageActions(message).quote ? message : null;
+  }
+
   async getMessageByClientMessageId(
     sessionId: string,
     clientMessageId: string
@@ -551,10 +589,11 @@ export class MessageRepository implements IMessageRepository {
         `m.session_id = ?
          AND m.id > COALESCE((SELECT visible_after_message_id FROM sessions WHERE id = m.session_id), 0)`,
       )}
-       SELECT * FROM ordered_messages
+       SELECT m.* FROM ordered_messages m
        WHERE id NOT IN (SELECT value FROM json_each(?))
-         AND sender_type NOT IN ('reasoning', 'tool')
-         AND COALESCE(CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.type') END, '') NOT IN ('toolStatus', 'agentActivity')
+         AND ${CHAT_NON_TOOL_MESSAGE_SQL}
+         AND sender_type <> 'reasoning'
+         AND COALESCE(CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.type') END, '') <> 'agentActivity'
        ORDER BY ${timelineProjectionOrderBy('DESC')}
        LIMIT ?`,
       [sessionId, JSON.stringify(excludedMessageIds), limit],
@@ -629,6 +668,7 @@ export class MessageRepository implements IMessageRepository {
       `SELECT * FROM chat_visible_messages
        WHERE session_id = ?
          AND is_me = 1
+         AND status <> 'failed'
          AND json_extract(metadata_json, '$.type') IS NOT 'callStatus'
          AND id > ? AND id <= ?
        ORDER BY id ASC`,
@@ -666,7 +706,17 @@ export class MessageRepository implements IMessageRepository {
     return this.queryLatestVisibleMessage(transaction, sessionId, [], true);
   }
 
-  async getMessagesInSelectionUnitInTransaction(transaction: DatabaseTransactionExecutor, sessionId: string, selectionKey: string): Promise<ChatMessage[]> {
+  async deleteTurnPresentationInTransaction(transaction: DatabaseTransactionExecutor, sessionId: string, runId: string): Promise<void> {
+    const running = await transaction.getFirstAsync(`SELECT 1 FROM conversation_turn_runs
+      WHERE session_id = ? AND run_id = ? AND status = 'active'
+      UNION ALL SELECT 1 FROM chat_turn_presentations WHERE session_id = ? AND run_id = ? AND state = 'open' LIMIT 1`,
+    [sessionId, runId, sessionId, runId]);
+    if (running) throw new Error('请先结束本轮回复，再删除整轮记录');
+    // 只有思考的中断轮次可能只存在于展示表，删除展示记录会级联删除它的片段。
+    await transaction.runAsync('DELETE FROM chat_turn_presentations WHERE session_id = ? AND run_id = ?', [sessionId, runId]);
+  }
+
+  async getMessagesInSelectionUnitInTransaction(transaction: DatabaseReadExecutor, sessionId: string, selectionKey: string): Promise<ChatMessage[]> {
     const separator = selectionKey.indexOf(':');
     const kind = selectionKey.slice(0, separator);
     const identity = selectionKey.slice(separator + 1);
@@ -707,6 +757,7 @@ export class MessageRepository implements IMessageRepository {
            COALESCE(segment_index, 0) AS segment_index FROM ordered_messages
          WHERE id NOT IN (SELECT value FROM json_each(?)) AND sender_type NOT IN ('reasoning', 'tool')
            AND COALESCE(CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.type') END, '') NOT IN ('toolStatus', 'agentActivity')
+           AND json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json END, '$.blockedScheduleMessage') IS NOT 1
          ORDER BY ${timelineProjectionOrderBy('DESC')} LIMIT 1
        ), display_preview AS (
          SELECT json_extract(i.shown_json, '$.text') AS text,
@@ -761,7 +812,8 @@ export class MessageRepository implements IMessageRepository {
        SELECT * FROM ordered_messages
        WHERE id NOT IN (SELECT value FROM json_each(?))
          ${previewOnly ? `AND sender_type NOT IN ('reasoning', 'tool')
-           AND COALESCE(CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.type') END, '') NOT IN ('toolStatus', 'agentActivity')` : ''}
+           AND COALESCE(CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.type') END, '') NOT IN ('toolStatus', 'agentActivity')
+           AND json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json END, '$.blockedScheduleMessage') IS NOT 1` : ''}
        ORDER BY ${timelineProjectionOrderBy('DESC')}
        LIMIT 1`,
       [sessionId, JSON.stringify(excludedMessageIds)]
@@ -1213,6 +1265,9 @@ export class MessageRepository implements IMessageRepository {
     transaction: DatabaseTransactionExecutor,
     input: CommitMessagesInput,
   ): Promise<ChatMessage[]> {
+    if (input.requireDirectChatOpen && await this.isDirectChatBlockedInTransaction(transaction, input.messages[0].sessionId)) {
+      throw new Error('当前处于拉黑状态，无法发送私聊消息');
+    }
     if (input.messages.length === 0) return [];
     const sessionId = input.messages[0].sessionId;
     const hasMultipleSessions = input.messages.some((message) => message.sessionId !== sessionId);
@@ -1446,6 +1501,14 @@ export class MessageRepository implements IMessageRepository {
     return row ? this.mapRowToEntity(row) : null;
   }
 
+  async isDirectChatBlockedInTransaction(transaction: DatabaseTransactionExecutor, sessionId: string): Promise<boolean> {
+    return await transaction.getFirstAsync(
+      `SELECT 1 FROM sessions WHERE id = ?
+        AND (blocked_by_user_at IS NOT NULL OR blocked_by_assistant_at IS NOT NULL)`,
+      [sessionId],
+    ) !== null;
+  }
+
   async listTurnMessagesInTransaction(transaction: DatabaseReadExecutor, runId: string): Promise<ChatMessage[]> {
     const rows = await transaction.getAllAsync<MessageRow>(
       'SELECT * FROM messages WHERE turn_run_id = ? AND turn_item_index IS NOT NULL ORDER BY turn_item_index', [runId],
@@ -1474,7 +1537,11 @@ export class MessageRepository implements IMessageRepository {
     );
     const edited = (await this.getMessageByIdInTransaction(transaction, input.messageId))!;
     await cancelRegenerationInTransaction(transaction, edited.sessionId);
-    await editSelectedReplyVersion(transaction, edited);
+    if (edited.turnRunId && edited.turnItemIndex != null) {
+      const set = await findReplyVersionSet(transaction, edited.turnRunId);
+      if (set) await updateReplyVersionSnapshot(transaction, set.selected_version_id,
+        await this.listTurnMessagesInTransaction(transaction, edited.turnRunId));
+    }
     // 完成回复的手动改字仍是已展示事实，避免旧展示快照把新正文扣留在可见视图之外。
     await transaction.runAsync(`UPDATE chat_turn_display_items
       SET snapshot_json = json_set(snapshot_json, '$.text', ?),
@@ -1712,17 +1779,17 @@ export class MessageRepository implements IMessageRepository {
   async deleteMessagesWithMediaCandidatesInTransaction(
     transaction: DatabaseTransactionExecutor,
     messageIds: readonly number[],
-    options?: { preserveReplyVersions: boolean },
+    { replyVersions = 'all' }: { replyVersions?: 'selected' | 'all' | 'preserve' } = {},
   ): Promise<DeleteMessagesWithMediaCandidatesResult> {
     const targetIds = normalizeMessageIds(messageIds);
     if (targetIds.length === 0) return { deletedMessageIds: [], mediaAssetCandidates: [] };
     const placeholders = targetIds.map(() => '?').join(', ');
-    const rows = await transaction.getAllAsync<{ id: number; session_id: string }>(
-      `SELECT id, session_id FROM messages WHERE id IN (${placeholders}) ORDER BY id ASC`, targetIds,
+    const rows = await transaction.getAllAsync<{ id: number; session_id: string; turn_run_id: string | null; turn_item_index: number | null }>(
+      `SELECT id, session_id, turn_run_id, turn_item_index FROM messages WHERE id IN (${placeholders}) ORDER BY id ASC`, targetIds,
     );
     if (rows.length === 0) return { deletedMessageIds: [], mediaAssetCandidates: [] };
     // 版本交接已经由回复事务裁决，删除源版本的正式行不能撤销交接自己的 owner。
-    if (!options?.preserveReplyVersions) {
+    if (replyVersions !== 'preserve') {
       for (const sessionId of new Set(rows.map((row) => row.session_id))) {
         await cancelRegenerationInTransaction(transaction, sessionId);
       }
@@ -1730,9 +1797,17 @@ export class MessageRepository implements IMessageRepository {
     const candidates = await transaction.getAllAsync<{ asset_id: string }>(
       MESSAGE_MEDIA_ASSET_CANDIDATES_QUERY.replace('{{MESSAGE_IDS}}', placeholders), targetIds,
     );
-    const versionAssets = options?.preserveReplyVersions ? [] : await deleteReplyVersionsForMessages(transaction, targetIds);
+    const versionAssets = replyVersions === 'all' ? await deleteReplyVersionsForMessages(transaction, targetIds) : [];
     const deleted = await transaction.runAsync(`DELETE FROM messages WHERE id IN (${placeholders})`, targetIds);
     if (deleted.changes !== rows.length) throw new Error('事务内删除消息数与读取行数不一致');
+    if (replyVersions === 'selected') {
+      const runs = new Set(rows.flatMap(row => row.turn_run_id && row.turn_item_index !== null ? [row.turn_run_id] : []));
+      for (const runId of runs) {
+        const set = await findReplyVersionSet(transaction, runId);
+        if (set) await updateReplyVersionSnapshot(transaction, set.selected_version_id,
+          await this.listTurnMessagesInTransaction(transaction, runId));
+      }
+    }
     return { deletedMessageIds: rows.map((row) => row.id), mediaAssetCandidates: [...new Set([...versionAssets, ...candidates.map((row) => row.asset_id)])] };
   }
 

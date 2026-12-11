@@ -13,14 +13,14 @@ export function listBubbleSkins(): Promise<BubbleSkin[]> {
 
 export function importBubbleSkin(
   input: ImportBubbleSkinInput,
-): Promise<BubbleSkin> {
+): Promise<void> {
   return getFloatingLayerRuntimeDependencies().repositories.bubbleSkins.import(input);
 }
 
 export function renameBubbleSkin(
   skin: BubbleSkin,
   name: string,
-): Promise<BubbleSkin> {
+): Promise<void> {
   assertUserSkin(skin, '重命名');
   return getFloatingLayerRuntimeDependencies().repositories.bubbleSkins.rename(skin.id, name);
 }
@@ -30,11 +30,11 @@ export function deleteBubbleSkin(skin: BubbleSkin): Promise<void> {
   return getFloatingLayerRuntimeDependencies().repositories.bubbleSkins.delete(skin.id);
 }
 
-export function selectBubbleSkin(id: string): Promise<BubbleSkin> {
+export function selectBubbleSkin(id: string): Promise<void> {
   return getFloatingLayerRuntimeDependencies().repositories.bubbleSkins.select(id);
 }
 
-export function updateBubbleSkinImage(input: UpdateBubbleSkinImageInput): Promise<BubbleSkin> {
+export function updateBubbleSkinImage(input: UpdateBubbleSkinImageInput): Promise<void> {
   return getFloatingLayerRuntimeDependencies().repositories.bubbleSkins.updateImage(input);
 }
 

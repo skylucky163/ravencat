@@ -39,6 +39,7 @@ export type PromptBlockKey =
   | 'tool_context_explanation'
   | 'agent_registry_summary'
   | 'moments_social_inbox'
+  | 'mail_social_inbox'
   | 'assistant_nickname'
   | 'interaction_environment'
   | 'application_trigger'
@@ -75,6 +76,8 @@ export interface PromptPackBlock {
   placeholderTodo?: string;
   estimatedTokens?: number;
   systemSegment?: PromptSystemSegment;
+  /** 本轮模型需要的私有资料，保存 HTTP 诊断副本时隐藏。 */
+  omitFromHttpDiagnostics?: true;
 }
 
 export interface PromptPresetItemDefinition {
@@ -160,9 +163,16 @@ export interface PromptPackGroupChatContext {
   currentTurnUserMessageIds?: number[];
   inputUpperBoundMessageId?: number;
   planId?: string | null;
+  declineSpeechInstruction?: string;
 }
 
 export interface PromptPackRuntimeContext {
+  privateChatBlockNotice?: string;
+  mail?: {
+    history: readonly PromptPackMessage[];
+    userBlockedAssistant: boolean;
+    assistantBlockedUser: boolean;
+  };
   /** 应用触发没有新的用户发言；携带资料进入本轮 system，不伪造 user 输入。 */
   inputSource?: 'application';
   /** Host 在一次 Prompt 组装开始时解析的当前对话者显示名，供多个 block 共享。 */
@@ -225,6 +235,7 @@ export interface PromptPack {
   /** 应用触发没有真实用户输入时为 null；触发资料在本轮 system 中。 */
   currentInput: PromptPackTextMessage | null;
   modelMessages: PromptPackRequestMessage[];
+  omitHttpDiagnosticBodies?: true;
   estimatedTokenCount: number;
   truncationLog?: string[];
 }

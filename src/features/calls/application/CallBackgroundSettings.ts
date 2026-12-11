@@ -4,7 +4,7 @@ import { createRuntimeSlot } from '@shared/runtime/RuntimeSlot';
 import { databaseCoordinator, type DatabaseTransactionExecutor } from '@platform/persistence';
 import { PERSISTENT_IMAGE_CATEGORY, copyPickedImageToAppStorage, deleteManagedPersistentImageIfExists, isAppCacheFileUri } from '@platform/device/DeviceMediaService';
 import { commitCroppedImageSelection, createMediaAssetWithReference, MEDIA_ASSET_STORAGE_BACKEND, releaseMediaAssetCandidates, resolveMediaAsset, type CroppedImageSelectionInput } from '@features/media';
-import type { CallBackgroundRepository } from '../domain/CallBackgroundRepository';
+import type { CallBackgroundRepository } from '../domain/CallMediaSelectionRepositories';
 
 const LEGACY_BACKGROUND_KEY = 'kimi_phone.call.background_uri';
 const backgroundRuntime = createRuntimeSlot<{ repository: CallBackgroundRepository }>('Calls background');
@@ -21,12 +21,17 @@ function publishBackgroundChanged(assistantId: string): void {
   for (const listener of backgroundListeners) listener(assistantId);
 }
 
+async function readCallBackgroundSelection(assistantId: string) {
+  const repository = backgroundRuntime.get().repository;
+  const selection = await repository.get(assistantId);
+  if (selection) return selection;
+
+  await ensureCallBackgroundMigration();
+  return repository.get(assistantId);
+}
+
 export async function getCallBackgroundImageSelection(assistantId: string) {
-  let selection = await backgroundRuntime.get().repository.get(assistantId);
-  if (!selection) {
-    await ensureCallBackgroundMigration();
-    selection = await backgroundRuntime.get().repository.get(assistantId);
-  }
+  const selection = await readCallBackgroundSelection(assistantId);
   return { mediaAssetId: selection?.mediaAssetId ?? null, legacyUri: null };
 }
 
@@ -58,7 +63,7 @@ async function retireLegacySetting(): Promise<void> {
 async function commitBackgroundImage(
   input: { sourceUri: string; sourceWidth?: number | null },
   commit: (transaction: DatabaseTransactionExecutor, assetId: string) => Promise<unknown>,
-): Promise<{ assetId: string; uri: string }> {
+): Promise<string> {
   const draftUri = await copyPickedImageToAppStorage({
     sourceUri: input.sourceUri, category: PERSISTENT_IMAGE_CATEGORY.callBackground, entityId: 'draft',
     compression: { maxWidth: 1800, quality: 0.88, sourceWidth: input.sourceWidth },
@@ -68,7 +73,7 @@ async function commitBackgroundImage(
       storageBackend: MEDIA_ASSET_STORAGE_BACKEND.persistentImage, sourceUri: draftUri,
       fileName: 'call-background.jpg', mimeType: 'image/jpeg', width: null, height: null, durationMs: null,
     }, ({ transaction, asset }) => commit(transaction, asset.id));
-    return { assetId: result.asset.id, uri: (await resolveMediaAsset(result.asset.id)).localUri };
+    return result.asset.id;
   } finally {
     await deleteManagedPersistentImageIfExists(draftUri);
   }
@@ -82,9 +87,9 @@ async function migrateLegacyCallBackground(): Promise<void> {
   // 已删除或明确改选的角色不再消费旧文件，迁移收尾也不应依赖它可读。
   const uri = migration.hasUnassignedRoles ? await AsyncStorage.getItem(LEGACY_BACKGROUND_KEY) : null;
   if (uri !== null) {
-    const prepared = await commitBackgroundImage({ sourceUri: uri }, (tx, assetId) => repository.completeLegacyMigration(tx, assetId));
+    const assetId = await commitBackgroundImage({ sourceUri: uri }, (tx, id) => repository.completeLegacyMigration(tx, id));
     // 若准备期间所有旧角色都被删除/改选，刚迁入的资产也需要按真实引用释放。
-    await releaseMediaAssetCandidates([prepared.assetId]);
+    await releaseMediaAssetCandidates([assetId]);
   } else {
     await databaseCoordinator.transaction({ name: 'calls.background.migrate-legacy', feature: 'calls', priority: 'interactive' }, (tx) => repository.completeLegacyMigration(tx, null));
   }
@@ -113,22 +118,16 @@ export async function clearLegacyCachedCallBackground(): Promise<boolean> {
 }
 
 export async function loadCallBackgroundUri(assistantId: string): Promise<string | null> {
-  const repository = backgroundRuntime.get().repository;
-  let selection = await repository.get(assistantId);
-  if (!selection) {
-    await ensureCallBackgroundMigration();
-    selection = await repository.get(assistantId);
-  }
+  const selection = await readCallBackgroundSelection(assistantId);
   return selection?.mediaAssetId ? (await resolveMediaAsset(selection.mediaAssetId)).localUri : null;
 }
 
-export async function setCustomCallBackground(input: SetCustomCallBackgroundInput): Promise<string> {
+export async function setCustomCallBackground(input: SetCustomCallBackgroundInput): Promise<void> {
   const repository = backgroundRuntime.get().repository;
   const previous = await repository.get(input.assistantId);
-  const prepared = await commitBackgroundImage(input, (tx, assetId) => repository.commit(tx, input.assistantId, previous?.revision ?? null, assetId));
+  await commitBackgroundImage(input, (tx, assetId) => repository.commit(tx, input.assistantId, previous?.revision ?? null, assetId));
   await releaseMediaAssetCandidates([previous?.mediaAssetId]);
   publishBackgroundChanged(input.assistantId);
-  return prepared.uri;
 }
 
 export async function clearCallBackground(assistantId: string): Promise<void> {

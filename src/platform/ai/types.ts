@@ -6,11 +6,14 @@
  * @module platform/ai/types
  */
 
+import type { VisionImageSourceMetadata } from '@shared/aiTools';
+
 // ============================================================================
 // AI 配置类型
 // ============================================================================
 
 export type ReasoningEffort = 'auto' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type MaxTokensField = 'max_tokens' | 'max_completion_tokens';
 
 export interface AIClientConfig {
   baseURL: string;
@@ -18,8 +21,10 @@ export interface AIClientConfig {
   model: string;
   temperature?: number | null;
   maxTokens?: number | null;
+  maxTokensField?: MaxTokensField | null;
   topP?: number | null;
   systemPrompt?: string;
+  omitHttpDiagnosticBodies?: true;
   disableThinking?: boolean;
   reasoningEffort?: ReasoningEffort;
   /** 仅声明 content 使用开头 think 标签的接口启用；未声明时只识别已知标签模型。 */
@@ -38,6 +43,8 @@ export interface TextContentPart {
 export interface ImageContentPart {
   type: 'image_url';
   image_url: { url: string };
+  /** 文件边界已确认、与实际待发送图片对应的元数据；仅内部传递，序列化进请求前移除。 */
+  sourceMetadata?: VisionImageSourceMetadata;
 }
 
 export type ContentPart = TextContentPart | ImageContentPart;
@@ -72,6 +79,7 @@ export interface ToolCall {
 
 export interface ChatResponse {
   httpStatus?: number | null;
+  parameterRejected?: boolean;
   usageReported?: boolean;
   text: string;
   reasoningText?: string;
@@ -228,6 +236,7 @@ export interface ConnectionTestOptions {
   reasoningEffort?: ReasoningEffort;
   temperature?: number | null;
   maxTokens?: number | null;
+  maxTokensField?: MaxTokensField | null;
   topP?: number | null;
   skipParams?: boolean;
 }

@@ -45,7 +45,7 @@ export function getCurrentUserNameInTransaction(transaction: DatabaseTransaction
   return userProfileRepository.getNameInTransaction(transaction);
 }
 
-// 文字资料与 legacy 头像更新
+// 文字资料更新与恢复默认头像
 //
 // 改名只写 user_profile：Moments V2 的作者身份是 authorId，历史朋友圈/评论/点赞
 // 保留写入时的 name snapshot，展示时按 authorId 解析当前名称，因此改名不重写任何历史行。
@@ -53,15 +53,15 @@ export async function updateCurrentUserProfile(
   updates: UpdateUserProfileInput
 ): Promise<UserProfile> {
   // 头像替换会清掉旧的 avatar_media_asset_id：替换前读一次旧引用作为 targeted release 候选。
-  const replacesAvatar = updates.avatar !== undefined;
+  const clearsAvatar = updates.avatar === null;
   let previousAvatarMediaAssetId: string | null = null;
-  if (replacesAvatar) {
+  if (clearsAvatar) {
     const previous = await userProfileRepository.getAvatarMediaAssetReference(SELF_USER_PROFILE_ID);
     previousAvatarMediaAssetId = previous?.avatarMediaAssetId ?? null;
   }
 
   const updatedProfile = await userProfileRepository.update(updates);
-  if (replacesAvatar) {
+  if (clearsAvatar) {
     await releaseMediaAssetCandidates([previousAvatarMediaAssetId]);
   }
   emitUserProfileUpdated(updatedProfile);

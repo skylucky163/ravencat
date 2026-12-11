@@ -8,6 +8,8 @@
  */
 
 import type { AIProfile } from '@features/assistants';
+import { getDirectChatBlock } from '../../conversation/application/DirectChatBlocking';
+import { describeDirectChatBlockForAssistant } from '../../conversation/domain/DirectChatBlock';
 import { USER_SUMMON_INTENT } from '../../reply/domain/UserSummonIntent';
 import type { ChatMessage } from '../../messages/domain/ChatMessage';
 import { getMessageAttachments } from '../../messages/domain/chatMessageMetadata';
@@ -15,6 +17,7 @@ import { getChatMessageRuntimeDependencies } from '../../messages/application/Ch
 import { getChatGroupRuntimeDependencies } from './ChatGroupRuntime';
 import { emitChatMessagesUpdated } from '../../messages/events/ChatEvents';
 import { processAIReply, type AIReplyConfig } from '../../reply/application/ProcessAIReply';
+import { AUTONOMOUS_SILENT_REPLY } from '../../reply/application/AutonomousReplyContract';
 import { createGroupSegmentedReplyPersistence } from './GroupAssistantTurnCommit';
 import { registerGroupSpeechAbort } from './GroupSpeechExecutionAbort';
 import type {
@@ -32,6 +35,8 @@ const GROUP_MEMBER_TURN_REQUEST = [
   '请依据上方按时间顺序排列的群聊记录，自然回应标记为“本轮用户输入”的消息，并考虑本轮其他成员已经给出的回复。',
   'Respond naturally using the chronological group timeline above, focusing on messages marked as current user input and considering replies already given by other members in this turn.',
 ].join('\n');
+const GROUP_SPEECH_DECLINE_INSTRUCTION =
+  `你可以在开始发言或调用工具前选择不发言。要略过本轮，最终正文只输出 ${AUTONOMOUS_SILENT_REPLY}。被用户点名时优先考虑回应，但仍可略过。`;
 
 function toAIReplyConfig(ai: AIProfile): AIReplyConfig {
   return {
@@ -48,6 +53,7 @@ function toAIReplyConfig(ai: AIProfile): AIReplyConfig {
     disableThinking: ai.disableThinking,
     reasoningEffort: ai.reasoningEffort,
     maxTokens: ai.maxTokens,
+    maxTokensField: ai.maxTokensField,
     privateContextPrimaryLimit: ai.privateContextPrimaryLimit,
     privateContextSecondaryLimit: ai.privateContextSecondaryLimit,
     groupContextPrimaryLimit: ai.groupContextPrimaryLimit,
@@ -177,6 +183,8 @@ async function executeGroupSpeechTask(
     return;
   }
 
+  const privateChatBlock = await getDirectChatBlock(ai.id);
+  const privateChatBlockNotice = describeDirectChatBlockForAssistant(privateChatBlock);
   let didProduceReply = false;
   let replyFailureMessage: string | null = null;
   const persistence = createGroupSegmentedReplyPersistence({
@@ -206,6 +214,14 @@ async function executeGroupSpeechTask(
       },
       {
         abortSignal: abortController.signal,
+          ...(privateChatBlockNotice ? {
+            privateChatBlockNotice: [
+              privateChatBlockNotice,
+              '你们仍可在群里正常发言和回复。即使被用户点名，也可以按你们的关系选择略过。',
+              ...(privateChatBlock.assistantAt !== null ? ['你可以直接解除自己设下的拉黑。'] : []),
+              ...(privateChatBlock.userAt !== null ? ['用户设下的拉黑只能由用户解除；若要请求解除，可以在群里说或使用内置邮件工具。'] : []),
+            ].join(''),
+          } : {}),
         replyRunId: task.id,
         triggerSource: 'group_chat',
         triggerReason: toTriggerReason(task),
@@ -233,6 +249,7 @@ async function executeGroupSpeechTask(
           taskId: task.id,
           taskSource: task.source,
           sequenceOrder: task.sequenceOrder,
+           declineSpeechInstruction: GROUP_SPEECH_DECLINE_INSTRUCTION,
           currentTurnUserMessageIds: context.currentUserMessages.map((message) => message.id),
           inputUpperBoundMessageId: context.inputUpperBoundMessageId,
         },
@@ -250,6 +267,7 @@ async function executeGroupSpeechTask(
   }
 
   const output = persistence.getReplyOutput();
+  if (output.declined) return;
   const finishNotice = output.finishReason === 'length'
     ? '模型已达到输出长度上限，生成被截断'
     : output.finishReason === 'content_filter'

@@ -21,14 +21,10 @@ import { useWalletRecordActions } from '../useWalletRecordActions';
 export default function HistoryDetailScreen({
   onBack,
   timeRange,
-  initialData,
 }: HistoryDetailScreenProps) {
   const styles = useStyles();
   const theme = useTheme();
-  const { loading, summary, categories, expenseGroups, incomeGroups, pieData, reload } = useHistoryDetail({
-    timeRange,
-    initialData,
-  });
+  const { loading, summary, categories, expenseGroups, incomeGroups, pieData, reload } = useHistoryDetail(timeRange);
   const recordActions = useWalletRecordActions(reload);
 
   // 处理 Android 返回键，返回历史记账列表

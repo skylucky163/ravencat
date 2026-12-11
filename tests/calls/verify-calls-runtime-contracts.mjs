@@ -90,6 +90,8 @@ compileProductionModule('src/features/chat/reply/infrastructure/ChatReplyVersion
 
 for (const relativePath of [
   'src/features/calls/application/CallPromptBlocks.ts',
+  'src/features/calls/application/lifecycle.ts',
+  'src/features/calls/aiTools/RequestVideoCallTool.ts',
   'src/features/calls/domain/CallHistory.ts',
   'src/features/calls/infrastructure/SQLiteCallHistoryRepository.ts',
   'src/features/calls/application/CallPromptDefinitions.ts',
@@ -148,6 +150,7 @@ writeRuntimeModule('node_modules/@platform/device/index.js', `
 const runtime = () => globalThis.__callsContractFakes;
 exports.requestNotificationPermission = (...args) => runtime().requestNotificationPermission(...args);
 exports.dismissAIIncomingCallNotification = (...args) => runtime().dismissAIIncomingCallNotification(...args);
+exports.getIncomingCallUnavailableReason = (...args) => runtime().getIncomingCallUnavailableReason(...args);
 exports.sendAIIncomingCallNotification = (...args) => runtime().sendAIIncomingCallNotification(...args);
 exports.temporarySpeechAudioStore = {
   deleteIfExists: (...args) => runtime().temporarySpeechAudioStore.deleteIfExists(...args),
@@ -222,6 +225,7 @@ const { parseOutgoingCallDecision } = loadCompiled('src/features/calls/applicati
 const { AICallRuntimeService, aiCallRuntimeService } = loadCompiled(
   'src/features/calls/application/runtime/AICallRuntimeService.ts'
 );
+const { RequestVideoCallTool } = loadCompiled('src/features/calls/aiTools/RequestVideoCallTool.ts');
 const { registerCallMediaOwner, finishCallMediaSession } = loadCompiled(
   'src/features/calls/application/runtime/CallMediaSession.ts'
 );
@@ -297,7 +301,9 @@ const chatMetadata = loadCompiled(
   'src/features/chat/messages/domain/chatMessageMetadata.ts'
 );
 
+let privateContactBlock = { userAt: null, assistantAt: null };
 configureCallRuntimeDependencies({
+  getPrivateContactBlock: async () => privateContactBlock,
   chat: {
     upsertCallTimelineEntry: (...args) => fakeRuntime.chat.upsertCallTimelineEntry(...args),
     appendExternalAssistantMessage: (...args) => fakeRuntime.chat.appendExternalAssistantMessage(...args),
@@ -379,8 +385,6 @@ function createCall(overrides = {}) {
   };
 }
 
-// P0 双 incoming surface 收口：RN CallScreen 恢复语义由 Calls 层唯一判定。
-// incoming requested/ringing 由原生来电 surface（CallStyle / IncomingCallActivity）独占，
 for (const direction of ['incoming', 'outgoing']) {
   for (const state of ['ended', 'missed', 'rejected', 'failed']) {
     assert.equal(shouldRestoreCallScreen(createCall({ direction, state })), false,
@@ -388,22 +392,10 @@ for (const direction of ['incoming', 'outgoing']) {
   }
 }
 
-// Host 不得自动打开 RN 通话页；只有 acceptCall() 进入 active 后才恢复。
-assert.equal(
-  shouldRestoreCallScreen(createCall({ direction: 'incoming', state: 'requested' })),
-  false,
-  'incoming requested 不得自动恢复 RN CallScreen（原生来电 surface 独占）'
-);
-assert.equal(
-  shouldRestoreCallScreen(createCall({ direction: 'incoming', state: 'ringing' })),
-  false,
-  'incoming ringing 不得自动恢复 RN CallScreen（原生来电 surface 独占）'
-);
-assert.equal(
-  shouldRestoreCallScreen(createCall({ direction: 'incoming', state: 'active' })),
-  true,
-  'native accept 使 call 进入 active 后必须恢复 RN active call screen'
-);
+for (const state of ['requested', 'ringing', 'connecting', 'active']) {
+  assert.equal(shouldRestoreCallScreen(createCall({ direction: 'incoming', state })), true,
+    `incoming ${state} 由同一个通话路由恢复`);
+}
 for (const state of ['requested', 'ringing', 'dialing', 'connecting', 'active']) {
   assert.equal(
     shouldRestoreCallScreen(createCall({ direction: 'outgoing', state })),
@@ -1048,7 +1040,8 @@ function resetRuntime(callRepository = createCallRepository()) {
   fakeRuntime.requestNotificationPermission = async () => fakeRuntime.notificationGranted;
   fakeRuntime.requestCallCameraPermission = async () => fakeRuntime.cameraPermission;
   fakeRuntime.dismissAIIncomingCallNotification = async () => undefined;
-  fakeRuntime.sendAIIncomingCallNotification = async () => true;
+  fakeRuntime.getIncomingCallUnavailableReason = async () => null;
+  fakeRuntime.sendAIIncomingCallNotification = async () => ({ posted: true, status: 'posted' });
   fakeRuntime.createAIClient = () => ({
     async chat() {
       throw new Error('本契约场景不应访问真实 AI');
@@ -1296,9 +1289,7 @@ scenario('冷启动只收口遗留通话并更新原状态气泡', async () => {
   assert.deepEqual(runtime.terminatedCalls, [], '冷启动收口不得触发终态跟进监听');
 });
 
-scenario('冷启动保护响铃窗口内的 incoming ringing，pending accept 正常接通', async () => {
-  // 原生 IncomingCallActivity 冷启动 accept：response 先持久化，MainActivity 启动后
-  // reconcile 先跑、pending response 后消费；合法 ringing 不得在 accept 前被判 runtimeError。
+scenario('冷启动打开响铃窗口内的来电后可以正常接通', async () => {
   const ringingCall = createCall({
     direction: 'incoming',
     state: 'ringing',
@@ -1319,7 +1310,7 @@ scenario('冷启动保护响铃窗口内的 incoming ringing，pending accept �
   assert.equal(callRepository.eventInputs.length, 0, '恢复 ringing 不得写入 runtimeError 事件');
 
   const accepted = await aiCallRuntimeService.acceptCall(ringingCall.id);
-  assert.equal(accepted.call.state, 'active', 'pending accept 必须进入现有 acceptCall() 并置 active');
+  assert.equal(accepted.call.state, 'active', '恢复后应继续由接听命令建立通话');
   assert.ok(accepted.call.acceptedAt);
   assert.equal(accepted.visibleMessages.length, 1);
   assert.equal(messageRepository.insertedInputs.length, 1);
@@ -1993,6 +1984,46 @@ scenario('去电预检结果与错误契约', async () => {
     }, config, 'outgoing', {}),
     (error) => error === repositoryError
   );
+});
+
+scenario('私聊任一侧拉黑时来电和去电均在预检中拒绝', async () => {
+  resetRuntime();
+  try {
+    for (const block of [{ userAt: 'now', assistantAt: null }, { userAt: null, assistantAt: 'now' }]) {
+      privateContactBlock = block;
+      for (const direction of ['incoming', 'outgoing']) {
+        const result = await runCallPreflight(createPreflightRepository(), createAIConfig(), direction, {});
+        assert.equal(result.ok, false);
+        assert.equal(result.endReason, 'blocked');
+        assert.match(result.errorMessage, /拉黑/);
+      }
+    }
+  } finally {
+    privateContactBlock = { userAt: null, assistantAt: null };
+  }
+});
+
+scenario('私聊拉黑时通话工具返回失败原因，不创建来电或聊天提醒', async () => {
+  const repository = createCallRepository([]);
+  resetRuntime(repository);
+  privateContactBlock = { userAt: 'now', assistantAt: null };
+  fakeRuntime.getIncomingCallUnavailableReason = async () => assert.fail('拉黑时无需检查设备');
+  const context = {
+    sessionId: 'chat-1', aiConfig: createAIConfig(), sharedState: {}, isBlocked: () => false,
+    notifyUI: () => assert.fail('拉黑时不得通知界面'),
+  };
+  try {
+    for (const attempt of [1, 2]) {
+      const result = await RequestVideoCallTool.execute({ openingLine: '你好', expectedMode: 'video' }, context);
+      assert.equal(result.success, false, `第 ${attempt} 次调用`);
+      assert.deepEqual(result.data, { reason: 'blocked' });
+      assert.match(result.error, /用户已拉黑你/);
+    }
+    assert.equal(repository.sessions.size, 0);
+    assert.deepEqual(repository.events, []);
+  } finally {
+    privateContactBlock = { userAt: null, assistantAt: null };
+  }
 });
 
 scenario('通话状态消息执行真实 Chat 持久化流程', async () => {
@@ -2888,17 +2919,27 @@ scenario('原生音频建立超时不记录虚假通话时长或用户主动挂�
   }
 });
 
-scenario('用户挂断导致的原生激活取消不保存为故障', async () => {
-  const ringing = createCall({ direction: 'incoming', state: 'ringing', acceptedAt: null, endedAt: null });
-  const repository = createCallRepository([ringing]);
-  resetRuntime(repository);
-  fakeRuntime.callAudioPlayback.beginSession = async () => {
-    await aiCallRuntimeService.endCall(ringing.id, 'userEnded');
-    throw new Error('通话已经结束');
-  };
-  await assert.rejects(aiCallRuntimeService.acceptCall(ringing.id), /通话已经结束/);
-  assert.equal((await repository.getSessionById(ringing.id)).endReason, 'userEnded');
-  assert.equal(repository.eventInputs.filter(event => event.kind === 'error').length, 0);
+scenario('原生音频建立期间主动挂断按正常结束返回', async () => {
+  for (const direction of ['incoming', 'outgoing']) {
+    const ringing = createCall({ direction, state: 'ringing', acceptedAt: null, endedAt: null });
+    const repository = createCallRepository(direction === 'incoming' ? [ringing] : []);
+    resetRuntime(repository);
+    const service = new AICallRuntimeService({ callRepo: repository, chat: fakeRuntime.chat });
+    fakeRuntime.assembleChatPromptPack = async () => ({ systemPrompt: 'call', modelMessages: [] });
+    fakeRuntime.createAIClient = () => ({ async chat() { return { success: true, text: '[[接听]]你好' }; } });
+    fakeRuntime.callAudioPlayback.beginSession = async callId => {
+      await service.endCall(callId, 'userEnded');
+      throw new Error('原生通话建立失败：通话已经结束');
+    };
+    const result = direction === 'incoming' ? await service.acceptCall(ringing.id)
+      : await service.startOutgoingCall({ chatSessionId: 'session-1', aiConfig: createAIConfig() });
+    if (direction === 'outgoing') assert.equal(result.status, 'ended');
+    assert.equal(result.call.state, 'ended');
+    assert.equal(result.call.endReason, 'userEnded');
+    assert.equal(result.call.acceptedAt, null);
+    assert.deepEqual(result.visibleMessages, []);
+    assert.equal(repository.eventInputs.filter(event => event.kind === 'error').length, 0);
+  }
 });
 
 scenario('transcript、camera state 与 error event payload', async () => {
@@ -3208,6 +3249,27 @@ scenario('TTS 单个任务失败后队列继续处理后续任务', async () => 
   assert.ok(callRepository.events.some((event) => event.kind === 'ttsEnded'));
 });
 
+scenario('锁屏或熄屏时向 AI 返回原因，且不创建或展示来电', async () => {
+  for (const reason of ['deviceLocked', 'screenInactive']) {
+    const repository = createCallRepository([]);
+    resetRuntime(repository);
+    fakeRuntime.getIncomingCallUnavailableReason = async () => reason;
+    fakeRuntime.requestNotificationPermission = async () => { assert.fail('跳过来电无需请求通知权限'); };
+    fakeRuntime.sendAIIncomingCallNotification = async () => { assert.fail('跳过来电不得发布通知'); };
+
+    const result = await RequestVideoCallTool.execute({ openingLine: '你好', expectedMode: 'video' }, {
+      sessionId: 'chat-1', aiConfig: createAIConfig(), sharedState: {}, isBlocked: () => false,
+      notifyUI: () => assert.fail('跳过来电不得通知界面'),
+    });
+
+    assert.equal(result.success, false);
+    assert.equal(result.data.reason, reason);
+    assert.match(result.error, reason === 'deviceLocked' ? /锁屏/ : /熄屏/);
+    assert.equal(repository.sessions.size, 0);
+    assert.deepEqual(repository.events, []);
+  }
+});
+
 scenario('两次来电预检均读到空闲时，失败方不创建第二通也不发通知', async () => {
   const repository = createCallRepository([]);
   resetRuntime(repository);
@@ -3220,7 +3282,7 @@ scenario('两次来电预检均读到空闲时，失败方不创建第二通也�
     await permissions.promise;
     return true;
   };
-  fakeRuntime.sendAIIncomingCallNotification = async () => { posted += 1; return true; };
+  fakeRuntime.sendAIIncomingCallNotification = async () => { posted += 1; return { posted: true, status: 'posted' }; };
   const service = new AICallRuntimeService({ callRepo: repository, chat: fakeRuntime.chat });
   const results = await Promise.all(['a', 'b'].map(id => service.requestIncomingCall({
     chatSessionId: `chat-${id}`, aiConfig: createAIConfig({ id }),

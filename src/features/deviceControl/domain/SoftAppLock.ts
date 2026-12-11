@@ -121,10 +121,7 @@ export function createSoftAppLock(input: CreateSoftAppLockInput): SoftAppLock {
 }
 
 /** 从 SQLite 行重建 SoftAppLock；空值列映射回可选字段，损坏数据直接抛错。 */
-export function createSoftAppLockFromRow(row: SoftAppLockRow | null): SoftAppLock | null {
-  if (!row) {
-    return null;
-  }
+export function createSoftAppLockFromRow(row: SoftAppLockRow): SoftAppLock {
   return createSoftAppLock({
     id: row.id,
     targetPackage: row.target_package,

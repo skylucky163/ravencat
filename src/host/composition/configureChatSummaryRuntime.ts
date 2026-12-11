@@ -113,7 +113,7 @@ async function generateSummary(input: ChatSummaryModelInput | SecondaryChatSumma
     const response = await createAIClient({ baseURL: model.apiBaseUrl!, apiKey: model.apiKey!, model: model.model,
       temperature: model.temperature, topP: model.topP, disableThinking: 'disableThinking' in model ? model.disableThinking : false,
       reasoningEffort: 'reasoningEffort' in model ? model.reasoningEffort : 'auto',
-      maxTokens }).chat([
+      maxTokens, maxTokensField: model.maxTokensField }).chat([
       { role: 'system', content: systemPrompt }, ...modelMessages,
     ], { signal: controller.signal, includeSystemPrompt: false, allowReasoningLengthRetry: false });
     diagnostics.finishReason = response.finishReason ?? null;

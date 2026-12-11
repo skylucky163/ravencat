@@ -2,6 +2,8 @@ package expo.modules.callruntime
 
 import android.content.Context
 import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
 import android.os.Looper
 import android.os.SystemClock
@@ -9,8 +11,14 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.camera.view.PreviewView
+import com.facebook.react.bridge.BridgeReactContext
 import expo.modules.androidoverlayruntime.CallPresentationReturn
+import expo.modules.core.ModuleRegistry
+import expo.modules.kotlin.AppContext
+import expo.modules.kotlin.ModulesProvider
+import expo.modules.kotlin.modules.Module
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -25,6 +33,7 @@ import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowSettings
 import org.robolectric.shadows.ShadowWindowManagerImpl
 import java.time.Duration
+import java.lang.ref.WeakReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -219,6 +228,53 @@ class CallOverlayContinuityTest {
     assertSame(frame, window.views.single())
     service.overlay.completeRestore(page, request)
     assertTrue(window.views.isEmpty())
+  }
+
+  @Test
+  fun `drawing the restored call page removes the avatar overlay after the fade`() {
+    val activity = Robolectric.buildActivity(TaskActivity::class.java).setup()
+    val app = activity.get()
+    val reactContext = BridgeReactContext(app)
+    val appContext = AppContext(object : ModulesProvider {
+      override fun getModulesList(): List<Class<out Module>> = emptyList()
+    }, ModuleRegistry(emptyList(), emptyList()), WeakReference(reactContext))
+    CallExecutionRegistry.callId = service.callId
+    CallExecutionRegistry.host = service
+    try {
+      service.overlay.setFullScreen(false)
+      val frame = window.views.filterIsInstance<CallFloatingFrame>().single()
+      layout(frame)
+      doubleTap(frame)
+      service.overlay.setFullScreen(true)
+      val page = CallPresentationView(app, appContext).apply {
+        callId = service.callId
+        // JVM 测试走真实绘制与交接，关闭需要 React Native JNI 的样式裁剪。
+        clipToPadding = false
+      }
+      val parent = FrameLayout(app).apply {
+        addView(page, FrameLayout.LayoutParams(100, 100))
+      }
+      app.setContentView(parent)
+      val size = View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY)
+      parent.measure(size, size)
+      parent.layout(0, 0, 100, 100)
+      val canvas = Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+      parent.draw(canvas)
+      assertSame(frame, window.views.filterIsInstance<CallFloatingFrame>().single())
+
+      page.ready = true
+      parent.draw(canvas)
+      val looper = shadowOf(Looper.getMainLooper())
+      looper.idleFor(Duration.ofMillis(250))
+      parent.draw(canvas)
+      looper.idleFor(Duration.ofMillis(32))
+
+      assertTrue(window.views.none { it is CallFloatingFrame })
+    } finally {
+      activity.pause().stop().destroy()
+      CallExecutionRegistry.host = null
+      CallExecutionRegistry.callId = null
+    }
   }
 
   @Test

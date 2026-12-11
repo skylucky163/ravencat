@@ -19,9 +19,8 @@ const INTERRUPTIBLE_CALL_STATES: [CallState, ...CallState[]] = [
  * 仅由冷启动恢复入口显式调用；普通 AppState 前后台切换不得调用此函数。
  *
  * 状态语义（2026-08 修订）：
- * - incoming ringing/requested 不是进程故障：系统来电通知/来电壳仍在等待用户响应，
- *   且原生层可能已持久化 pending accept。仍在响铃窗口内的重建剩余 missed timeout
- *   （保护后续 accept 进入现有 acceptCall()）；已过期的复用正常未接路径按 missedByUser 收口。
+ * - 仍在窗口内的 incoming ringing/requested 重建剩余 missed timeout，保留用户打开页面后接听的资格；
+ *   已过期的复用正常未接路径按 missedByUser 收口。
  * - 页面重建不等于进程终止；原生执行宿主仍存活时，保留当前通话与快照。
  * - 其余没有存活执行宿主的非终态按 runtimeError 收口。
  *

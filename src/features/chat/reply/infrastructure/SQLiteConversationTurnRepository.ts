@@ -33,11 +33,15 @@ import {
   type ChatRegenerationState,
   type ConversationHostStartAttempt,
 } from '../domain/ConversationTurn';
-import { buildSessionPreviewTextFromMessage } from '../../messages/domain';
-import type { IConversationTurnRepository } from '../domain/ConversationTurnRepository';
+import { buildSessionPreviewTextFromMessage, parseMessageMetadata } from '../../messages/domain';
+import type { ConversationTurnExecutionLimit, IConversationTurnRepository } from '../domain/ConversationTurnRepository';
 import type { ChatReplyVersionHistory } from '../domain/ChatReplyVersion';
-import { decodeReplyVersion, findReplyVersionSet, saveReplyVersion } from './ChatReplyVersionSql';
+import { decodeReplyVersion, findReplyVersionSet, saveReplyVersion, updateReplyVersionSnapshot } from './ChatReplyVersionSql';
 import type { ChatMessage } from '../../messages/domain/ChatMessage';
+
+// 只把单聊答复的明确静默视为回复版本，日程等独立业务结果不参与。
+const replyResultSql = `(m.sender_type = 'assistant' OR (m.sender_type = 'system'
+  AND json_extract(CASE WHEN json_valid(m.metadata_json) THEN m.metadata_json END, '$.phase') = 'replyDeclined'))`;
 
 interface TurnRunRow {
   run_id: string;
@@ -90,7 +94,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
 
   requestUserReply(sessionId: string): Promise<boolean> {
     return databaseCoordinator.transaction({ name: 'chat.request-user-reply', feature: 'chat', priority: 'interactive' }, async tx => {
-      if (!await isAssistantConversationAvailable(tx, sessionId)) return false;
+      if (!await isAssistantConversationAvailable(tx, sessionId, true)) return false;
       await this.ensureTurnStateRowInTransaction(tx, sessionId);
       const changed = await tx.runAsync(`UPDATE conversation_turn_state SET reply_requested = 1, summon_requested = 1,
         revision = revision + 1, host_request_status = NULL, updated_at = ? WHERE session_id = ? AND active_run_id IS NULL
@@ -111,6 +115,11 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
     );
   }
 
+  async suspendDirectReplyForBlockInTransaction(transaction: DatabaseTransactionExecutor, sessionId: string): Promise<void> {
+    await this.cancelCurrentTurnInTransaction(transaction, sessionId, 'direct_chat_blocked');
+    await this.setReplyRequestedInTransaction(transaction, sessionId, false);
+  }
+
   /** 在同一写事务撤销执行与宿主请求，迟到 claim／提交都只能观察取消终态。 */
   private async cancelCurrentTurnInTransaction(transaction: DatabaseTransactionExecutor, sessionId: string, reason: string): Promise<void> {
     await this.ensureTurnStateRowInTransaction(transaction, sessionId);
@@ -121,7 +130,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
     const state = (await transaction.getFirstAsync<TurnStateRow>(
       'SELECT reply_cursor, revision, active_run_id FROM conversation_turn_state WHERE session_id = ?', [sessionId]))!;
     const input = (await transaction.getFirstAsync<{ watermark: number }>(`SELECT COALESCE(MAX(id), 0) AS watermark FROM messages
-      WHERE session_id = ? AND is_me = 1 AND json_extract(metadata_json, '$.type') IS NOT 'callStatus'`, [sessionId]))!;
+      WHERE session_id = ? AND is_me = 1 AND status <> 'failed' AND json_extract(metadata_json, '$.type') IS NOT 'callStatus'`, [sessionId]))!;
     // 尚未 claim 的用户意图也取得持久取消终态，沿用现有“同一输入不得隐式重试”的契约。
     if (input.watermark > state.reply_cursor && !await transaction.getFirstAsync(`SELECT 1 FROM conversation_turn_runs
       WHERE session_id = ? AND kind IN ('user_reply', 'summon') AND status IN ('cancelled', 'failed') AND input_high_watermark >= ?`,
@@ -188,7 +197,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
         const pending = await transaction.getFirstAsync(`SELECT 1 WHERE
           EXISTS (SELECT 1 FROM chat_turn_presentations WHERE session_id = ? AND state = 'open')
           OR EXISTS (SELECT 1 FROM chat_regeneration_requests WHERE session_id = ?)
-          OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = ? AND m.is_me = 1
+          OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = ? AND m.is_me = 1 AND m.status <> 'failed'
             AND json_extract(m.metadata_json, '$.type') IS NOT 'callStatus' AND m.id > ?
             AND NOT EXISTS (SELECT 1 FROM conversation_turn_runs r WHERE r.session_id = m.session_id
               AND r.kind = 'user_reply' AND r.status IN ('failed', 'cancelled') AND r.input_high_watermark >= m.id))`,
@@ -257,25 +266,31 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
       if (!candidate) throw new Error('这个回复版本已被删除');
       if (versionId === set.selected_version_id) return;
       const current = await messageRepository.listTurnMessagesInTransaction(tx, runId);
+      const lastCurrentMessage = current.at(-1);
       const anchor = await tx.getFirstAsync<{ id: number; created_at: string }>(
         'SELECT id, created_at FROM chat_timeline_run_anchors WHERE session_id = ? AND turn_run_id = ?', [sessionId, runId]);
-      await saveReplyVersion(tx, set.id, set.selected_version_id, current);
-      await messageRepository.deleteMessagesWithMediaCandidatesInTransaction(tx, current.map(message => message.id), { preserveReplyVersions: true });
+      await updateReplyVersionSnapshot(tx, set.selected_version_id, current);
+      await messageRepository.deleteMessagesWithMediaCandidatesInTransaction(tx, current.map(message => message.id), { replyVersions: 'preserve' });
       await tx.runAsync('DELETE FROM chat_turn_display_items WHERE run_id = ?', [runId]);
       // 采用只改变这一轮的正文，沿用当前槽位时间、已读状态和回合 owner，不制造一次新消息到达。
-      const messages = decodeReplyVersion(candidate.snapshot_json).map(({ id, ...message }, index) => ({
-        ...message, sessionId, turnRunId: runId, turnItemIndex: index + 1,
-        clientMessageId: message.clientMessageId ?? `reply-version:${versionId}:${id}`,
-        createdAt: current[current.length - 1].createdAt, time: current[current.length - 1].time, isRead: true,
-        // 截断版与完整候选可能来自不同提交时刻，采用版本不能改变当前轮的持久位置。
-        timelineAnchor: { id: anchor!.id, createdAt: anchor!.created_at },
-        metadataJson: JSON.stringify({ ...(message.metadataJson ? JSON.parse(message.metadataJson) : {}),
-          timelineAnchor: { id: anchor!.id, createdAt: anchor!.created_at } }),
-      }));
-      const lastAssistant = [...messages].reverse().find(message => message.senderType === 'assistant')!;
-      const adopted = await messageRepository.commitMessagesInTransaction(tx, {
-        messages, previewText: buildSessionPreviewTextFromMessage(lastAssistant),
+      const timelineAnchor = { id: anchor!.id, createdAt: anchor!.created_at };
+      const messages = decodeReplyVersion(candidate.snapshot_json).map(({ id, ...message }) => {
+        const metadata = message.metadataJson ? JSON.parse(message.metadataJson) : {};
+        return {
+          ...message, sessionId, turnRunId: runId,
+          clientMessageId: message.clientMessageId ?? `reply-version:${versionId}:${id}`,
+          createdAt: lastCurrentMessage?.createdAt ?? timelineAnchor.createdAt, time: lastCurrentMessage?.time ?? message.time, isRead: true,
+          // 采用沿用当前轮位置，旧工具的调用时间跟随版本，避免换回时重新注入已清理的记录。
+          timelineAnchor,
+          metadataJson: JSON.stringify({ ...metadata, timelineAnchor, ...(metadata.type === 'toolStatus'
+            ? { toolHistoryCreatedAt: metadata.toolHistoryCreatedAt ?? message.createdAt } : {}) }),
+        };
       });
+      const lastAssistant = [...messages].reverse().find(message => message.senderType === 'assistant');
+      const adopted = await messageRepository.commitMessagesInTransaction(tx, {
+        messages, previewText: lastAssistant ? buildSessionPreviewTextFromMessage(lastAssistant) : null,
+      });
+      if (!lastAssistant) await refreshPreviewAfterSilentReplacement(tx, sessionId);
       // 尚未消费原输入的回合需要继续按原位置提供当前正文。
       if (source.status !== 'committed') await bindRunDisplayItemsInTransaction(tx, runId, adopted, 'all');
       await tx.runAsync('UPDATE chat_reply_version_sets SET selected_version_id = ? WHERE id = ?', [versionId, set.id]);
@@ -289,7 +304,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
       for (const sessionId of sessionIds) {
         await this.ensureTurnStateRowInTransaction(tx, sessionId);
         await tx.runAsync(`UPDATE conversation_turn_state SET host_request_revision = host_request_revision + 1,
-          host_request_input_id = (SELECT MAX(id) FROM messages WHERE session_id = ? AND is_me = 1
+          host_request_input_id = (SELECT MAX(id) FROM messages WHERE session_id = ? AND is_me = 1 AND status <> 'failed'
             AND json_extract(metadata_json, '$.type') IS NOT 'callStatus'),
           host_request_status = 'requested', host_request_at = ? WHERE session_id = ?`,
         [sessionId, new Date().toISOString(), sessionId]);
@@ -317,42 +332,51 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
       AND s.revision = r.revision_at_claim`, [runId]);
     return row !== null;
   }
-  /** 资格读取和请求事务共用同一判据，不按分页列表猜测最新回复。 */
-  private async eligibleRegenerationSource(db: DatabaseReadExecutor, sessionId: string): Promise<TurnRunRow | null> {
-    return db.getFirstAsync<TurnRunRow>(
-      `SELECT r.* FROM conversation_turn_runs r
+  /** 菜单与请求事务共用资格；AI 日程的开始提示只定位历史，执行由共享回合槽和展示状态裁决。 */
+  private async eligibleRegenerationSource(db: DatabaseReadExecutor, sessionId: string): Promise<(TurnRunRow & { reply_message_id: number | null }) | null> {
+    return db.getFirstAsync<TurnRunRow & { reply_message_id: number | null }>(
+      `WITH visible_replies AS (
+        SELECT m.turn_run_id AS run_id, m.id AS reply_message_id, m.turn_item_index,
+          COALESCE(a.created_at, m.created_at) AS anchor_at, COALESCE(a.id, m.id) AS anchor_id
+        FROM chat_visible_messages m JOIN sessions c ON c.id = m.session_id
+        LEFT JOIN chat_timeline_run_anchors a ON a.session_id = m.session_id AND a.turn_run_id = m.turn_run_id
+        WHERE m.session_id = ? AND ${replyResultSql} AND m.status = 'sent'
+          AND m.id > COALESCE(c.visible_after_message_id, 0)
+      ), latest_reply AS (
+        SELECT * FROM (
+          SELECT * FROM visible_replies
+          UNION ALL
+          SELECT v.current_run_id, NULL, NULL, a.created_at, a.id
+          FROM chat_reply_version_sets v JOIN chat_timeline_run_anchors a
+            ON a.session_id = v.session_id AND a.turn_run_id = v.current_run_id
+          WHERE v.session_id = ? AND v.locked = 0
+            AND NOT EXISTS (SELECT 1 FROM visible_replies m WHERE m.run_id = v.current_run_id)
+        ) ORDER BY anchor_at DESC, anchor_id DESC, reply_message_id DESC LIMIT 1
+      )
+      SELECT r.*, target.reply_message_id FROM conversation_turn_runs r
        JOIN conversation_turn_state s ON s.session_id = r.session_id
        JOIN sessions c ON c.id = r.session_id
+       JOIN latest_reply target ON target.run_id = r.run_id
        WHERE r.session_id = ? AND (r.status = 'committed' OR (r.status IN ('failed', 'cancelled')
            AND EXISTS (SELECT 1 FROM chat_turn_presentations p WHERE p.run_id = r.run_id AND p.state = 'interrupted')))
-         AND r.kind IN ('user_reply', 'regenerate')
+         AND c.blocked_by_user_at IS NULL AND c.blocked_by_assistant_at IS NULL
+         AND r.kind IN ('user_reply', 'summon', 'regenerate')
          AND s.active_run_id IS NULL
+         AND s.summon_requested = 0
          AND NOT EXISTS (SELECT 1 FROM chat_turn_presentations p WHERE p.session_id = r.session_id AND p.state = 'open')
          AND NOT EXISTS (SELECT 1 FROM agent_runs a WHERE a.session_id = r.session_id
            AND a.status IN ('queued', 'running', 'waiting_for_confirmation', 'waiting_for_foreground', 'suspended'))
-         AND NOT EXISTS (SELECT 1 FROM messages a WHERE a.session_id = r.session_id
-           AND json_valid(a.metadata_json) AND json_extract(a.metadata_json, '$.type') = 'agentActivity'
-           AND json_extract(a.metadata_json, '$.phase') = 'started'
-           AND NOT EXISTS (SELECT 1 FROM messages t WHERE t.turn_run_id = a.turn_run_id
-             AND json_valid(t.metadata_json) AND json_extract(t.metadata_json, '$.type') = 'agentActivity'
-             AND json_extract(t.metadata_json, '$.phase') = 'terminal'))
          AND NOT EXISTS (SELECT 1 FROM chat_regeneration_requests q WHERE q.session_id = r.session_id)
          AND NOT EXISTS (SELECT 1 FROM chat_reply_version_sets v WHERE v.current_run_id = r.run_id AND v.locked = 1)
          AND (r.input_high_watermark = s.reply_cursor OR (r.status IN ('failed', 'cancelled')
            AND r.reply_cursor_at_claim = s.reply_cursor AND r.input_high_watermark > s.reply_cursor))
-         AND r.run_id = (SELECT m.turn_run_id FROM chat_visible_messages m
-           LEFT JOIN chat_timeline_run_anchors a ON a.session_id = m.session_id AND a.turn_run_id = m.turn_run_id
-           WHERE m.session_id = r.session_id AND m.sender_type = 'assistant' AND m.status = 'sent'
-             AND m.id > COALESCE(c.visible_after_message_id, 0)
-           ORDER BY COALESCE(a.created_at, m.created_at) DESC, COALESCE(a.id, m.id) DESC, m.id DESC LIMIT 1)
-         AND EXISTS (SELECT 1 FROM messages m WHERE m.turn_run_id = r.run_id
-           AND m.turn_item_index IS NOT NULL AND m.sender_type = 'assistant')
-         AND EXISTS (SELECT 1 FROM messages u WHERE u.session_id = r.session_id AND u.is_me = 1
+          AND (target.reply_message_id IS NULL OR target.turn_item_index IS NOT NULL)
+         AND EXISTS (SELECT 1 FROM messages u WHERE u.session_id = r.session_id AND u.is_me = 1 AND u.status <> 'failed'
            AND u.id > COALESCE(r.input_cursor_at_claim, r.reply_cursor_at_claim)
            AND u.id <= r.input_high_watermark AND json_extract(u.metadata_json, '$.type') IS NOT 'callStatus')
-         AND NOT EXISTS (SELECT 1 FROM messages u WHERE u.session_id = r.session_id AND u.is_me = 1
+         AND NOT EXISTS (SELECT 1 FROM messages u WHERE u.session_id = r.session_id AND u.is_me = 1 AND u.status <> 'failed'
            AND u.id > r.input_high_watermark AND json_extract(u.metadata_json, '$.type') IS NOT 'callStatus')`,
-      [sessionId],
+       [sessionId, sessionId, sessionId],
     );
   }
 
@@ -371,10 +395,14 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
           'SELECT id FROM messages WHERE turn_run_id = ? AND turn_item_index IS NOT NULL', [sourceRunId],
         ) : [];
         const eligible = sourceRunId ? null : await this.eligibleRegenerationSource(db, sessionId);
-        const versionSets = await db.getAllAsync<{ current_run_id: string }>(
-          'SELECT current_run_id FROM chat_reply_version_sets WHERE session_id = ?', [sessionId],
+        const versionSets = await db.getAllAsync<{ current_run_id: string; input_high_watermark: number }>(
+          `SELECT v.current_run_id, r.input_high_watermark FROM chat_reply_version_sets v
+           JOIN conversation_turn_runs r ON r.run_id = v.current_run_id WHERE v.session_id = ? ORDER BY r.rowid`, [sessionId],
         );
-        return { versionedRunIds: versionSets.map(set => set.current_run_id), eligibleRunId: eligible?.run_id ?? null, sourceRunId, hiddenMessageIds: rows.map((row) => row.id),
+        const replyRunByInputMessageId = Object.fromEntries(versionSets.map(set => [set.input_high_watermark, set.current_run_id]));
+        if (eligible) replyRunByInputMessageId[eligible.input_high_watermark] = eligible.run_id;
+        return { versionedRunIds: versionSets.map(set => set.current_run_id), eligibleRunId: eligible?.run_id ?? null,
+          eligibleMessageId: eligible?.reply_message_id ?? null, replyRunByInputMessageId, sourceRunId, hiddenMessageIds: rows.map((row) => row.id),
           ...(pending?.active_run_id ? { activeRunId: pending.active_run_id } : {}) };
       },
     );
@@ -385,11 +413,12 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
       { name: 'chat.request-regeneration', feature: 'chat', priority: 'interactive' },
       async (transaction) => {
         const source = await this.eligibleRegenerationSource(transaction, sessionId);
-        const target = await transaction.getFirstAsync<{ turn_run_id: string; sender_type: string; turn_item_index: number | null }>(
-          'SELECT turn_run_id, sender_type, turn_item_index FROM messages WHERE id = ? AND session_id = ?',
+        const target = await transaction.getFirstAsync<{ turn_run_id: string }>(
+          `SELECT turn_run_id FROM chat_visible_messages m WHERE id = ? AND session_id = ?
+            AND turn_item_index IS NOT NULL AND ${replyResultSql}`,
           [messageId, sessionId],
         );
-        if (!source || target?.turn_run_id !== source.run_id || target.sender_type !== 'assistant' || target.turn_item_index === null) {
+        if (!source || target?.turn_run_id !== source.run_id) {
           throw new Error('只能重写没有后续用户消息的最新一轮 AI 回复');
         }
         // 每次意图拥有独立 revision，原生启动的迟到失败不能撤销后来一次请求。
@@ -523,7 +552,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
     kind: ConversationTurnKind,
     mode: 'claim_if_idle' | 'take_over_orphan',
   ): Promise<ConversationTurnRun | null> {
-    if (!await isAssistantConversationAvailable(transaction, sessionId)) return null;
+    if (!await isAssistantConversationAvailable(transaction, sessionId, true)) return null;
     const now = new Date().toISOString();
     await this.ensureTurnStateRowInTransaction(transaction, sessionId);
     const state = await transaction.getFirstAsync<TurnStateRow>(
@@ -589,7 +618,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
     const highWatermarkRow = await transaction.getFirstAsync<{ hw: number | null }>(
       `SELECT MAX(id) AS hw FROM messages
        WHERE session_id = ?
-         AND is_me = 1
+         AND is_me = 1 AND status <> 'failed'
          AND json_extract(metadata_json, '$.type') IS NOT 'callStatus'`,
       [sessionId],
     );
@@ -705,7 +734,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
     run: ConversationTurnRun,
     items: ConversationTurnCommitItem[],
     toolPackages: ConversationToolPackageCommit,
-    execution?: { deadlineAt: number; signal?: AbortSignal },
+    execution?: ConversationTurnExecutionLimit,
   ): Promise<ConversationTurnCommitResult> {
     if (items.length === 0) {
       throw new ConversationTurnInvariantError(`commitTurn：run ${run.runId} 不允许空条目列表`);
@@ -713,6 +742,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
     return databaseCoordinator.transaction(
       { name: 'chat.commit-turn', feature: 'chat', priority: 'interactive' },
       async (transaction) => {
+        if (execution?.canCommit && !await execution.canCommit(transaction)) return { outcome: 'fence_failed' };
         const now = new Date().toISOString();
         // fence 先行：此时事务尚未写入任何事实，失败即原样提交（零变更）。
         const fence = await transaction.runAsync(
@@ -738,15 +768,19 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
           return { outcome: 'fence_failed' };
         }
         // 截止时间是宿主给本次执行的权限边界；抛错回滚上面的 CAS，再由 T4 记失败。
-        if (execution && performance.now() >= execution.deadlineAt) throw new Error('execution_host_timeout');
+        if (execution?.deadlineAt !== undefined && performance.now() >= execution.deadlineAt) throw new Error('execution_host_timeout');
         if (execution?.signal?.aborted) throw new Error('execution_host_stopped');
 
-        const replacement = run.regenerationSourceRunId
+        const hasAssistantReply = items.some(({ message }) => message.senderType === 'assistant');
+        const declined = !hasAssistantReply && items.some(({ message }) =>
+          message.senderType === 'system' && parseMessageMetadata(message)?.phase === 'replyDeclined');
+        const replacement = run.regenerationSourceRunId && (hasAssistantReply || declined)
           ? await replaceRegeneratedReplyInTransaction(transaction, run.sessionId, run.regenerationSourceRunId, run.runId, false)
           : null;
-        const inserted = await commitRunItemsInTransaction(transaction, run, items, true);
+        const inserted = await commitRunItemsInTransaction(transaction, run, items, true, replacement?.timelineAnchor);
         if (replacement) {
           await saveReplyVersion(transaction, replacement.setId, run.runId, inserted);
+          if (declined) await refreshPreviewAfterSilentReplacement(transaction, run.sessionId);
         }
 
         if (inserted.some((message) => message.senderType === 'assistant')) {
@@ -776,7 +810,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
         );
         await transaction.runAsync(`UPDATE chat_turn_presentations SET phase = 'delivering', phase_at = ?, updated_at = ?
           WHERE run_id = ? AND state = 'open'`, [now, now, run.runId]);
-        // 首个新气泡与原版退出时间线是同一次可见交接，后续分段继续按原节奏到达。
+        // 首个新气泡随版本替换同一事务发布，后续分段继续按原节奏到达。
         await bindRunDisplayItemsInTransaction(transaction, run.runId, inserted, replacement ? 'first_assistant' : 'process');
         await completeTurnPresentationInTransaction(transaction, run.runId);
         if (terminal.changes !== 1) {
@@ -797,7 +831,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
   async commitOutput(
     run: ConversationTurnRun,
     item: ConversationTurnCommitItem,
-    execution?: { deadlineAt?: number; signal?: AbortSignal },
+    execution?: ConversationTurnExecutionLimit,
   ): Promise<ConversationTurnCommitResult> {
     return databaseCoordinator.transaction({ name: 'chat.commit-output', feature: 'chat', priority: 'interactive' }, async transaction => {
       // 同一持久 owner 裁决部分输出，保持游标、revision 和执行槽不变。
@@ -808,6 +842,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
           AND NOT EXISTS (SELECT 1 FROM chat_turn_presentations p WHERE p.run_id = r.run_id AND p.state <> 'open')`,
       [run.runId, run.replyCursorAtClaim]);
       if (!current) return { outcome: 'fence_failed' };
+      if (execution?.canCommit && !await execution.canCommit(transaction)) return { outcome: 'fence_failed' };
       if (execution?.deadlineAt !== undefined && performance.now() >= execution.deadlineAt) throw new Error('execution_host_timeout');
       if (execution?.signal?.aborted) throw new Error('execution_host_stopped');
       const messages = await commitRunItemsInTransaction(transaction, run, [item], false);
@@ -886,7 +921,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
                   (s.summon_requested = 1 OR s.active_run_kind IS 'summon') AS has_summon,
                   (SELECT MAX(m.id) FROM messages m
                    WHERE m.session_id = s.session_id
-                     AND m.is_me = 1
+                     AND m.is_me = 1 AND m.status <> 'failed'
                      AND json_extract(m.metadata_json, '$.type') IS NOT 'callStatus') AS high_watermark
            FROM conversation_turn_state s
            WHERE s.session_id = ? AND (s.reply_requested = 1 OR s.active_run_kind IN ('regenerate','summon')
@@ -921,7 +956,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
                   (s.summon_requested = 1 OR s.active_run_kind IS 'summon') AS has_summon,
                   (SELECT MAX(m2.id) FROM messages m2
                    WHERE m2.session_id = s.session_id
-                     AND m2.is_me = 1
+                     AND m2.is_me = 1 AND m2.status <> 'failed'
                      AND json_extract(m2.metadata_json, '$.type') IS NOT 'callStatus') AS high_watermark
            FROM conversation_turn_state s
            INNER JOIN chat_conversations c
@@ -935,7 +970,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
                OR s.active_run_kind IN ('regenerate','summon') OR s.summon_requested = 1 OR EXISTS (
                SELECT 1 FROM messages m
                WHERE m.session_id = s.session_id
-                 AND m.is_me = 1
+                 AND m.is_me = 1 AND m.status <> 'failed'
                  AND json_extract(m.metadata_json, '$.type') IS NOT 'callStatus'
                  AND m.id > s.reply_cursor
              ))
@@ -956,9 +991,16 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
 }
 
 /** 回收是新的执行资格边界；旧原生信箱请求不能重新领取已隐藏会话。 */
-async function isAssistantConversationAvailable(db: DatabaseReadExecutor, sessionId: string): Promise<boolean> {
+async function isAssistantConversationAvailable(db: DatabaseReadExecutor, sessionId: string, requiresDirectAccess = false): Promise<boolean> {
   return await db.getFirstAsync(`SELECT 1 FROM sessions s JOIN ai_assistants a ON a.id = s.ai_assistant_id
-    WHERE s.id = ? AND a.deleted_at IS NULL`, [sessionId]) !== null;
+    WHERE s.id = ? AND a.deleted_at IS NULL
+    ${requiresDirectAccess ? 'AND s.blocked_by_user_at IS NULL AND s.blocked_by_assistant_at IS NULL' : ''}`, [sessionId]) !== null;
+}
+
+async function refreshPreviewAfterSilentReplacement(transaction: DatabaseTransactionExecutor, sessionId: string): Promise<void> {
+  const latest = await messageRepository.getLatestPreviewMessageInTransaction(transaction, sessionId);
+  await messageRepository.updateSessionPreviewInTransaction(transaction, sessionId,
+    latest ? buildSessionPreviewTextFromMessage(latest) : '', latest?.createdAt ?? null);
 }
 
 /** 部分输出和 T3 共用消息提交；T3 只把已存在的稳定身份绑定到最终顺序，不重建事实。 */
@@ -967,6 +1009,7 @@ async function commitRunItemsInTransaction(
   run: ConversationTurnRun,
   items: ConversationTurnCommitItem[],
   complete: boolean,
+  timelineAnchor?: ChatMessage['timelineAnchor'],
 ): Promise<ChatMessage[]> {
   const readDisplayItems = await transaction.getAllAsync<{ identity: string }>(
     'SELECT identity FROM chat_turn_display_items WHERE run_id = ? AND is_read = 1', [run.runId],
@@ -983,6 +1026,10 @@ async function commitRunItemsInTransaction(
     const message = item.materializeInTransaction
       ? await item.materializeInTransaction(transaction, item.message) : item.message;
     pending.push({ ...message, ...(readIdentities.has(message.clientMessageId!) ? { isRead: true } : {}),
+      ...(timelineAnchor ? {
+        timelineAnchor,
+        metadataJson: JSON.stringify({ ...(message.metadataJson ? JSON.parse(message.metadataJson) : {}), timelineAnchor }),
+      } : {}),
       turnRunId: run.runId, turnItemIndex: complete ? index + 1 : null });
   }
   const inserted = await messageRepository.commitMessagesInTransaction(transaction, { messages: pending, previewText: null });
@@ -1008,7 +1055,8 @@ async function bindRunDisplayItemsInTransaction(
     const metadata = message.metadataJson ? JSON.parse(message.metadataJson) : {};
     const snapshot = {
       runId, sequence: metadata.timelineSequence ?? message.turnItemIndex, stepIndex: metadata.stepIndex ?? 1,
-      kind: message.senderType === 'reasoning' ? 'reasoning' : message.senderType === 'assistant' ? 'assistant' : 'tool',
+      kind: message.senderType === 'reasoning' || metadata.blockedScheduleMessage === true
+        ? 'reasoning' : message.senderType === 'assistant' ? 'assistant' : 'tool',
       status: message.status === 'streaming' ? 'streaming' : 'sent', text: message.text,
       metadataJson: message.metadataJson, segmentIndex: message.segmentIndex,
       tokensUsed: message.tokensUsed, promptTokens: message.promptTokens, completionTokens: message.completionTokens,

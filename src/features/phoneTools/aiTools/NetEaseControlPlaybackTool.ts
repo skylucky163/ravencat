@@ -2,7 +2,7 @@
 
 import type { Tool, ToolContext } from '@shared/aiTools';
 import {
-  controlNetEasePlayback,
+  type controlNetEasePlayback,
   NetEasePlaybackError,
 } from '../application/NetEasePlayback';
 import type { NetEasePlaybackCommand } from '../application/NetEasePlaybackRuntimeDependencies';
@@ -36,7 +36,7 @@ export const netEaseControlPlaybackDefinition = {
 export type ControlNetEasePlaybackCapability = typeof controlNetEasePlayback;
 
 export function createNetEaseControlPlaybackTool(
-  controlPlayback: ControlNetEasePlaybackCapability = controlNetEasePlayback,
+  controlPlayback: ControlNetEasePlaybackCapability,
 ): Tool<NetEaseControlPlaybackArgs, ToolContext> {
   return {
     name: netEaseControlPlaybackDefinition.name,

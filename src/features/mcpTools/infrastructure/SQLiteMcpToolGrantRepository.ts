@@ -34,7 +34,7 @@ export class SQLiteMcpToolGrantRepository implements McpToolGrantRepository {
       .filter((grant): grant is McpToolGrant => grant !== null);
   }
 
-  async upsert(input: UpsertMcpToolGrantInput): Promise<McpToolGrant> {
+  async upsert(input: UpsertMcpToolGrantInput): Promise<void> {
     const db = databaseCoordinator.openTaskExecutor({ name: 'mcpTools.upsert', feature: 'mcpTools', priority: 'runtime' });
     await db.runAsync(
       `INSERT INTO mcp_tool_grants (
@@ -55,15 +55,6 @@ export class SQLiteMcpToolGrantRepository implements McpToolGrantRepository {
         input.updatedAt,
       ]
     );
-    const row = await db.getFirstAsync<McpToolGrantRow>(
-      'SELECT * FROM mcp_tool_grants WHERE server_id = ? AND remote_tool_name = ? LIMIT 1',
-      [input.serverId, input.remoteToolName]
-    );
-    const grant = createMcpToolGrantFromRow(row);
-    if (!grant) {
-      throw new Error('MCP 工具授权保存后无法读取记录');
-    }
-    return grant;
   }
 }
 

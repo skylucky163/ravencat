@@ -22,15 +22,21 @@ const capture = load('src/platform/ai/HttpExchangeCapture.ts', {
 });
 const { BaseAIClient } = load('src/platform/ai/BaseAIClient.ts', {
   './OpenAIMessageDecoder': load('src/platform/ai/OpenAIMessageDecoder.ts'), './reasoning': load('src/platform/ai/reasoning.ts'),
+  './VisionRequestImages': load('src/platform/ai/VisionRequestImages.ts', {
+    '@shared/runtime/abortSignal': load('src/shared/runtime/abortSignal.ts'),
+    '@shared/runtime/RuntimeSlot': load('src/shared/runtime/RuntimeSlot.ts') }),
   './HttpExchangeCapture': capture,
   './baseUrl': load('src/platform/ai/baseUrl.ts'),
   './errorMapping': load('src/platform/ai/errorMapping.ts'),
 });
 let modelId = 0;
-const client = () => new BaseAIClient({
+const client = (options = {}) => new BaseAIClient({
   baseURL: 'https://capture.example/v1', apiKey, model: `capture-${++modelId}`, maxTokens: 64,
+  ...options,
 });
 const messages = [{ role: 'user', content: ' 原始请求\r\n下一行\u0000 ' }];
+const privateTopic = '仅供收件 AI 知道的测试主题';
+const privateMessages = [...messages, { role: 'system', content: `【未读邮件】\n{"id":81,"subject":"${privateTopic}"}` }];
 const completion = (content = '  原始回答\r\n下一行\u0000  ', finish = 'stop') => JSON.stringify({
   id: 'raw-reply', choices: [{ message: { content }, finish_reason: finish }],
 });
@@ -50,6 +56,15 @@ const lastExchange = (raw, status = 200) => {
   assert.equal(exchange.responseBody, raw, '记录响应必须保持原始空白、换行和协议文本');
   assert.equal(exchange.status, status);
   assert.equal(exchange.method, 'POST');
+  return exchange;
+};
+const verifyPrivateExchange = status => {
+  assert.ok(requests.at(-1).body.includes(privateTopic), '模型仍收到私有资料');
+  const exchange = records.at(-1);
+  assert.equal(exchange.status, status);
+  assert.match(exchange.requestBody, /已省略原文/u);
+  assert.equal(exchange.responseBody, exchange.requestBody);
+  assert.equal(JSON.stringify(exchange).includes(privateTopic), false);
   return exchange;
 };
 
@@ -83,6 +98,13 @@ try {
     assert.equal(lastExchange(raw).transport, 'complete');
     assert.equal(records.at(-1).error, null);
   }
+  const privateClient = client({ omitHttpDiagnosticBodies: true });
+  responses.push({ raw: completion(privateTopic) });
+  assert.equal((await privateClient.chat(privateMessages)).text, privateTopic);
+  assert.equal(verifyPrivateExchange(200).error, null);
+  responses.push({ raw: JSON.stringify({ error: { message: privateTopic } }), status: 503 });
+  assert.equal((await privateClient.chatStream(privateMessages)).success, false);
+  assert.equal(verifyPrivateExchange(503).error, '请求失败');
 
   for (const [raw, status] of [[' \n{invalid json\t', 200], ['<html>proxy failure</html>\r\n', 502], [
     ' {"error":{"message":"provider refused"}} \n', 401,
@@ -120,13 +142,23 @@ try {
     assert.match(lastExchange('', 502).error, /^HTTP 502/u);
   }
 
+  // 输出上限字段由配置决定，服务商拒绝时只留下这一次交换。
+  {
+    const before = records.length;
+    const raw = JSON.stringify({ error: { message: "Unsupported parameter: 'max_tokens', use max_completion_tokens instead" } });
+    responses.push({ raw, status: 400 });
+    assert.equal((await client().chat(messages)).success, false);
+    assert.equal(records.length, before + 1);
+    const rejected = lastExchange(raw, 400);
+    assert.equal(JSON.parse(rejected.requestBody).max_tokens, 64);
+  }
+
   // 重试是独立 HTTP 交换；记录每次实际送出的参数与各自响应。
-  for (const kind of ['max-tokens', 'image', 'response-format', 'reasoning-length']) {
+  for (const kind of ['image', 'response-format', 'reasoning-length']) {
     const before = records.length;
     const first = kind === 'reasoning-length'
       ? JSON.stringify({ choices: [{ message: { content: '', reasoning_content: '尚未完成' }, finish_reason: 'length' }] })
       : JSON.stringify({ error: { message: {
-        'max-tokens': "Unsupported parameter: 'max_tokens', use max_completion_tokens instead",
         image: 'unsupported image_url content', 'response-format': 'response_format is not supported',
       }[kind] } });
     const second = completion('完成');
@@ -142,7 +174,6 @@ try {
     assert.deepEqual(attempts.map(value => value.requestBody), requests.slice(-2).map(value => value.body));
     assert.notEqual(attempts[0].id, attempts[1].id);
     const bodies = attempts.map(value => JSON.parse(value.requestBody));
-    if (kind === 'max-tokens') assert.equal(bodies[1].max_completion_tokens, 64);
     if (kind === 'image') assert.equal(typeof bodies[1].messages[0].content, 'string');
     if (kind === 'response-format') assert.equal(Object.hasOwn(bodies[1], 'response_format'), false);
     if (kind === 'reasoning-length') assert.ok(bodies[1].max_tokens > bodies[0].max_tokens);
@@ -202,9 +233,11 @@ try {
   assert.deepEqual(records.slice(beforeStream).map(value => value.responseBody), [failedStream, sse]);
 
   const partial = `data: ${JSON.stringify({ choices: [{ delta: { content: '半段' } }] })}\r\n\r\n`;
-  for (const outcome of ['success', 'http-error', 'network-error', 'timeout', 'abort']) {
+  for (const outcome of ['success', 'private', 'http-error', 'network-error', 'timeout', 'abort']) {
     const controller = new AbortController();
-    const raw = outcome === 'success' ? sse : outcome === 'http-error' ? 'proxy rejected\r\n' : partial;
+    const privateRun = outcome === 'private';
+    const raw = privateRun ? sse.replace('原始回答', privateTopic)
+      : outcome === 'success' ? sse : outcome === 'http-error' ? 'proxy rejected\r\n' : partial;
     const status = outcome === 'http-error' ? 503 : 200;
     const nativeFailure = outcome === 'timeout' ? 'Read timed out' : 'Unable to resolve host "capture.example"';
     globalThis.XMLHttpRequest = class {
@@ -223,20 +256,22 @@ try {
       }
       abort() { this.responseText = ''; this.onabort?.(); }
     };
-    const promise = client().chatStreamWithTools(messages, [], { signal: controller.signal });
+    const promise = client(privateRun ? { omitHttpDiagnosticBodies: true } : {}).chatStreamWithTools(
+      privateRun ? privateMessages : messages, [], { signal: controller.signal });
     if (outcome === 'abort') await assert.rejects(promise, /abort/i);
     else {
       const result = await promise;
-      assert.equal(result.success, outcome === 'success', outcome);
+      assert.equal(result.success, outcome === 'success' || privateRun, outcome);
+      if (privateRun) assert.ok(result.text.includes(privateTopic));
       if (outcome === 'network-error' || outcome === 'timeout') {
         assert.ok(result.error.includes(nativeFailure), '传输错误保留原生原因，不丢成笼统的 API 地址错误');
         const { getErrorDisplayInfo } = load('src/platform/ai/errorMapping.ts');
         assert.equal(getErrorDisplayInfo(result.error).type, outcome === 'timeout' ? 'timeout' : 'network');
       }
     }
-    const exchange = lastExchange(raw, status);
+    const exchange = privateRun ? verifyPrivateExchange(status) : lastExchange(raw, status);
     assert.equal(exchange.transport, 'stream');
-    if (outcome !== 'success') assert.ok(exchange.error, outcome);
+    if (outcome !== 'success' && !privateRun) assert.ok(exchange.error, outcome);
   }
   const { getErrorDisplayInfo } = load('src/platform/ai/errorMapping.ts');
   for (const reason of ['Network request timed out', 'Network request failed: timeout', 'Network request failed: Read timed out']) {

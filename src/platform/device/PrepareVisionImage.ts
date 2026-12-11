@@ -1,30 +1,30 @@
 import { File } from 'expo-file-system';
-import { ImageFileReadError, inspectLocalImage, readLocalImageAsBase64 } from './InspectLocalImage';
+import { nativeVisionImage } from '../../../modules/vision-image';
+import { ImageFileReadError, inspectLocalImage, readLocalImageAsBase64, type LocalImageInspection } from './InspectLocalImage';
 
-/** 所有聊天视觉读取都经过同一文件边界，真实格式与尺寸确认后才生成模型输入。 */
-export async function readVisionImageAsBase64(uri: string): Promise<{ base64: string; mimeType: string }> {
-  const image = await inspectLocalImage(uri);
-  const prepared = await prepareVisionImage(uri, image.mimeType, image.isAnimated);
-  try {
-    return { base64: await readLocalImageAsBase64(prepared.uri), mimeType: prepared.mimeType };
-  } finally {
-    prepared.dispose();
-  }
+/** 单次读取结果：元数据对应实际待发送图片；isAnimated 描述原始文件，供模型上下文说明单帧语义。 */
+export interface VisionImageReadResult {
+  base64: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  byteSize: number;
+  isAnimated: boolean;
 }
 
-/** GIF / WebP 统一提供 PNG 单帧，让实际模型输入与「只看单帧」契约一致。 */
-export async function prepareVisionImage(uri: string, mimeType: string, isAnimated = false) {
-  if (!isAnimated && mimeType !== 'image/webp' && mimeType !== 'image/gif') {
-    return { uri, mimeType, dispose: () => {} };
+/** 静态 JPEG／PNG 直传文件字节或已校验的副本；动图与 WebP 在设备预算内生成 PNG 单帧。 */
+export async function readVisionImageAsBase64(uri: string, inspection?: LocalImageInspection): Promise<VisionImageReadResult> {
+  const image = inspection ?? await inspectLocalImage(uri, { completeJpeg: true });
+  const { completedJpeg, ...metadata } = image;
+  if (completedJpeg !== undefined) {
+    return { ...metadata, ...completedJpeg };
+  }
+  if (!image.isAnimated && image.mimeType !== 'image/webp' && image.mimeType !== 'image/gif') {
+    return { ...metadata, base64: await readLocalImageAsBase64(uri) };
   }
   try {
-    const { ImageManipulator, SaveFormat } = await import('expo-image-manipulator');
-    const image = await ImageManipulator.manipulate(uri).renderAsync();
-    const png = await image.saveAsync({ format: SaveFormat.PNG });
-    return { uri: png.uri, mimeType: 'image/png', dispose: () => {
-      try { new File(png.uri).delete(); }
-      catch (error) { console.warn('[VisionImage] 临时帧清理失败：', error); }
-    } };
+    const frame = await nativeVisionImage.readFirstFrame(new File(uri).uri);
+    return { ...frame, mimeType: 'image/png', isAnimated: image.isAnimated };
   } catch (error) {
     throw new ImageFileReadError('无法读取图片的静态帧，请重新发送或下载', { cause: error });
   }

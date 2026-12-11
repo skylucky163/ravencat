@@ -1,7 +1,7 @@
 import { databaseCoordinator, type DatabaseTransactionExecutor } from '@platform/persistence';
 import { SettingChangeConflictError } from '@shared/errors/SettingChangeConflictError';
 import type { CallDirection } from '../domain/CallSession';
-import type { CallRingtoneRepository, CallRingtoneSelection } from '../domain/CallRingtoneRepository';
+import type { CallRingtoneRepository, CallRingtoneSelection } from '../domain/CallMediaSelectionRepositories';
 
 export class SQLiteCallRingtoneRepository implements CallRingtoneRepository {
   get(assistantId: string, direction: CallDirection): Promise<CallRingtoneSelection | null> {

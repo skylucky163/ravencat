@@ -6,7 +6,7 @@ import type {
   UpsertCallTimelineEntryParams,
   UpsertCallTimelineEntryResult,
 } from '@features/chat';
-import type { ToolContext, AgentToolExecutionContext } from '@shared/aiTools';
+import type { ToolContext, AgentToolExecutionContext, VisionImageSourceMetadata } from '@shared/aiTools';
 import type { AgentRuntimeRequest, AgentRunModelGateway, AgentRunResult } from '@platform/agentRuntime';
 import type { CallAIConfig } from '../../domain/CallAIConfig';
 import type { CallSession } from '../../domain/CallSession';
@@ -66,6 +66,7 @@ export interface CallChatWritePort {
 }
 
 export interface CallRuntimeDependencies {
+  getPrivateContactBlock(assistantId: string): Promise<{ userAt: string | null; assistantAt: string | null }>;
   agent: {
     prepareTools(aiConfig: CallAIConfig): Promise<{
       allowedToolNames: string[];
@@ -112,7 +113,7 @@ export interface CallRuntimeDependencies {
   }): Promise<{
     parts: (
       | { type: 'text'; text: string }
-      | { type: 'image_url'; image_url: { url: string } }
+      | { type: 'image_url'; image_url: { url: string }; sourceMetadata?: VisionImageSourceMetadata }
     )[];
     route: 'direct_vision' | 'ocr' | 'vision_unavailable';
     ocrSucceeded: boolean | null;

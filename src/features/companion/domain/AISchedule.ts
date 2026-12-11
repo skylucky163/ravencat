@@ -22,9 +22,6 @@ export type AIScheduleCompletionDisposition =
  * 而 owner 不再是当前主理 AI 时由系统终结，保留原 owner identity 并记录原因。
  */
 export const AI_SCHEDULE_CANCELLED_REASON_OWNER_REVOKED = 'owner_revoked';
-export type AIScheduleCancelledReason = typeof AI_SCHEDULE_CANCELLED_REASON_OWNER_REVOKED
-  | 'expired' | 'merged_schedule' | 'merged_chat';
-
 /** 最迟领取时间；过期后只交接结果资料，不能重新取得自主执行机会。 */
 export const AI_SCHEDULE_START_GRACE_MS = 15 * 60 * 1000;
 

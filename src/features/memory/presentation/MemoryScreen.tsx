@@ -1,6 +1,6 @@
 /** 记忆空间以星球呈现，正文和触发词由按需打开的面板管理。 */
 import { showAppDialog } from '@shared/ui';
-import React, { useCallback, useEffect, useId, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Pressable, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from 'expo-router';
@@ -16,6 +16,8 @@ import SplashOverlay from './SplashOverlay';
 import useMemoryManagementSnapshot from './useMemoryManagementSnapshot';
 
 interface Props {
+  /** 从聊天快捷入口进入时，直接打开指定 AI 的既有记忆面板。 */
+  autoOpenAssistantId?: string;
   onBack(): void;
   onOpenSettings(assistantId?: string): void;
   onCreateMemory(assistantId: string): void;
@@ -23,12 +25,13 @@ interface Props {
   onOpenTrigger(assistantId: string, triggerId: string): void;
 }
 
-export default function MemoryScreen({ onBack, onOpenSettings, onCreateMemory, onEditMemory, onOpenTrigger }: Props) {
+export default function MemoryScreen({ autoOpenAssistantId, onBack, onOpenSettings, onCreateMemory, onEditMemory, onOpenTrigger }: Props) {
   const theme = useTheme();
   const styles = useThemedStyles(createMemoryGalaxyStyles);
   const glassSceneId = `memory:${useId()}`;
   const starlight = theme.mode === 'dark' ? theme.colors.text.primary : theme.colors.text.inverse;
   const reducedMotion = useReducedMotion();
+  const autoOpenedAssistantRef = useRef<string | undefined>(undefined);
   const [assistantId, setAssistantId] = useState<string>();
   const [panelOpen, setPanelOpen] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -57,6 +60,15 @@ export default function MemoryScreen({ onBack, onOpenSettings, onCreateMemory, o
     setPanelOpen(true);
     void run(() => selectMemorySpace(id));
   }, [run, snapshot?.selectedSpace?.assistantId]);
+  useEffect(() => {
+    if (!autoOpenAssistantId) {
+      autoOpenedAssistantRef.current = undefined;
+      return;
+    }
+    if (autoOpenedAssistantRef.current === autoOpenAssistantId) return;
+    autoOpenedAssistantRef.current = autoOpenAssistantId;
+    openSpace(autoOpenAssistantId);
+  }, [autoOpenAssistantId, openSpace]);
   const navigateFromPanel = (navigate: () => void) => { setFocused(false); navigate(); };
 
   const finishSplash = useCallback(() => setSplashDone(true), []);

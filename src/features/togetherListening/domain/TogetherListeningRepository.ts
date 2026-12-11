@@ -6,6 +6,7 @@ import type {
 
 export type CreateTogetherListeningActivityResult =
   | { outcome: 'created'; activity: TogetherListeningActivity }
+  | { outcome: 'private_chat_blocked' }
   | { outcome: 'non_terminal_activity_exists'; activity: TogetherListeningActivity };
 
 /** 生命周期 patch 不包含 identity 字段；Activity 创建后参与者与会话绑定不可改写。 */

@@ -79,10 +79,7 @@ internal object RavenCatCompanionAndroidExecutionPort : RavenCatCompanionExecuti
       RavenCatCompanionWakeStore.recordHeadlessTaskStartAccepted(context, event)
     } else {
       RavenCatCompanionWakeStore.recordHeadlessTaskStartFailed(context, event, "应用宿主未接受执行请求")
-      RavenCatCompanionWakeStore.recordPending(context, event)
     }
-    // 进程内 JS 观察者只是附加观察面；它是否存在不参与执行结果判定。
-    RavenCatCompanionWakeDispatcher.notifyBridge(event)
     return accepted
   }
 
@@ -112,9 +109,7 @@ internal object RavenCatCompanionExecutionHost {
   /**
    * 平台执行端口。
    *
-   * 默认是 Android 实现；测试可以替换为内存实现（与
-   * `RavenCatCompanionWakeDispatcher.setListener` 同类的最小接缝），
-   * 用来在不需要真实 Headless JS 的前提下表达 runner 终态。
+   * 默认是 Android 实现；测试可用内存实现表达 runner 的终态回执。
    */
   internal var platformPort: RavenCatCompanionExecutionPort = RavenCatCompanionAndroidExecutionPort
 

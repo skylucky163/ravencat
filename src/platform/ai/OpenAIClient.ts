@@ -1,15 +1,7 @@
-/**
- * @fileoverview OpenAIClient - OpenAI 兼容的 AI 客户端
- *
- * 提供 OpenAI 兼容客户端和相关工具函数。
- *
- * @module platform/ai/OpenAIClient
- */
+/** 创建统一的 OpenAI 兼容客户端。 */
 
 import { BaseAIClient } from './BaseAIClient';
 import type { AIClientConfig } from './types';
-
-export class OpenAIClient extends BaseAIClient {}
 
 interface AIAssistantConfig {
   baseURL?: string;
@@ -18,8 +10,10 @@ interface AIAssistantConfig {
   model: string;
   temperature?: number | null;
   maxTokens?: number | null;
+  maxTokensField?: AIClientConfig['maxTokensField'];
   topP?: number | null;
   systemPrompt?: string;
+  omitHttpDiagnosticBodies?: true;
   disableThinking?: boolean;
   reasoningEffort?: import('./reasoning').ReasoningEffort;
   thinkTagMode?: AIClientConfig['thinkTagMode'];
@@ -42,15 +36,14 @@ export function createAIClient(aiAssistant: AIAssistantConfig): BaseAIClient {
     // 未配置或明确留空都交给服务商决定，不能补成本地采样默认值。
     temperature: aiAssistant.temperature,
     maxTokens: aiAssistant.maxTokens,
+    maxTokensField: aiAssistant.maxTokensField,
     topP: aiAssistant.topP,
     systemPrompt: aiAssistant.systemPrompt,
+    omitHttpDiagnosticBodies: aiAssistant.omitHttpDiagnosticBodies,
     disableThinking: aiAssistant.disableThinking,
     reasoningEffort: aiAssistant.reasoningEffort,
     thinkTagMode: aiAssistant.thinkTagMode,
   };
 
-  return new OpenAIClient(config);
+  return new BaseAIClient(config);
 }
-
-export { fetchModelList } from './modelDiscovery';
-export { getErrorDisplayInfo } from './errorMapping';

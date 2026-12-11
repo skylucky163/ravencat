@@ -162,7 +162,10 @@ try {
   // 用户结果多带界面收藏资格；模型结果不携带，避免把 UI 能力写进模型上下文。
   const userFirst = await userQuery(['分页原文']);
   assert.deepEqual(userFirst.entries.map(entry => entry.messageId), first.entries.map(entry => entry.messageId));
-  assert.deepEqual((await userQuery(['分页原文'], { offset: 20 })).entries.map(entry => entry.messageId), second.entries.map(entry => entry.messageId));
+  add('分页原文 新消息');
+  const userSecond = await userQuery(['分页原文'], { after: userFirst.nextCursor });
+  assert.deepEqual(userSecond.entries.map(entry => entry.messageId), second.entries.map(entry => entry.messageId), '同刻新消息不能移动用户搜索的分页边界');
+  assert.equal(userSecond.nextCursor, null);
   assert.equal(userFirst.entries[0].canFavorite, true);
   assert.equal(first.entries[0].canFavorite, undefined);
   assert.ok(!JSON.stringify((await tool.execute({ keywords: ['分页原文'] }, { task: { assistantId: 'a', sessionId: 'private-a' }, abortSignal: new AbortController().signal })).modelContent).includes('canFavorite'));
@@ -314,7 +317,8 @@ try {
   assert.equal(firstPage.entries.length, 20);
   assert.equal(firstPage.entries[0].source, 'call');
   assert.equal(firstPage.entries[0].callId, 'c-history');
-  const secondPage = await userQuery(['回顾'], { offset: firstPage.nextOffset });
+  const userFirstPage = await userQuery(['回顾']);
+  const secondPage = await userQuery(['回顾'], { after: userFirstPage.nextCursor });
   assert.deepEqual(secondPage.entries.map(entry => entry.source ?? entry.messageId), ['call', 'call', fileMessage]);
   assert.deepEqual((await query(['回顾'], {}, 'b')).entries, []);
   const callHistory = new SQLiteCallHistoryRepository();

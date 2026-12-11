@@ -81,7 +81,7 @@ let flowTerminalCode = 'MODEL_REQUEST_FAILED';
 let flowObservedModelOutput = true;
 let flowFailedRuns = 0;
 let flowCompletedRuns = 0;
-const providerFailure = new Error('provider failed after delta');
+let providerFailure = new Error('provider failed after delta');
 const chatAgentReplyFlowModule = loadTypeScriptModule(
   'src/features/chat/reply/agent/ChatAgentReplyFlow.ts',
   {
@@ -169,6 +169,16 @@ await assert.rejects(
 );
 assert.equal(flowFailedRuns, 1, '流式模型失败必须先收口未完成投影');
 assert.equal(flowCompletedRuns, 0, '失败 terminal 不得伪装成完成');
+
+flowObservedModelOutput = false;
+flowFailedRuns = 0;
+providerFailure = Object.assign(new Error('HTTP 400: Unsupported parameter max_tokens'), { parameterRejected: true });
+await assert.rejects(
+  chatAgentReplyFlowModule.runChatAgentReplyFlow(streamingFlowParams),
+  (error) => error === providerFailure,
+  '参数被拒后直接交付错误，即使尚未有任何模型输出也不切换为 complete',
+);
+assert.equal(flowFailedRuns, 1);
 
 flowTerminalCode = 'MODEL_PROTOCOL_ERROR';
 flowObservedModelOutput = false;

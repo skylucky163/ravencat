@@ -39,23 +39,13 @@ export async function saveReplyVersion(
   [versionId, setId, messages[0].createdAt, encodeReplyVersion(messages)]);
 }
 
-/** 改字只修改当前候选，未采用的版本保持原文。 */
-export async function editSelectedReplyVersion(tx: DatabaseTransactionExecutor, message: ChatMessage): Promise<void> {
-  if (!message.turnRunId || message.turnItemIndex == null) return;
-  const set = await findReplyVersionSet(tx, message.turnRunId);
-  if (!set) return;
-  const row = await tx.getFirstAsync<{ snapshot_json: string }>(
-    'SELECT snapshot_json FROM chat_reply_versions WHERE id = ?', [set.selected_version_id],
-  );
-  const messages = decodeReplyVersion(row!.snapshot_json);
-  const index = messages.findIndex(item => item.turnItemIndex === message.turnItemIndex);
-  if (index === -1) throw new Error('当前消息不属于已采用版本，候选快照与时间线不一致');
-  messages[index] = message;
+/** 单条改写与删除在原事务内同步正式行，包括删空后仍可切换的版本。 */
+export async function updateReplyVersionSnapshot(tx: DatabaseTransactionExecutor, versionId: string, messages: ChatMessage[]): Promise<void> {
   await tx.runAsync('UPDATE chat_reply_versions SET snapshot_json = ? WHERE id = ?',
-    [encodeReplyVersion(messages), set.selected_version_id]);
+    [encodeReplyVersion(messages), versionId]);
 }
 
-/** 用户删除本轮任一消息时也删除候选，不能通过历史把已删除正文复活。 */
+/** 整轮删除回收所有候选；单条删除只更新当前候选的快照。 */
 export async function deleteReplyVersionsForMessages(tx: DatabaseTransactionExecutor, ids: readonly number[]): Promise<string[]> {
   const placeholders = ids.map(() => '?').join(',');
   const scope = `SELECT v.id FROM chat_reply_version_sets v WHERE v.current_run_id IN

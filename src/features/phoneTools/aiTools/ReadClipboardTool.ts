@@ -6,7 +6,7 @@ import { throwIfAbortSignalAborted } from '@shared/runtime/abortSignal';
 
 export const definition = {
   name: 'read_clipboard',
-  description: '按需读取系统剪贴板首项的文字，最多 12000 个 Unicode 字符，并标明是否截断。只取纯文字，不处理图片、文件或历史。',
+  description: '按需读取系统剪贴板首项的文字，最多 12000 个 Unicode 字符，并标明是否截断。',
   parameters: { type: 'object', properties: {}, additionalProperties: false },
 } as const;
 

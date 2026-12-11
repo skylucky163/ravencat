@@ -1,8 +1,9 @@
-/** MCP 工具中心：Server 列表与添加入口；不自动连接任何 Server。 */
+/** MCP 工具中心：管理 Server、授权与最近连通结果。 */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,9 +14,18 @@ import { ThemedSurface, useThemedStyles } from '@shared/theme';
 import type { PresentationTheme } from '@shared/theme';
 import { EmptyState, HeaderAddButton, ToggleDetailRow } from '@shared/ui';
 import NavigationHeader from '@shared/ui/NavigationHeader';
+import {
+  getMcpConnectionKey,
+  getMcpConnectionObservation,
+  getMcpConnectionObservationRevision,
+  MCP_CONNECTION_OBSERVATION_MAX_AGE_MS,
+  subscribeMcpConnectionObservations,
+  type McpConnectionObservationStatus,
+} from '@platform/mcp';
 import { listAIAssistantSummaries, type AIAssistantSummary } from '@features/assistants';
 import { setMcpServerAssistantEnabled } from '../application/SetMcpServerAssistantEnabled';
 import { setMcpServerEnabled } from '../application/SetMcpServerEnabled';
+import { checkMcpServerConnections, getVerifiedMcpEndpoint } from '../application/TestMcpServerConnection';
 import McpAssistantSelection from './McpAssistantSelection';
 import { canCommitPresentationLoad } from '@shared/utils/presentationLoadRevision';
 import {
@@ -28,20 +38,32 @@ interface McpToolsCenterScreenProps {
   onBack: () => void;
   onAddServer: () => void;
   onOpenServer: (serverId: string) => void;
-  refreshRevision?: number;
+  isFocused: boolean;
 }
 
 const CONNECTION_STATUS_LABELS: Record<McpServerConnectionStatus, string> = {
   unverified: '未验证',
-  available: '可用',
+  available: '已验证',
   unavailable: '不可用',
   authentication_required: '需要认证',
 };
 
 const CONNECTION_STATUS_COLORS: Record<McpServerConnectionStatus, string> = {
   unverified: '#8E8E93',
-  available: '#34C759',
+  available: '#8E8E93',
   unavailable: '#FF3B30',
+  authentication_required: '#FF9500',
+};
+
+const OBSERVATION_LABELS: Record<McpConnectionObservationStatus, string> = {
+  reachable: '最近连通',
+  failed: '最近连接失败',
+  authentication_required: '需要重新认证',
+};
+
+const OBSERVATION_COLORS: Record<McpConnectionObservationStatus, string> = {
+  reachable: '#34C759',
+  failed: '#FF3B30',
   authentication_required: '#FF9500',
 };
 
@@ -99,29 +121,34 @@ export default function McpToolsCenterScreen({
   onBack,
   onAddServer,
   onOpenServer,
-  refreshRevision = 0,
+  isFocused,
 }: McpToolsCenterScreenProps) {
   const styles = useThemedStyles(createStyles);
   const [servers, setServers] = useState<McpServerListItemWithEnabledToolCount[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [assistants, setAssistants] = useState<AIAssistantSummary[]>([]);
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
+  const [clockRevision, advanceClock] = useState(0);
+  const [serverToggleRevision, advanceServerToggle] = useState(0);
   const [savingServerId, setSavingServerId] = useState<string | null>(null);
   const savingRef = useRef(false);
   const mountedRef = useRef(false);
+  const foregroundCheckRef = useRef<AbortController | null>(null);
   const loadRevisionRef = useRef(0);
-  const previousRefreshRevisionRef = useRef(refreshRevision);
+  useSyncExternalStore(subscribeMcpConnectionObservations, getMcpConnectionObservationRevision);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal: AbortSignal) => {
     const loadRevision = loadRevisionRef.current + 1;
     loadRevisionRef.current = loadRevision;
     try {
       const [rows, options] = await Promise.all([listMcpServersWithEnabledToolCounts(), listAIAssistantSummaries()]);
-      if (!canCommitPresentationLoad(mountedRef.current, loadRevisionRef.current, loadRevision)) return;
+      if (signal.aborted || !canCommitPresentationLoad(mountedRef.current, loadRevisionRef.current, loadRevision)) return;
       setError(null);
       setServers(rows);
       setAssistants(options);
+      await checkMcpServerConnections(rows, signal);
     } catch (loadError) {
-      if (!canCommitPresentationLoad(mountedRef.current, loadRevisionRef.current, loadRevision)) return;
+      if (signal.aborted || !canCommitPresentationLoad(mountedRef.current, loadRevisionRef.current, loadRevision)) return;
       setError(loadError instanceof Error ? loadError.message : 'MCP Server 列表暂时无法加载');
     }
   }, []);
@@ -151,6 +178,7 @@ export default function McpToolsCenterScreen({
     setSavingServerId(serverId);
     // 过期列表读取不能覆盖刚提交的开关。
     loadRevisionRef.current += 1;
+    foregroundCheckRef.current?.abort();
     try {
       const updated = await setMcpServerEnabled(serverId, enabled);
       if (!mountedRef.current) return;
@@ -161,23 +189,46 @@ export default function McpToolsCenterScreen({
       if (mountedRef.current) setError(saveError instanceof Error ? saveError.message : '服务开关保存失败');
     } finally {
       savingRef.current = false;
-      if (mountedRef.current) setSavingServerId(null);
+      if (mountedRef.current) {
+        setSavingServerId(null);
+        advanceServerToggle((revision) => revision + 1);
+      }
     }
   }, []);
 
   useEffect(() => {
     mountedRef.current = true;
-    void load();
+    const appState = AppState.addEventListener('change', (state) => setAppActive(state === 'active'));
     return () => {
       mountedRef.current = false;
       loadRevisionRef.current += 1;
+      appState.remove();
     };
-  }, [load]);
+  }, []);
   useEffect(() => {
-    if (previousRefreshRevisionRef.current === refreshRevision) return;
-    previousRefreshRevisionRef.current = refreshRevision;
-    void load();
-  }, [load, refreshRevision]);
+    if (!isFocused || !appActive) return;
+    const controller = new AbortController();
+    foregroundCheckRef.current = controller;
+    void load(controller.signal);
+    return () => {
+      controller.abort();
+      foregroundCheckRef.current = null;
+    };
+  }, [appActive, isFocused, load, serverToggleRevision]);
+
+  const now = Date.now();
+  let nextExpiry = Infinity;
+  const serverRows = servers?.map((server) => {
+    const endpoint = server.enabled ? getVerifiedMcpEndpoint(server) : null;
+    const observation = endpoint ? getMcpConnectionObservation(getMcpConnectionKey(endpoint), now) : undefined;
+    if (observation) nextExpiry = Math.min(nextExpiry, observation.checkedAt + MCP_CONNECTION_OBSERVATION_MAX_AGE_MS);
+    return { server, observation };
+  });
+  useEffect(() => {
+    if (!isFocused || !appActive || !Number.isFinite(nextExpiry)) return;
+    const expiry = setTimeout(() => advanceClock((revision) => revision + 1), Math.max(0, nextExpiry - Date.now()));
+    return () => clearTimeout(expiry);
+  }, [appActive, clockRevision, isFocused, nextExpiry]);
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
@@ -186,6 +237,7 @@ export default function McpToolsCenterScreen({
       } help={{ sections: [
         { title: '连接与授权', body: '连接 MCP 服务并选择生效 AI，只有勾选的 AI 可使用。' },
         { title: '服务开关', body: '开关即时启用或关闭整个 Server，需先完成连接测试；点击下方说明行进入配置。' },
+        { title: '连接状态', body: '已验证表示配置曾通过测试。最近连通来自管理页检查或工具调用。' },
         { title: '修改生效 AI', body: '点击列表中的“生效 AI”展开修改，勾选即时保存。' },
       ] }} />
       <ScrollView
@@ -194,25 +246,30 @@ export default function McpToolsCenterScreen({
       >
         {error ? <Text style={styles.errorText}>{error}</Text> : null}
 
-        {servers === null ? (
+        {serverRows === undefined ? (
           <ActivityIndicator style={styles.loading} />
-        ) : servers.length === 0 ? (
+        ) : serverRows.length === 0 ? (
           <EmptyState
             title="还没有 MCP Server"
             description="点击右上角 + 添加一个支持 Streamable HTTP 的 Server，并选择可使用它的 AI。"
           />
         ) : (
           <ThemedSurface variant="card" style={styles.listCard}>
-            {servers.map((server, index) => {
-              const statusColor = CONNECTION_STATUS_COLORS[server.connectionStatus];
+            {serverRows.map(({ server, observation }, index) => {
+              const statusColor = observation ? OBSERVATION_COLORS[observation.status] : CONNECTION_STATUS_COLORS[server.connectionStatus];
               return (
-                <View key={server.id} style={[styles.server, index === servers.length - 1 && styles.itemLast]}>
+                <View key={server.id} style={[styles.server, index === serverRows.length - 1 && styles.itemLast]}>
                   <ToggleDetailRow title={server.name}
                     detail={<View style={styles.itemMeta}>
                       <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
                       <Text style={styles.itemStatus}>
                         {CONNECTION_STATUS_LABELS[server.connectionStatus]}
                       </Text>
+                      {server.enabled && server.connectionStatus === 'available' ? (
+                        <Text style={styles.itemStatus}>
+                          {observation ? OBSERVATION_LABELS[observation.status] : '连接待检查'}
+                        </Text>
+                      ) : null}
                       <Text style={styles.enabledText}>
                         {server.enabledToolCount} 个已授权工具
                       </Text>

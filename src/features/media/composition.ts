@@ -24,10 +24,7 @@ export { MediaAssetResolver } from './application/MediaAssetResolver';
 export { configureAIImageRuntime } from './application/AIImageRuntime';
 export { SQLiteAIDownloadedImageRepository } from './infrastructure/SQLiteAIDownloadedImageRepository';
 export { SQLiteMediaAssetRepository } from './infrastructure/SQLiteMediaAssetRepository';
-export {
-  PersistentImageAssetBacking,
-  PersistentMediaAssetBacking,
-} from './infrastructure/PersistentMediaAssetBackings';
+export { PersistentAssetBacking } from './infrastructure/PersistentMediaAssetBackings';
 export { configureImageGenerationModels, notifyImageGenerationModelsChanged } from './application/ImageGenerationModels';
 export { SQLiteImageGenerationSettingsRepository } from './infrastructure/SQLiteImageGenerationSettingsRepository';
 export { SQLiteAIGeneratedImageRepository } from './infrastructure/SQLiteAIGeneratedImageRepository';

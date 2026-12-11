@@ -35,6 +35,7 @@ export interface AIReplyConfig {
   disableThinking?: boolean;
   reasoningEffort?: import('@platform/ai').ReasoningEffort;
   maxTokens?: number | null;
+  maxTokensField?: import('@platform/ai').MaxTokensField | null;
   /** 单聊上下文作为主场时的可见条数；缺失时由共享默认常量兜底。 */
   privateContextPrimaryLimit?: number;
   /** 单聊上下文作为客体注入时的可见条数；缺失时由共享默认常量兜底。 */
@@ -52,9 +53,15 @@ export interface AIReplyConfig {
 }
 
 export interface AIReplyRuntimeContext {
+  privateChatBlockNotice?: string;
+  mail?: import('@shared/prompt').PromptPackRuntimeContext['mail'];
+  /** 受限入口只可缩小现有授权，且不开放 MCP。 */
+  toolAllowlist?: readonly string[];
   inputSource?: 'application';
   /** 应用触发的完整模型回复可以选择静默，不投影控制标记。 */
   allowSilentReply?: boolean;
+  /** 用户直接触发的单聊回合用带理由的静默契约，并显示拒绝提示。 */
+  canDeclineUserReply?: boolean;
   /** 已在调用方参与者目录中固定的当前用户显示名；群聊 Prompt 不应再次读取当前资料。 */
   userDisplayName?: string;
   correlationId?: string;
@@ -114,6 +121,7 @@ export interface AIReplyRuntimeContext {
     taskId?: string | null;
     taskSource?: string | null;
     sequenceOrder?: number | null;
+    declineSpeechInstruction?: string;
     currentTurnUserMessageIds?: number[];
     inputUpperBoundMessageId?: number;
     /** 本轮模型输出解析出的结构化称呼；由提交接缝复制到每个可见分段。 */
@@ -130,7 +138,7 @@ export interface AIReplyRuntimeContext {
   companionScheduleRevision?: number;
 }
 
-export type ChatContextMessage = InfrastructureChatMessage & { createdAt?: string };
+export type ChatContextMessage = InfrastructureChatMessage & { createdAt?: string; sourceMessageId?: number };
 
 export interface AIResponse {
   success: boolean;
@@ -153,12 +161,6 @@ export interface ToolCall {
     name: string;
     arguments: string;
   };
-}
-
-export interface ToolExecutionResult {
-  toolCallId: string;
-  name: string;
-  result: unknown;
 }
 
 export interface ProcessAIReplyCallbacks {

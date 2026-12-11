@@ -111,6 +111,7 @@ assert.equal(snapshot.timeline[2].speaker, 'application');
 const { PromptHistoryBuilder } = load('src/host/prompt/PromptHistoryBuilder.ts', {
   '@features/chat': { getChatSummaryContext: (id, ids = []) => summary.readContext(id, ids),
     ...load('src/features/chat/messages/domain/ChatCodeBlock.ts'),
+    hasChatSummaryFixedStart: load('src/features/chat/summary/domain/ChatSummaryRepository.ts').hasChatSummaryFixedStart,
     getChatInterruptedTurnContext: async () => [], ...load('src/features/chat/messages/domain/chatMessageMetadata.ts') },
 });
 // 摘要消费应用事件，但事件不计入对话条数。
@@ -298,7 +299,7 @@ const { TouchableMessageBubble } = loadPresentation('src/features/chat/presentat
     Keyboard: {}, Pressable: 'Pressable', StyleSheet: { create: value => value } },
   'lucide-react-native': { Check: 'Check', Circle: 'Circle' },
   '../MessageBubble': { __esModule: true, default: 'MessageBubble' },
-  '../MessageBubble/ActionGroupProcessCard': {}, '../MessageBubble/layoutProbe': { isLayoutProbeEnabled: () => false },
+  '../MessageBubble/ActionGroupProcessCard': {},
   './TogetherListeningActivityCard': {}, './RoleApplicationCard': {}, '../../../messages/domain/RoleApplicationCard': {},
   './ChatMessageInlineActions': {}, '../../../messages/domain/chatMessageMetadata': metadata,
   './chatMessageRenderUtils': {}, './chatActionGrouping': {}, './chatStyles': {}, './togetherListeningCardViewModel': {},

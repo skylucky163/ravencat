@@ -76,18 +76,19 @@ export interface MediaAssetBackingRegistryInput {
 
 /** registry 是 storageBackend 唯一解释者；重复标识属于装配错误。 */
 export class MediaAssetBackingRegistry {
-  private readonly resolvers = new Map<string, MediaAssetBackingResolver>();
   private readonly writers = new Map<string, MediaAssetBackingWriter>();
 
   constructor(input: MediaAssetBackingRegistryInput) {
     for (const writer of input.writers) {
-      this.addResolver(writer);
+      if (this.writers.has(writer.storageBackend)) {
+        throw new Error(`MediaAsset backing 重复注册：${writer.storageBackend}`);
+      }
       this.writers.set(writer.storageBackend, writer);
     }
   }
 
   requireResolver(storageBackend: string): MediaAssetBackingResolver {
-    const resolver = this.resolvers.get(storageBackend);
+    const resolver = this.writers.get(storageBackend);
     if (!resolver) {
       throw new Error(`MediaAsset backing 未注册：${storageBackend}`);
     }
@@ -108,12 +109,5 @@ export class MediaAssetBackingRegistry {
 
   listWriters(): readonly MediaAssetBackingWriter[] {
     return [...this.writers.values()];
-  }
-
-  private addResolver(resolver: MediaAssetBackingResolver): void {
-    if (this.resolvers.has(resolver.storageBackend)) {
-      throw new Error(`MediaAsset backing 重复注册：${resolver.storageBackend}`);
-    }
-    this.resolvers.set(resolver.storageBackend, resolver);
   }
 }

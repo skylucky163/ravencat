@@ -1,4 +1,4 @@
-/** Screen Observation 公共 API；统一暴露安全窗口策略、观察能力与 AI Tool。 */
+/** Screen Observation 为其他模块提供截图生命周期与已装配的 AI 工具。 */
 
 export { ReadScreenAccessibilityTool } from './aiTools/ReadScreenAccessibilityTool';
 export { ReadScreenOcrTool } from './aiTools/ReadScreenOcrTool';
@@ -8,22 +8,4 @@ export {
   releaseCapturedScreen,
   type CapturedScreen,
 } from './application/ScreenCapture';
-export {
-  ScreenCaptureError,
-  type ScreenCaptureFailureReason,
-} from './application/ScreenCapturePolicy';
-export {
-  assertScreenObservationWindowAllowed,
-  ScreenObservationPolicyError,
-  type ScreenObservationPolicyFailureReason,
-  type ScreenObservationWindowIdentity,
-} from './application/ScreenObservationPolicy';
-export {
-  readAccessibilitySemanticsForCurrentWindow,
-  type ScreenSemanticNode,
-  type ScreenSemanticSnapshot,
-} from './application/ScreenSemanticObservation';
-export {
-  ScreenSemanticObservationError,
-  type ScreenSemanticObservationFailureReason,
-} from './application/ScreenSemanticObservationPolicy';
+export { ScreenCaptureError } from './application/ScreenCapturePolicy';

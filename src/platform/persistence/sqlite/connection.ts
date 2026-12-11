@@ -15,7 +15,6 @@ const OPEN_RETRY_COUNT = 3;
 const OPEN_RETRY_DELAY_MS = 120;
 
 let db: SQLiteDatabase | null = null;
-let activeDbName: string | null = null;
 let openingPromise: Promise<SQLiteDatabase> | null = null;
 
 function delay(ms: number): Promise<void> {
@@ -88,7 +87,6 @@ async function doOpenDB(): Promise<SQLiteDatabase> {
       }
 
       db = database;
-      activeDbName = DB_NAME_DEFAULT;
       console.log('[DB] Database opened successfully');
       return db;
     } catch (error) {
@@ -129,28 +127,10 @@ export async function getDB(): Promise<SQLiteDatabase> {
   return await openDBSerially();
 }
 
-export async function closeDB(): Promise<void> {
-  if (db) {
-    await safeCloseDatabase(db);
-    db = null;
-    activeDbName = null;
-  }
-}
-
-/** restore rollback 必须确认连接已关闭，不能沿用普通清理路径的容错语义。 */
+/** 备份回滚只有确认连接已关闭，才能切回原数据库。 */
 export async function closeDBForRestoreRollback(): Promise<void> {
   if (!db) return;
   const database = db;
   await database.closeAsync();
   db = null;
-  activeDbName = null;
-}
-
-export function getActiveDbName(): string {
-  return activeDbName || DB_NAME_DEFAULT;
-}
-
-export async function resetDB(): Promise<SQLiteDatabase> {
-  await closeDB();
-  return await getDB();
 }

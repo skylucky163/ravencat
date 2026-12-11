@@ -23,6 +23,9 @@ export async function execute(args: GetMomentDetailArgs, context: MomentToolCont
   try {
     return await readMomentForTool(context, agentId, args.momentId);
   } catch (error) {
+    if (error instanceof MomentDomainError && error.code === 'moment_contact_blocked') {
+      return { success: false, error: error.message };
+    }
     if (error instanceof MomentDomainError && error.code === 'moment_not_visible') {
       return { success: false, error: '该时刻不存在或对你不可见。不要重复尝试同一 ID；用 searchMoments 按作者、正文 keyword 或评论 commentKeyword 查找当前可见内容，再用返回的 momentId 读取详情。' };
     }

@@ -2,23 +2,17 @@
 
 import { getDeviceControlRuntimeDependencies } from './DeviceControlRuntimeDependencies';
 import type {
-  DeviceObserverConnectionState,
+  AccessibilityProvider,
+  AssistantDownloadProgress,
   DeviceObserverScreenshot,
   DeviceObserverOcrSnapshot,
   DeviceObserverScreenshotRequest,
   DeviceObserverSemanticReadRequest,
   DeviceObserverSemanticSnapshot,
-  DeviceObserverSubscription,
 } from './DeviceObserverPort';
 
 function getDeviceObserver() {
   return getDeviceControlRuntimeDependencies().native.deviceObserver;
-}
-
-export function addDeviceObserverConnectionListener(
-  listener: (state: DeviceObserverConnectionState) => void
-): DeviceObserverSubscription {
-  return getDeviceObserver().addConnectionStateListener(listener);
 }
 
 export function getDeviceObserverConnectionState() {
@@ -65,4 +59,39 @@ export function clearInstalledAppIconCache() {
 
 export function openDeviceObserverSettings() {
   return getDeviceObserver().openAccessibilitySettings();
+}
+
+/** 无障碍双路事实：内置服务与独立助手的安装、签名、授权与连接状态。 */
+export function getAccessibilityAssistantState() {
+  return getDeviceObserver().getAccessibilityAssistantState();
+}
+
+/** 用户显式切换无障碍能力来源；切换会结束旧来源的在途请求并清空窗口事实。 */
+export function setAccessibilityProvider(provider: AccessibilityProvider) {
+  return getDeviceObserver().setAccessibilityProvider(provider);
+}
+
+/** 从 Gitee 发行附件下载并校验配套助手 APK；进度经事件推送。 */
+export function downloadAssistantApk() {
+  return getDeviceObserver().downloadAssistantApk();
+}
+
+/** 打开系统安装确认页；安装事实由回到应用后重新读取状态确认。 */
+export function installDownloadedAssistantApk() {
+  return getDeviceObserver().installDownloadedAssistantApk();
+}
+
+export function openAssistantUninstall() {
+  return getDeviceObserver().openAssistantUninstall();
+}
+
+/** 放弃安装或安装完成后清理下载缓存。 */
+export function discardAssistantDownload() {
+  return getDeviceObserver().discardAssistantDownload();
+}
+
+export function addAssistantDownloadProgressListener(
+  listener: (progress: AssistantDownloadProgress) => void,
+) {
+  return getDeviceObserver().addAssistantDownloadProgressListener(listener);
 }

@@ -6,7 +6,7 @@ import { SCHEMAS, INDEXES } from './schema';
 import { migrateChatBubbleSkinPresets, migrateChatBubbleSkinOwnership } from './chatBubbleSkinPresetMigration';
 import { DEFAULT_RECORDS_SQL } from './defaultRecords';
 import { migrateMemoryTriggerGroups, migrateMemoryEmbeddingVectorSnapshot } from './memoryV3Schema';
-import { migrateSecondaryChatSummary, migrateFixedChatContext, migrateChatSummaryModels, migrateChatSummaryPrimaryLimit, migrateChatSummaryWorkQueue } from './chatSummarySchema';
+import { migrateSecondaryChatSummary, migrateFixedChatContext, migrateFixedChatContextTurn, migrateChatSummaryModels, migrateChatSummaryPrimaryLimit, migrateChatSummaryWorkQueue } from './chatSummarySchema';
 import { migrateStickerOwnership } from './stickerOwnershipMigration';
 import { migrateApplicationSettingsTools } from './applicationSettingsMigration';
 import { migrateChatTurnObservability } from './chatTurnObservabilitySchema';
@@ -19,9 +19,10 @@ import { migrateStickerEmbeddingIndexControl, migrateStickerRecognitionPolicy } 
 import { migrateChatFavoriteIdentities } from './chatFavoriteSchema';
 import { migrateChatCodeLibrary } from './chatCodePreviewSchema';
 import { addColumnIfMissing } from './schemaColumnGuard';
+import { migrateAssistantMailRecipients } from './mailSchema';
 
-/** 181 群聊管理员提示词改为提示词中心全局一份，退役群级 system_prompt。 */
-export const DATABASE_SCHEMA_VERSION = 181;
+/** 187 为应用内邮件保存 AI 收件人身份。 */
+export const DATABASE_SCHEMA_VERSION = 189;
 /** 114/115 是旧代码里的迁移编号；已发布数据库实际停在 user_version=108。 */
 const PUBLIC_RELEASE_VERSION = 108;
 
@@ -88,14 +89,15 @@ export async function runMigrations(db: DatabaseWriteExecutor): Promise<void> {
     }
     return;
   }
-  if (version !== 0 && version !== PUBLIC_RELEASE_VERSION && version !== 116 && version !== 117 && version !== 118 && version !== 119 && version !== 120 && version !== 121 && version !== 122 && version !== 123 && version !== 124 && version !== 125 && version !== 126 && version !== 127 && version !== 128 && version !== 129 && version !== 130 && version !== 131 && version !== 132 && version !== 133 && version !== 134 && version !== 135 && version !== 136 && version !== 137 && version !== 138 && version !== 139 && version !== 140 && version !== 141 && version !== 142 && version !== 143 && version !== 144 && version !== 145 && version !== 146 && version !== 147 && version !== 148 && version !== 149 && version !== 150 && version !== 151 && version !== 152 && version !== 153 && version !== 154 && version !== 155 && version !== 156 && version !== 157 && version !== 158 && version !== 159 && version !== 160 && version !== 161 && version !== 162 && version !== 163 && version !== 164 && version !== 165 && version !== 166 && version !== 167 && version !== 168 && version !== 169 && version !== 170 && version !== 171 && version !== 172 && version !== 173 && version !== 174 && version !== 175 && version !== 176 && version !== 177 && version !== 178 && version !== 179 && version !== 180) {
+  const incremental = version >= 116 && version < DATABASE_SCHEMA_VERSION;
+  if (version !== 0 && version !== PUBLIC_RELEASE_VERSION && !incremental) {
     throw new Error(`数据库版本 ${version} 不受当前版本支持，请使用匹配的 RavenCat 版本。`);
   }
   const tables = await db.getAllAsync<{ name: string }>(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'android_metadata'",
   );
   const fresh = tables.length === 0;
-  if (!fresh && version !== 116 && version !== 117 && version !== 118 && version !== 119 && version !== 120 && version !== 121 && version !== 122 && version !== 123 && version !== 124 && version !== 125 && version !== 126 && version !== 127 && version !== 128 && version !== 129 && version !== 130 && version !== 131 && version !== 132 && version !== 133 && version !== 134 && version !== 135 && version !== 136 && version !== 137 && version !== 138 && version !== 139 && version !== 140 && version !== 141 && version !== 142 && version !== 143 && version !== 144 && version !== 145 && version !== 146 && version !== 147 && version !== 148 && version !== 149 && version !== 150 && version !== 151 && version !== 152 && version !== 153 && version !== 154 && version !== 155 && version !== 156 && version !== 157 && version !== 158 && version !== 159 && version !== 160 && version !== 161 && version !== 162 && version !== 163 && version !== 164 && version !== 165 && version !== 166 && version !== 167 && version !== 168 && version !== 169 && version !== 170 && version !== 171 && version !== 172 && version !== 173 && version !== 174 && version !== 175 && version !== 176 && version !== 177 && version !== 178 && version !== 179 && version !== 180) {
+  if (!fresh && !incremental) {
     // 在任何 DDL/default 写入之前检查；失败不修改旧库。
     await assertPublicReleaseSchema(db);
     const retiredTables = new Set(['raven_cat_self_wakes', 'capability_bindings', 'assistant_capability_bindings', 'memory_entries']);
@@ -151,6 +153,7 @@ export async function runMigrations(db: DatabaseWriteExecutor): Promise<void> {
       await addColumnIfMissing(db, 'ai_assistants', 'streaming_reply', 'INTEGER CHECK (streaming_reply IN (0, 1))');
     }
     if (!fresh && version < 141) await migrateGroupMembership(db);
+    if (!fresh && version < 187) await migrateAssistantMailRecipients(db);
     for (const sql of Object.values(INDEXES)) await db.execAsync(sql);
     if (!fresh && version < 142) await migrateChatSummaryWorkQueue(db);
     if (!fresh && version < 145) await migrateMomentAnalysisErrorMessage(db);
@@ -196,7 +199,7 @@ export async function runMigrations(db: DatabaseWriteExecutor): Promise<void> {
     }
     if (!fresh) await migrateApplicationSettingsTools(db);
     if (!fresh && version < 170) await migrateAIScheduleTiming(db);
-    if (!fresh && version !== 116 && version !== 117 && version !== 118 && version !== 119 && version !== 120 && version !== 121 && version !== 122 && version !== 123 && version !== 124 && version !== 125 && version !== 126 && version !== 127 && version !== 128 && version !== 129 && version !== 130 && version !== 131 && version !== 132 && version !== 133 && version !== 134 && version !== 135 && version !== 136 && version !== 137 && version !== 138 && version !== 139 && version !== 140 && version !== 141 && version !== 142 && version !== 143 && version !== 144 && version !== 145 && version !== 146 && version !== 147 && version !== 148 && version !== 149 && version !== 150 && version !== 151 && version !== 152 && version !== 153 && version !== 154 && version !== 155 && version !== 156 && version !== 157 && version !== 158 && version !== 159 && version !== 160 && version !== 161 && version !== 162 && version !== 163 && version !== 164 && version !== 165 && version !== 166 && version !== 167 && version !== 168 && version !== 169 && version !== 170 && version !== 171 && version !== 172 && version !== 173 && version !== 174 && version !== 175 && version !== 176 && version !== 177 && version !== 178 && version !== 179) {
+    if (!fresh && version !== 116 && version !== 117 && version !== 118 && version !== 119 && version !== 120 && version !== 121 && version !== 122 && version !== 123 && version !== 124 && version !== 125 && version !== 126 && version !== 127 && version !== 128 && version !== 129 && version !== 130 && version !== 131 && version !== 132 && version !== 133 && version !== 134 && version !== 135 && version !== 136 && version !== 137 && version !== 138 && version !== 139 && version !== 140 && version !== 141 && version !== 142 && version !== 143 && version !== 144 && version !== 145 && version !== 146 && version !== 147 && version !== 148 && version !== 149 && version !== 150 && version !== 151 && version !== 152 && version !== 153 && version !== 154 && version !== 155 && version !== 156 && version !== 157 && version !== 158 && version !== 159 && version !== 160 && version !== 161 && version !== 162 && version !== 163 && version !== 164 && version !== 165 && version !== 166 && version !== 167 && version !== 168 && version !== 169 && version !== 170 && version !== 171 && version !== 172 && version !== 173 && version !== 174 && version !== 175 && version !== 176 && version !== 177 && version !== 178 && version !== 179 && version !== 182) {
       // 纳入公开版115的定向修复：只清理无有效主体的 MCP 授权，正常授权原样保留。
       await db.execAsync(`
         DELETE FROM mcp_server_assistants
@@ -222,6 +225,16 @@ export async function runMigrations(db: DatabaseWriteExecutor): Promise<void> {
       await db.execAsync('ALTER TABLE ai_assistants DROP COLUMN confirm_sticker_before_sending;');
     }
     if (!fresh && version < 181) await retireGroupAdminSystemPrompt(db);
+    if (!fresh && version < 182) {
+      await addColumnIfMissing(db, 'sessions', 'blocked_by_user_at', 'TEXT');
+      await addColumnIfMissing(db, 'sessions', 'blocked_by_assistant_at', 'TEXT');
+    }
+    if (!fresh && version < 184) {
+      for (const table of ['ai_assistants', 'auxiliary_model_configs', 'group_chat_admin_configs']) {
+        await addColumnIfMissing(db, table, 'max_tokens_field', "TEXT CHECK (max_tokens_field IN ('max_tokens', 'max_completion_tokens'))");
+      }
+    }
+    if (!fresh && version < 186) await migrateFixedChatContextTurn(db);
     await db.execAsync(`PRAGMA user_version = ${DATABASE_SCHEMA_VERSION};`);
     await db.execAsync('COMMIT;');
   } catch (error) {

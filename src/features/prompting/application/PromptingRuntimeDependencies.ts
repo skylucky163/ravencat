@@ -39,22 +39,6 @@ export interface PromptAssistantOption {
   isInHostCooldown?: boolean;
 }
 
-export type PromptMcpServiceConnectionStatus =
-  | 'unverified'
-  | 'available'
-  | 'unavailable'
-  | 'authentication_required';
-
-/** 提示词中心只关心 MCP 服务级状态，不暴露远端工具目录或授权明细。 */
-export interface PromptMcpServiceSummary {
-  id: string;
-  name: string;
-  description: string;
-  enabled: boolean;
-  connectionStatus: PromptMcpServiceConnectionStatus;
-  enabledToolCount: number;
-}
-
 export interface PromptingRuntimeDependencies {
   defaults: PromptDefaultsRepository;
   catalog: PromptCatalogReader;
@@ -85,11 +69,6 @@ export interface PromptingRuntimeDependencies {
     }[]>;
     listOverrides(assistantId: string): Promise<{ toolName: string; enabled: boolean }[]>;
     set(assistantId: string, toolName: string, enabled: boolean): Promise<void>;
-  };
-  /** MCP 服务的真实全局注入状态；不得混入 assistant_tool_permissions。 */
-  mcpServices: {
-    list(): Promise<PromptMcpServiceSummary[]>;
-    setEnabled(id: string, enabled: boolean): Promise<PromptMcpServiceSummary>;
   };
 }
 

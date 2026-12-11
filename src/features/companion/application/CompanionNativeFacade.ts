@@ -1,19 +1,10 @@
 /** 通过 Companion 原生端口暴露调度、健康状态与兼容数据清理能力。 */
 
 import { getCompanionRuntimeDependencies } from './CompanionRuntimeDependencies';
-import type {
-  CompanionNativeSubscription,
-  CompanionWakeEvent,
-} from './CompanionNativePort';
+import type { CompanionNativeSubscription } from './CompanionNativePort';
 
 function getCompanionNative() {
   return getCompanionRuntimeDependencies().native.companion;
-}
-
-export function addCompanionWakeListener(
-  listener: (event: CompanionWakeEvent) => void,
-): CompanionNativeSubscription {
-  return getCompanionNative().addCompanionWakeListener(listener);
 }
 
 export function addCompanionExecutionCancelListener(

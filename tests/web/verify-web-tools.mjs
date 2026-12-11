@@ -133,7 +133,7 @@ const placeholder = (name) => ({ name, definition: { name, description: name, pa
 const proxy = new Proxy({}, { get: (_, name) => placeholder(String(name)) });
 let defaults = {};
 let overrides = [];
-const featureNames = ['protocol', 'moments', 'wallet', 'calls', 'memory', 'deviceControl', 'companion', 'phoneTools', 'screenCapture', 'chat', 'stickers', 'togetherListening'];
+const featureNames = ['protocol', 'moments', 'wallet', 'calls', 'memory', 'deviceControl', 'companion', 'phoneTools', 'screenCapture', 'chat', 'mail', 'stickers', 'togetherListening'];
 const registration = load('src/host/composition/agent/createAgentToolRegistry.ts', {
   '@shared/aiTools': load('src/shared/aiTools/ToolCompletionIntent.ts'),
   '@platform/ai': endpoint,

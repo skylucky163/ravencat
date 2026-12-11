@@ -106,6 +106,8 @@ const { SQLiteMediaAssetRepository } = load('src/features/media/infrastructure/S
 mediaRepository = new SQLiteMediaAssetRepository(executor);
 const { SQLiteChatFavoriteRepository } = load('src/features/chat/favorites/infrastructure/SQLiteChatFavoriteRepository.ts');
 const repository = new SQLiteChatFavoriteRepository();
+const readStoredFavorite = messageId => database.transaction({}, transaction =>
+  repository.getBySourceInTransaction(transaction, messageId));
 load('src/features/chat/favorites/application/ChatFavoriteRuntime.ts').configureChatFavoriteRuntime(repository);
 const favorites = load('src/features/chat/favorites/application/ChatFavorites.ts');
 const { getChatMessageActions } = load('src/features/chat/messages/domain/ChatMessageActions.ts');
@@ -137,8 +139,8 @@ assert.equal(saved[5].snapshot.attachments[0].type, 'image', '表情收藏使用
 const concurrent = await Promise.all([save(ids[0]), save(ids[0])]);
 assert.ok(concurrent.every(item => item.id === saved[0].id), '重复收藏与并发点击只保留一个快照');
 assert.equal((await favorites.listChatFavorites(null)).items.length, 6);
-assert.equal((await favorites.getChatFavoriteByMessage(ids[0])).id, saved[0].id);
-assert.equal(await favorites.getChatFavoriteByMessage(-1), null);
+assert.deepEqual((await favorites.listChatFavoriteRefs([ids[0], -1])).map(ref => ({ ...ref })),
+  [{ id: saved[0].id, sourceMessageId: ids[0] }]);
 for (const [category, count] of [['text', 2], ['audio', 1], ['image', 2], ['file', 1]]) assert.equal((await favorites.listChatFavorites(category)).items.length, count);
 db.prepare('UPDATE messages SET text=? WHERE id=?').run('后来修改的正文', ids[0]);
 assert.equal((await favorites.listChatFavorites('text')).items.find(item => item.id === saved[0].id).snapshot.text, '用户文字');
@@ -159,16 +161,16 @@ db.exec(`UPDATE chat_favorites SET snapshot_json = json_remove(snapshot_json,
   '$.sourceAssistantId', '$.sourceGroupId', '$.authorAgentId');`);
 // 此处验证收藏身份补齐；完整版本升级由数据库基线用例覆盖，不伪标当前库版本。
 await loadSqliteModule('chatFavoriteSchema').migrateChatFavoriteIdentities(executor);
-assert.equal((await repository.getBySource(ids[1])).snapshot.authorAgentId, 'agent-a');
-assert.equal((await repository.getBySource(ids[0])).snapshot.sourceAssistantId, 'a');
-assert.equal((await repository.getBySource(groupAI)).snapshot.sourceGroupId, 'g');
-assert.equal((await repository.getBySource(90000)).snapshot.sourceAssistantId, null);
+assert.equal((await readStoredFavorite(ids[1])).snapshot.authorAgentId, 'agent-a');
+assert.equal((await readStoredFavorite(ids[0])).snapshot.sourceAssistantId, 'a');
+assert.equal((await readStoredFavorite(groupAI)).snapshot.sourceGroupId, 'g');
+assert.equal((await readStoredFavorite(90000)).snapshot.sourceAssistantId, null);
 // 检索界面批量判断行内星号状态：只返回命中行，重复消息不重复返回，空输入不查库。
 assert.deepEqual((await repository.listRefsBySources([ids[0], 90000, 12345])).map(ref => `${ref.sourceMessageId}:${ref.id}`).sort(),
   [`${ids[0]}:${saved[0].id}`, `90000:${orphan.id}`].sort());
 assert.equal((await repository.listRefsBySources([ids[0], ids[0]])).length, 1);
 assert.deepEqual(await repository.listRefsBySources([]), []);
-const snapshotBeforeRename = (await repository.getBySource(ids[1])).snapshot;
+const snapshotBeforeRename = (await readStoredFavorite(ids[1])).snapshot;
 db.prepare('DELETE FROM messages WHERE id=?').run(ids[1]);
 db.prepare("UPDATE ai_assistants SET name='新的公开名称', nickname='专属昵称' WHERE id='a'").run();
 db.prepare("UPDATE group_chats SET name='改名后的群聊' WHERE id='g'").run();
@@ -177,7 +179,7 @@ assert.equal(namedPage.items.find(item => item.id === saved[1].id).authorName, '
 assert.equal(namedPage.items.find(item => item.id === saved[0].id).sourceName, '专属昵称');
 assert.equal(namedPage.items.find(item => item.id === groupSaved[1].id).sourceName, '改名后的群聊');
 assert.equal(namedPage.items.find(item => item.id === groupSaved[1].id).authorName, '专属昵称');
-assert.deepEqual((await repository.getBySource(ids[1])).snapshot, snapshotBeforeRename, '展示新名称不应改写历史内容快照');
+assert.deepEqual((await readStoredFavorite(ids[1])).snapshot, snapshotBeforeRename, '展示新名称不应改写历史内容快照');
 assert.equal(namedPage.items.find(item => item.id === orphan.id).sourceName, orphan.snapshot.sourceName);
 await favorites.removeChatFavorite(orphan.id);
 const searchIds = async (query, category = null) => (await favorites.listChatFavorites(category, null, query)).items.map(item => item.id).sort();
@@ -197,7 +199,7 @@ assert.equal(namedPage.items.find(item => item.id === saved[1].id).authorName, '
 db.prepare("UPDATE ai_assistants SET name='测试 AI' WHERE id='a'").run();
 
 // 本机用户身份由 authorKind 确定，单聊和群聊历史均展示当前资料名，快照仍保留原名与原文。
-const userSnapshots = await Promise.all([ids[0], groupUser].map(id => repository.getBySource(id)));
+const userSnapshots = await Promise.all([ids[0], groupUser].map(readStoredFavorite));
 currentUser.name = '改名后的用户 Maple';
 const renamedUserPage = await favorites.listChatFavorites(null);
 const userFavorites = [...saved, ...groupSaved].filter(item => item.snapshot.authorKind === 'user');
@@ -209,7 +211,7 @@ assert.deepEqual(await searchIds('MAPLE'), userFavorites.map(item => item.id).so
 assert.deepEqual(await searchIds('maple', 'image'), [saved[2].id, saved[5].id].sort(), '用户名称搜索覆盖图片，并保留分类筛选');
 assert.deepEqual(await searchIds('maple', 'audio'), [saved[3].id]);
 assert.deepEqual(await searchIds('maple', 'file'), [saved[4].id]);
-assert.deepEqual(await Promise.all([ids[0], groupUser].map(id => repository.getBySource(id))), userSnapshots);
+assert.deepEqual(await Promise.all([ids[0], groupUser].map(readStoredFavorite)), userSnapshots);
 currentUser.name = '枫渡';
 
 // 状态卡、通话来源、临时消息与不支持的旧文件不参与收藏；表情名字不能作为可翻译文本。
@@ -247,7 +249,7 @@ const sourceDeletedPage = await favorites.listChatFavorites(null);
 const sourceDeletedUserItems = sourceDeletedPage.items.filter(item => item.snapshot.authorKind === 'user');
 assert.ok(sourceDeletedUserItems.every(item => item.authorName === currentUser.name), '原消息、会话与群聊删除不影响当前用户名称展示');
 assert.deepEqual(await searchIds(currentUser.name), sourceDeletedUserItems.map(item => item.id).sort());
-assert.equal((await repository.getBySource(ids[0])).snapshot.authorName, '枫渡');
+assert.equal((await readStoredFavorite(ids[0])).snapshot.authorName, '枫渡');
 currentUser.name = '枫渡';
 const referencedAssets = ['picture', 'thumb', 'audio', 'file', 'sticker', legacyFavorite.snapshot.attachments[0].mediaAssetId];
 await boundaries.get('@features/media').releaseMediaAssetCandidates(referencedAssets);
@@ -343,7 +345,7 @@ boundaries.set('@react-navigation/native', { useFocusEffect: callback => {
   const isFocused = focused;
   React.useEffect(() => isFocused ? callback() : undefined, [callback, isFocused]);
 } });
-boundaries.set('lucide-react-native', { ChevronDown: 'ChevronDown', ChevronUp: 'ChevronUp', Database: 'Database', Search: 'Search', X: 'X', StarOff: 'StarOff', Star: 'Star', Pin: 'Pin', PinOff: 'PinOff', History: 'History', TextSelect: 'TextSelect', UserRound: 'UserRound', ArchiveRestore: 'ArchiveRestore', RefreshCw: 'RefreshCw', Trash2: 'Trash2' });
+boundaries.set('lucide-react-native', { ChevronDown: 'ChevronDown', ChevronUp: 'ChevronUp', Database: 'Database', Mail: 'Mail', Search: 'Search', X: 'X', StarOff: 'StarOff', Star: 'Star', Pin: 'Pin', PinOff: 'PinOff', History: 'History', TextSelect: 'TextSelect', UserRound: 'UserRound', ArchiveRestore: 'ArchiveRestore', RefreshCw: 'RefreshCw', Trash2: 'Trash2' });
 boundaries.set('@expo/vector-icons', { Ionicons: 'Icon' });
 for (const [id, name] of [['../messages/MessageBubble/ImageAttachmentCard', 'ImagePreview'], ['../messages/MessageBubble/AttachmentCard', 'AttachmentPreview'],
   ['../messages/MessageBubble/VoiceMessageCard', 'AudioPlayer'], ['../messages/FilePreview', 'FilePreview']]) boundaries.set(id, { __esModule: true, default: name });
@@ -397,16 +399,54 @@ await renderer.act(async () => rendered.update(React.createElement(Screen, { onB
 assert.ok(!rendered.root.findAllByType('Header').some(node => node.props.title === '收藏详情'), '失焦后详情预览不能遮住其他页面');
 await renderer.act(async () => rendered.unmount());
 
+// 取消带媒体的收藏后，文件清理返回时应按页面当前的关键词和分类刷新。
+const favoriteToRemove = { ...saved[5], id: 'unfavorite-search-race', sourceMessageId: 99001, savedAt: '2100-01-01T00:00:00.000Z' };
+await database.transaction({}, transaction => repository.createInTransaction(transaction, favoriteToRemove));
+const media = boundaries.get('@features/media');
+const releaseMedia = media.releaseMediaAssetCandidates;
+let signalMediaCleanup;
+let finishMediaCleanup;
+const mediaCleanupStarted = new Promise(resolve => { signalMediaCleanup = resolve; });
+const mediaCleanupGate = new Promise(resolve => { finishMediaCleanup = resolve; });
+media.releaseMediaAssetCandidates = async candidates => {
+  signalMediaCleanup(candidates);
+  await mediaCleanupGate;
+  await releaseMedia(candidates);
+};
+focused = true;
+await renderer.act(async () => { rendered = renderer.create(React.createElement(Screen, { onBack() {} })); });
+const chooseCategory = index => rendered.root.findAllByProps({ accessibilityRole: 'tab' })[index].props.onPress();
+await renderer.act(async () => chooseCategory(3));
+await renderer.act(async () => rendered.root.findAllByProps({ accessibilityLabel: '取消收藏' })[0].props.onPress());
+let removal;
+await renderer.act(async () => {
+  removal = dialog.buttons.find(button => button.style === 'destructive').onPress();
+  assert.deepEqual(await mediaCleanupStarted, [favoriteToRemove.snapshot.attachments[0].mediaAssetId]);
+});
+assert.deepEqual(await favorites.listChatFavoriteRefs([favoriteToRemove.sourceMessageId]), [], '媒体清理期间收藏删除已经提交');
+await renderer.act(async () => chooseCategory(0));
+await renderer.act(async () => searchInput().props.onChangeText('不会命中任何收藏的异步删除关键词'));
+assert.equal(rendered.root.findAllByProps({ accessibilityLabel: '查看收藏内容' }).length, 0);
+await renderer.act(async () => { finishMediaCleanup(); await removal; });
+assert.equal(searchInput().props.value, '不会命中任何收藏的异步删除关键词');
+assert.equal(rendered.root.findAllByProps({ accessibilityLabel: '查看收藏内容' }).length, 0, '清理完成后不能用旧分类和关键词刷新');
+media.releaseMediaAssetCandidates = releaseMedia;
+await renderer.act(async () => rendered.unmount());
+
 boundaries.set('@platform/device/DeviceStatus', { getInstalledApplicationInfo: () => ({ name: 'RavenCat', version: 'test', buildNumber: 1 }) });
 const { ProfileContent } = load('src/features/profile/presentation/ProfileContent.tsx');
 let opened = 0;
+let mailOpened = 0;
 await renderer.act(async () => { rendered = renderer.create(React.createElement(ProfileContent, {
   profile: { name: '枫渡', avatar: null }, hasLoadedProfile: true, onOpenProfile() {}, onOpenFavorites: () => { opened++; },
+  onOpenMail: () => { mailOpened++; },
   onOpenDataManagement() {}, checkingUpdates: false, availableUpdateVersion: null, updateProgress: null, updateDownloaded: false, onCheckUpdates() {},
 })); });
 assert.deepEqual(rendered.root.findAllByProps({ accessibilityRole: 'button' }).slice(0, 2).map(node => node.props.accessibilityLabel), ['个人', '收藏']);
 await renderer.act(async () => rendered.root.findByProps({ accessibilityLabel: '收藏' }).props.onPress());
 assert.equal(opened, 1);
+await renderer.act(async () => rendered.root.findByProps({ accessibilityLabel: '邮箱' }).props.onPress());
+assert.equal(mailOpened, 1);
 await renderer.act(async () => rendered.unmount());
 
 boundaries.set('@features/chat/messages/domain', { formatFileSize: () => '1 B' });
@@ -433,7 +473,9 @@ await renderer.act(async () => rendered.unmount());
 db.prepare("INSERT INTO ai_assistants(id,agent_id,name,model,created_at,updated_at) VALUES ('a','agent-a','测试 AI','test',?,?)").run(t, t);
 db.prepare("INSERT INTO sessions(id,ai_assistant_id,name,created_at,updated_at) VALUES ('s','a','测试聊天',?,?)").run(t, t);
 db.exec("INSERT INTO chat_conversations VALUES ('s','direct')");
-const actionMessage = messageById(insert('菜单收藏切换'));
+await addAsset('assistant-menu-image');
+const assistantImage = { ...image('assistant-menu-image'), source: 'media_library' };
+const actionMessage = messageById(insert('', { kind: 'image', attachments: [assistantImage] }, 'assistant'));
 const otherActionMessage = messageById(insert('另一条消息'));
 const { useChatFavoriteAction } = load('src/features/chat/presentation/messages/components/useChatFavoriteAction.ts');
 function FavoriteMenu({ message }) {
@@ -452,10 +494,15 @@ await renderer.act(async () => {
 });
 assert.equal(rendered.root.findByProps({ accessibilityLabel: '已收藏' }).props.accessibilityState.selected, true);
 assert.equal(rendered.root.findByType('Star').props.fill, theme.colors.brand.onPrimary);
-const menuFavorite = await favorites.getChatFavoriteByMessage(actionMessage.id);
+const [menuFavorite] = await favorites.listChatFavoriteRefs([actionMessage.id]);
 assert.ok(menuFavorite);
 await openFavoriteMenu(actionMessage);
 assert.ok(rendered.root.findByProps({ accessibilityLabel: '已收藏' }));
+for (const category of [null, 'image']) {
+  const page = await favorites.listChatFavorites(category);
+  assert.deepEqual(page.items.find(item => item.id === menuFavorite.id)?.snapshot.attachments, [assistantImage]);
+}
+assert.equal((await save(actionMessage.id)).id, menuFavorite.id, '重复收藏 AI 图片保留原快照');
 const removeInTransaction = repository.removeInTransaction.bind(repository);
 let finishRemoval;
 let removalStarted;
@@ -473,30 +520,31 @@ assert.equal(rendered.root.findByType('Star').props.fill, 'none');
 assert.equal(rendered.root.findByProps({ accessibilityLabel: '收藏' }).props.disabled, true, '写入未完成时重新打开菜单不能重复操作');
 await renderer.act(async () => finishRemoval());
 repository.removeInTransaction = removeInTransaction;
-assert.equal(await favorites.getChatFavoriteByMessage(actionMessage.id), null);
+assert.deepEqual(await favorites.listChatFavoriteRefs([actionMessage.id]), []);
 assert.equal(rendered.root.findByType('Star').props.fill, 'none');
 assert.ok(rendered.root.findByProps({ accessibilityLabel: '收藏' }));
 await renderer.act(async () => rendered.root.findByProps({ accessibilityLabel: '收藏' }).props.onPress());
-await favorites.removeChatFavorite((await favorites.getChatFavoriteByMessage(actionMessage.id)).id);
+const [favoriteFromMenu] = await favorites.listChatFavoriteRefs([actionMessage.id]);
+await favorites.removeChatFavorite(favoriteFromMenu.id);
 await openFavoriteMenu(actionMessage);
 assert.ok(rendered.root.findByProps({ accessibilityLabel: '收藏' }), '收藏页取消后重新打开菜单必须读取最新状态');
 
 // 旧消息的慢查询不能覆盖新选择；状态未知期间不能把已收藏误当成未收藏。
-const getBySource = repository.getBySource.bind(repository);
+const listRefsBySources = repository.listRefsBySources.bind(repository);
 let finishStatusRead;
-repository.getBySource = async id => id === actionMessage.id
-  ? new Promise(resolve => { finishStatusRead = resolve; }) : getBySource(id);
+repository.listRefsBySources = async messageIds => messageIds.includes(actionMessage.id)
+  ? new Promise(resolve => { finishStatusRead = resolve; }) : listRefsBySources(messageIds);
 await openFavoriteMenu(actionMessage);
 assert.equal(rendered.root.findByProps({ accessibilityLabel: '收藏' }).props.disabled, true);
 await renderer.act(async () => rendered.update(React.createElement(FavoriteMenu, { message: otherActionMessage })));
-await renderer.act(async () => finishStatusRead(menuFavorite));
+await renderer.act(async () => finishStatusRead([menuFavorite]));
 assert.equal(rendered.root.findByProps({ accessibilityLabel: '收藏' }).props.disabled, false);
 assert.equal(rendered.root.findByType('Star').props.fill, 'none');
-repository.getBySource = async () => { throw new Error('读取失败'); };
+repository.listRefsBySources = async () => { throw new Error('读取失败'); };
 await openFavoriteMenu(actionMessage);
 assert.equal(dialog.title, '收藏状态加载失败');
 assert.equal(rendered.root.findByProps({ accessibilityLabel: '收藏' }).props.disabled, true);
-repository.getBySource = getBySource;
+repository.listRefsBySources = listRefsBySources;
 await openFavoriteMenu(actionMessage);
 db.prepare('DELETE FROM messages WHERE id=?').run(actionMessage.id);
 await renderer.act(async () => rendered.root.findByProps({ accessibilityLabel: '收藏' }).props.onPress());
@@ -549,7 +597,7 @@ assert.deepEqual(await searchIds('独有检索词'), secondFavorites.map(item =>
 db.prepare('UPDATE messages SET text=? WHERE id=?').run('后来被修改的思考', secondThought);
 assert.equal((await save(secondReplies[1])).snapshot.reasoningText, '第二步思考：独有检索词', '重复收藏不改写原快照');
 db.prepare("DELETE FROM messages WHERE logical_message_id IN ('favorite-run:step:1', 'favorite-run:step:2')").run();
-assert.equal((await favorites.getChatFavoriteByMessage(secondReplies[1])).snapshot.reasoningText, '第二步思考：独有检索词', '原文和思维链删除后收藏仍独立保留');
+assert.equal((await readStoredFavorite(secondReplies[1])).snapshot.reasoningText, '第二步思考：独有检索词', '原文和思维链删除后收藏仍独立保留');
 
 focused = true;
 await renderer.act(async () => { rendered = renderer.create(React.createElement(Screen, { onBack() {} })); });
@@ -568,7 +616,9 @@ await renderer.act(async () => rendered.root.findByProps({ accessibilityLabel: '
 assert.equal(thoughtIsVisible(), false, '重新打开详情从折叠状态开始');
 await renderer.act(async () => rendered.unmount());
 db.prepare("UPDATE chat_favorites SET snapshot_json=json_set(snapshot_json, '$.reasoningText', 123) WHERE id=?").run(secondFavorites[0].id);
-await assert.rejects(favorites.getChatFavoriteByMessage(secondReplies[0]), /收藏记录损坏/);
+assert.deepEqual((await favorites.listChatFavoriteRefs([secondReplies[0]])).map(ref => ({ ...ref })),
+  [{ id: secondFavorites[0].id, sourceMessageId: secondReplies[0] }]);
+await assert.rejects(readStoredFavorite(secondReplies[0]), /收藏记录损坏/);
 db.prepare('UPDATE chat_favorites SET snapshot_json=? WHERE id=?').run(JSON.stringify(secondFavorites[0].snapshot), secondFavorites[0].id);
 const countBeforeDamage = db.prepare('SELECT COUNT(*) n FROM chat_favorites').get().n;
 db.prepare('UPDATE chat_favorites SET snapshot_json=? WHERE id=?').run('{"text":123}', saved[0].id);

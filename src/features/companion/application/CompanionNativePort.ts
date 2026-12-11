@@ -22,20 +22,6 @@ export type CompanionSchedulerDriver =
   | 'work_manager'
   | 'none';
 
-export interface CompanionWakeEvent {
-  wakeReason: CompanionWakeReason;
-  source: CompanionWakeSource;
-  eventId: string;
-  createdAtEpochMs: number;
-  scheduleRevision?: number;
-  hostAIId?: string | null;
-  triggerKind?: 'ai_schedule' | null;
-  expectedRemindAtEpochMs?: number | null;
-  projectionToken?: string | null;
-  /** completion/delivery identity 为 `scheduleId@projectionToken`，与原始日程 ID 分开。 */
-  deliveryEventId?: string | null;
-}
-
 /** 单条 AI Schedule 的 keyed native projection 请求。 */
 export interface AIScheduleTriggerRequest {
   scheduleId: string;
@@ -75,8 +61,6 @@ export interface CompanionNativeHealth {
   companionSchedulerActive: boolean;
   companionSchedulerDriver: CompanionSchedulerDriver;
   companionWakeTimerActive: boolean;
-  bridgeConnected: boolean;
-  eventListenerConnected: boolean;
   companionWakeScheduled: boolean;
   nextCompanionWakeAtEpochMs: number;
   lastNativeWakeAtEpochMs: number;
@@ -96,8 +80,6 @@ export interface CompanionNativeHealth {
   lastCompanionExecutionDeliveryEventId?: string | null;
   /** 收口时执行期前台是否真实建立（而不是「start 请求已投递」）。 */
   lastCompanionExecutionForegroundRunning: boolean;
-  pendingNativeWakeCount: number;
-  lastPendingWakeAtEpochMs: number;
 }
 
 export interface CompanionScheduleDiagnostics {
@@ -133,9 +115,6 @@ export interface CompanionNativeSubscription {
 }
 
 export interface CompanionNativePort {
-  addCompanionWakeListener(
-    listener: (event: CompanionWakeEvent) => void,
-  ): CompanionNativeSubscription;
   /**
    * execution host 超时收口时请求 runner 取消当前 delivery。
    * JS 侧把它接到当前 autonomous run 的 AbortSignal 上。

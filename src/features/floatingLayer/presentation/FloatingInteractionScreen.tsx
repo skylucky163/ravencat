@@ -56,11 +56,10 @@ export default function FloatingInteractionScreen({
   const refresh = useCallback(async (pullToRefresh = false) => {
     if (pullToRefresh) setRefreshing(true);
     try {
-      const [nextState, observer] = await Promise.all([
-        reconcileFloatingInteraction(),
+      const [, observer] = await Promise.all([
+        reconcileFloatingInteraction().then(applyFloatingState),
         getDeviceObserverConnectionState(),
       ]);
-      applyFloatingState(nextState);
       setScreenReadingAvailable(
         observer.accessibilityConnected && observer.canRetrieveWindowContent,
       );

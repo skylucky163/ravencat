@@ -1,5 +1,5 @@
 /**
- * 语义向量索引管道：状态查询、批量建索引、重建。
+ * 语义向量索引管道：批量建索引、重建。
  *
  * 硬边界：识别成功不等于向量化成功。embedding 失败只让向量保持缺失 / stale，
  * 不修改 annotationStatus；没有向量的 ready Sticker 仍可发送并被 lexical 搜索。
@@ -8,7 +8,6 @@
 
 import {
   buildStickerSemanticText,
-  type StickerEmbeddingIndexStatus,
   type StickerEmbedding,
 } from '../domain/StickerEmbedding';
 import { getStickersRuntimeDependencies } from './StickerRuntime';
@@ -29,26 +28,6 @@ async function generateEmbeddings(stickers: Sticker[], model: StickerModelConfig
   return stickers.map((sticker, index) => ({ stickerId: sticker.id, semanticRevision: sticker.semanticRevision,
     modelConfigId: model.id, modelConfigUpdatedAt: model.updatedAt, dimension: vectors[index].length,
     vector: vectors[index], createdAt: now, updatedAt: now }));
-}
-
-export async function getStickerEmbeddingIndexStatus(): Promise<StickerEmbeddingIndexStatus> {
-  const runtime = getStickersRuntimeDependencies();
-  const readyStickers = await runtime.repository.countReadyStickers();
-  const model = await resolveStickerEmbeddingModel();
-  if (!model) {
-    // 未配置 / 失效模型时全部 ready Sticker 都没有可用向量，但不阻止使用。
-    return { readyStickers, validEmbeddings: 0, pendingEmbeddings: readyStickers };
-  }
-  const validEmbeddings = await runtime.repository.countValidStickerEmbeddings({
-    modelConfigId: model.id,
-    modelConfigUpdatedAt: model.updatedAt,
-    dimension: null,
-  });
-  return {
-    readyStickers,
-    validEmbeddings,
-    pendingEmbeddings: Math.max(0, readyStickers - validEmbeddings),
-  };
 }
 
 export interface GenerateStickerEmbeddingBatchResult {

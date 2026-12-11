@@ -5,7 +5,9 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
+import android.view.View
 import android.view.animation.DecelerateInterpolator
+import expo.modules.androidoverlayruntime.IncomingCallLaunchCover
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.views.ExpoView
 
@@ -25,6 +27,11 @@ class CallPresentationView(context: Context, appContext: AppContext) : ExpoView(
   private var opacity = 1f
   private var finished = false
 
+  init {
+    // 页面没有原生背景时，Android 可直接绘制子节点而跳过 draw，导致小窗收不到交接完成回执。
+    setWillNotDraw(false)
+  }
+
   private fun overlay(): CallOverlayController? =
     if (CallExecutionRegistry.callId == callId) CallExecutionRegistry.host?.overlay else null
 
@@ -34,6 +41,12 @@ class CallPresentationView(context: Context, appContext: AppContext) : ExpoView(
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     overlay()?.attachPresentation(this)
+  }
+
+  override fun onWindowVisibilityChanged(visibility: Int) {
+    super.onWindowVisibilityChanged(visibility)
+    // 返回仍在响铃的同一页时，旧的绘制缓存不能代替这次窗口的首帧交接。
+    if (visibility == View.VISIBLE) invalidate()
   }
 
   override fun draw(canvas: Canvas) {
@@ -71,6 +84,7 @@ class CallPresentationView(context: Context, appContext: AppContext) : ExpoView(
     }
     stopFade()
     super.draw(canvas)
+    if (ready && width > 0 && height > 0) IncomingCallLaunchCover.finishAfterDraw(callId, this)
   }
 
   private fun stopFade() {

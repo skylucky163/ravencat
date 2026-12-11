@@ -15,12 +15,16 @@ import expo.modules.devicecontrol.controller.MediaSessionTransportController
 import expo.modules.devicecontrol.controller.NotificationListenerAccessReader
 import expo.modules.devicecontrol.controller.SystemCalendarController
 import expo.modules.devicecontrol.controller.SystemAlarmController
-import expo.modules.devicecontrol.controller.XiaohongshuNoteAutomation
+import com.skylucky.kimiphone.accessibility.core.xhs.XiaohongshuNoteAutomation
+import expo.modules.deviceobserver.AccessibilityAssistantClient
+import expo.modules.deviceobserver.AccessibilityAssistantException
+import expo.modules.deviceobserver.AccessibilityProviderRouter
 import expo.modules.devicecontrol.model.SoftLockCommand
 import expo.modules.devicecontrol.model.SoftLockCommandParseResult
 import expo.modules.devicecontrol.model.SoftLockReconcileResult
 import expo.modules.devicecontrol.runtime.ProcessDeviceControlRuntimeHost
 import expo.modules.devicecontrol.service.RavenCatMediaNotificationListenerService
+import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.functions.Coroutine
@@ -43,6 +47,11 @@ class DeviceControlModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("RavenCatDeviceControl")
 
+    OnCreate {
+      val context = appContext.reactContext ?: return@OnCreate
+      AccessibilityProviderRouter.ensureFacts(context)
+    }
+
     AsyncFunction("showSystemAlarms") {
       SystemAlarmController.showAlarms(appContext.currentActivity)
     }.runOnQueue(Queues.MAIN)
@@ -61,11 +70,30 @@ class DeviceControlModule : Module() {
       SystemAlarmController.setAlarm(appContext.currentActivity, hour, minute, label, daysOfWeek)
     }.runOnQueue(Queues.MAIN)
 
-    Function("beginXiaohongshuNote") { XiaohongshuNoteAutomation.begin() }
-    Function("cancelXiaohongshuNote") { id: String -> XiaohongshuNoteAutomation.cancel(id) }
+    // 小红书步骤按当前 Provider 路由：内置服务进程内执行，助手经 IPC 转发。
+    // 两边共用 assistant-core 的同一套页面适配；切换会取消在途步骤，ID 不跨 Provider。
+    AsyncFunction("beginXiaohongshuNote") Coroutine { ->
+      val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
+      val builtin = AccessibilityProviderRouter.beginBuiltinStepIfSelected(context)
+      if (builtin != null) "builtin:$builtin" else "assistant:${beginAssistantStep(context)}"
+    }
+    AsyncFunction("cancelXiaohongshuNote") Coroutine { id: String ->
+      val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
+      val reservationId = id.substringAfter(':')
+      when (id.substringBefore(':')) {
+        "builtin" -> XiaohongshuNoteAutomation.cancel(reservationId)
+        "assistant" -> AccessibilityAssistantClient.get(context).cancelXiaohongshuStep(reservationId)
+        else -> Unit
+      }
+    }
     AsyncFunction("executeXiaohongshuNote") Coroutine { id: String, actor: String, command: Map<String, Any?> ->
       val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
-      XiaohongshuNoteAutomation.execute(context, id, actor, command)
+      val reservationId = id.substringAfter(':')
+      when (id.substringBefore(':')) {
+        "builtin" -> XiaohongshuNoteAutomation.execute(context, reservationId, actor, command)
+        "assistant" -> AccessibilityAssistantClient.get(context).executeXiaohongshuStep(reservationId, actor, command)
+        else -> error("小红书执行预约无效")
+      }
     }
 
     AsyncFunction("prepareSystemCalendar") {
@@ -163,6 +191,15 @@ class DeviceControlModule : Module() {
         loadControllers = mediaSessionControllerLoader(context),
         accessReader = notificationListenerAccessReader(context),
       ).dispatch(packageName, command).toMap()
+    }
+  }
+
+  /** 助手预约失败按既有错误形态抛出，不新造第二套错误。 */
+  private suspend fun beginAssistantStep(context: Context): String {
+    return try {
+      AccessibilityAssistantClient.get(context).beginXiaohongshuStep()
+    } catch (error: AccessibilityAssistantException) {
+      throw CodedException(error.code, error.message, error)
     }
   }
 

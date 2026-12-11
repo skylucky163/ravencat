@@ -1,6 +1,6 @@
 /** 当前主理 AI 向用户发起 Together Listening 邀请。 */
 
-import type { ToolContext } from '@shared/aiTools';
+import type { ToolContext, ToolExecuteResult } from '@shared/aiTools';
 import { throwIfAbortSignalAborted } from '@shared/runtime/abortSignal';
 import { createAITogetherListeningInvitation } from '../application/TogetherListeningLifecycle';
 import {
@@ -29,8 +29,15 @@ export const definition = {
   },
 };
 
-export async function execute(_args: Record<string, never>, context: ToolContext) {
+export async function execute(_args: Record<string, never>, context: ToolContext): Promise<ToolExecuteResult> {
   throwIfAbortSignalAborted(context.abortSignal);
+  if (context.triggerSource === 'group_chat') {
+    return {
+      success: false,
+      errorCode: 'group_chat_not_supported',
+      error: '暂不支持在群聊内发起一起听',
+    };
+  }
   if (!context.sessionId) {
     return unavailable('no_chat_session', '当前 run 没有关联真实聊天会话，不能创建 Together Listening 邀请。');
   }
@@ -52,13 +59,15 @@ export async function execute(_args: Record<string, never>, context: ToolContext
   const result = await createAITogetherListeningInvitation({
     hostAiId: authority.hostAiId,
     chatSessionId: context.sessionId,
-    groupSpeechTaskId: (context.sharedState?.groupChat as { taskId?: string } | undefined)?.taskId,
     // Chat 把当前 Agent run 标识放在 sharedState.replyRunId；首张邀请卡借此
     // 获得 run 内排序身份。非 Chat run（无该标识）退化为普通历史键排序。
     timelineRunId: typeof context.sharedState?.replyRunId === 'string'
       ? context.sharedState.replyRunId
       : undefined,
   });
+  if (result.status === 'private_chat_blocked') {
+    return { success: false, errorCode: 'private_chat_blocked', error: '当前处于私聊拉黑状态，无法发送一起听邀请。' };
+  }
   if (result.status === 'projection_failed') {
     return unavailable(
       'chat_unavailable',

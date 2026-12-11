@@ -1018,29 +1018,6 @@ export class SQLiteStickerRepository implements StickerRepository {
     return rows.map(mapStickerEmbeddingRow);
   }
 
-  async countReadyStickers(): Promise<number> {
-    const row = await this.database.getFirstAsync<{ total: number }>(
-      `SELECT COUNT(*) AS total FROM stickers WHERE annotation_status = 'ready' AND owner_assistant_id IS NULL`,
-    );
-    return row?.total ?? 0;
-  }
-
-  async countValidStickerEmbeddings(context: StickerEmbeddingModelContext): Promise<number> {
-    const row = await this.database.getFirstAsync<{ total: number }>(
-      `SELECT COUNT(*) AS total
-       FROM sticker_embeddings e
-       JOIN stickers s ON s.id = e.sticker_id AND s.annotation_status = 'ready' AND s.owner_assistant_id IS NULL
-       WHERE e.model_config_id = ?
-         AND e.model_config_updated_at = ?
-         AND e.semantic_revision = s.semantic_revision
-         ${context.dimension === null ? '' : 'AND e.dimension = ?'}`,
-      context.dimension === null
-        ? [context.modelConfigId, context.modelConfigUpdatedAt]
-        : [context.modelConfigId, context.modelConfigUpdatedAt, context.dimension],
-    );
-    return row?.total ?? 0;
-  }
-
   async listReadyStickersNeedingEmbedding(
     context: StickerEmbeddingModelContext,
     limit: number,

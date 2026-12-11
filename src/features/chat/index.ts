@@ -153,6 +153,9 @@ export {
   type UserVoiceMessageResult,
 } from './messages/application/UserVoiceMessageRecording';
 export { SendImageTool } from './reply/agent/SendImageTool';
+export { ReplyToMessageTool } from './reply/agent/ReplyToMessageTool';
+export { REPLY_TO_MESSAGE_TOOL_NAME } from './reply/agent/ReplyToMessageIntent';
+export { buildReplyToMessageNotice } from './reply/application/ChatReplyUtils';
 export {
   SendVoiceMessageTool,
   createConfiguredVoiceMessageTool,
@@ -259,7 +262,7 @@ export {
   conversationKeyOfGroup,
 } from './conversation/domain/ConversationRef';
 
-export { AUTONOMOUS_SILENT_REPLY } from './reply/application/AutonomousReplyContract';
+export { AUTONOMOUS_SILENT_REPLY, PRIVATE_CHAT_SILENCE_INSTRUCTION } from './reply/application/AutonomousReplyContract';
 
 // AI 消息事实的观察入口；交付发布与内部 UI 信号仅由 Chat composition 使用。
 export type {
@@ -314,10 +317,14 @@ export { getChatSummaryContext, getChatBackgroundContexts, getChatSummarySetting
 export { subscribeChatSummaryChanged } from './summary/application/ChatSummaryRuntime';
 export type { ChatSummarySegment, ChatSummarySnapshot, ChatSummarySettings, ChatSummarySettingsPatch, ChatSummarySearchInput, ChatSummarySearchPage } from './summary/domain/ChatSummaryRepository';
 export type { ChatSummaryTask, ChatSummaryCallDiagnostics } from './summary/domain/ChatSummaryRepository';
+export { hasChatSummaryFixedStart } from './summary/domain/ChatSummaryRepository';
 export { SearchChatSummariesTool } from './summary/aiTools/SearchChatSummariesTool';
 export { SearchChatMessagesTool } from './messages/aiTools/SearchChatMessagesTool';
 export { ReadChatMessageContextTool } from './messages/aiTools/ReadChatMessageContextTool';
 export { ReadChatFileTool } from './messages/aiTools/ReadChatFileTool';
+export { SetDirectChatBlockTool } from './conversation/application/SetDirectChatBlockTool';
+export { getDirectChatBlock } from './conversation/application/DirectChatBlocking';
+export { isDirectChatBlocked } from './conversation/domain/DirectChatBlock';
 export { GetSecondarySummaryTool, EditSecondarySummaryTool, EditPrimarySummaryTool, DeletePrimarySummaryTool } from './summary/aiTools/ChatSummaryTools';
 export { isChatReplyRunCurrentInTransaction } from './reply/application/ChatRunMutationFence';
 export { isGroupSpeechTaskRunCurrentInTransaction } from './group/application/GroupSpeechTermination';

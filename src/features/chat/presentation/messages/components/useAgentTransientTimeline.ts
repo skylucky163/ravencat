@@ -22,7 +22,6 @@ import {
   getAgentTimelineRenderKey,
   getLiveAgentTimelineRunIds,
   getAgentTimelineSourceOrder,
-  isAgentTransientTimelineMessage,
   type AgentTransientTimelineMessage,
 } from '@features/chat/messages/application/AgentTransientTimeline';
 
@@ -131,10 +130,6 @@ export function useAgentTransientTimeline(
   }, [sessionId, timeline.arrivedPersistedMessages]);
 
   return timeline;
-}
-
-export function isAgentTimelineRenderMessage(message: ChatMessage): boolean {
-  return isAgentTransientTimelineMessage(message);
 }
 
 export type { AgentTransientTimelineMessage };

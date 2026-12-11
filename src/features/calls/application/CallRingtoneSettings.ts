@@ -4,7 +4,7 @@ import { databaseCoordinator } from '@platform/persistence';
 import { inspectCallRingtone } from '@platform/device/CallRingtone';
 import { createMediaAssetWithReference, MEDIA_ASSET_STORAGE_BACKEND, releaseMediaAssetCandidates, resolveMediaAsset } from '@features/media';
 import type { CallDirection } from '../domain/CallSession';
-import type { CallRingtoneRepository } from '../domain/CallRingtoneRepository';
+import type { CallRingtoneRepository } from '../domain/CallMediaSelectionRepositories';
 
 const runtime = createRuntimeSlot<{ repository: CallRingtoneRepository }>('Calls ringtone');
 export function configureCallRingtoneRuntime(repository: CallRingtoneRepository): void {

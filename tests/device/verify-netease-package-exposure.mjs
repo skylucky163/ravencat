@@ -167,6 +167,7 @@ const registration = loadTypeScriptModule(
       appToolPackages: { xiaohongshu: true, neteaseMusic: true },
     }) },
     '@features/webTools': featureProxy,
+    '@features/mail': featureProxy,
     '@features/media': featureProxy,
     '@features/media/composition': {},
     './ApplicationSettingsTools': { applicationSettingsTools: [] },
@@ -241,7 +242,6 @@ const hostConfig = {
   allowedToolNames: expectedNames,
 };
 assert.deepEqual(registration.getRuntimeAllowedToolNamesForAI(hostConfig), expectedNames);
-assert.deepEqual(registration.getAuthorizedToolDefinitionsForAI(hostConfig).map(({ function: definition }) => definition.name), expectedNames);
 assert.deepEqual(
   registration.getRuntimeAllowedToolNamesForAI({ ...hostConfig, isHostAI: false }),
   [],
@@ -268,7 +268,6 @@ defaultToolPermissions = {};
 toolPermissionOverrides = phoneNames.map((toolName) => ({ toolName, enabled: false }));
 const closedConfig = { ...hostConfig, allowedToolNames: await registration.resolveAllowedToolNames('host-ai') };
 assert.equal(registration.getRuntimeAllowedToolNamesForAI(closedConfig).some((name) => phoneNames.includes(name)), false);
-assert.equal(registration.getAuthorizedToolDefinitionsForAI(closedConfig).some(({ function: tool }) => phoneNames.includes(tool.name)), false);
 toolPermissionOverrides = [];
 
 // 真实 Host 装配和 Prompting 用例共用权限目录，页面写入必须被下一次授权冻结消费。

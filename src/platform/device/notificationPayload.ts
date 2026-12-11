@@ -32,7 +32,7 @@ export interface AIMessageNotificationData {
   groupId?: string | null;
 }
 
-export type IncomingCallNotificationAction = 'open' | 'accept' | 'reject';
+export type IncomingCallNotificationAction = 'open' | 'reject';
 
 export interface AIIncomingCallNotificationData {
   type: typeof AI_INCOMING_CALL_NOTIFICATION_TYPE;
@@ -157,7 +157,6 @@ function parseOptionalNumber(value: unknown): number | undefined {
 function normalizeIncomingCallNotificationAction(
   action?: string | null
 ): IncomingCallNotificationAction {
-  if (action === 'accept') return 'accept';
   if (action === 'reject') return 'reject';
   return 'open';
 }

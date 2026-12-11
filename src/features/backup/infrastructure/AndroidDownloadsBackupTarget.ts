@@ -7,10 +7,11 @@ import {
 import type {
   BackupArtifactHandle,
   BackupTarget,
+  PreparedBackupArtifact,
 } from '../domain/BackupTarget';
 
 export class AndroidDownloadsBackupTarget implements BackupTarget {
-  publish(source: BackupArtifactHandle): Promise<BackupArtifactHandle> {
+  publish(source: PreparedBackupArtifact): Promise<void> {
     return publishBackupToDownloads(source.locator, source.fileName);
   }
 

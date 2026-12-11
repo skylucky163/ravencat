@@ -1,5 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+  <!-- 助手 APK 只经系统安装确认页安装，不做静默安装 -->
+  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+  <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+  <uses-permission android:name="com.skylucky.kimiphone.accessibility.permission.BIND_ASSISTANT" />
+  <uses-permission android:name="com.skylucky.kimiphone.accessibility.dev.permission.BIND_ASSISTANT" />
   <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
   <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
   <queries>
@@ -7,9 +12,13 @@
       <action android:name="android.intent.action.MAIN" />
       <category android:name="android.intent.category.LAUNCHER" />
     </intent>
+    <!-- 独立无障碍助手的两个变体：查询安装事实与签名需要包可见性 -->
+    <package android:name="com.skylucky.kimiphone.accessibility" />
+    <package android:name="com.skylucky.kimiphone.accessibility.dev" />
   </queries>
 
   <application>
+    <!-- 内置无障碍服务：组件名保持不变，默认 Provider，已授权用户不受影响 -->
     <service
       android:name="expo.modules.deviceobserver.DeviceObserverAccessibilityService"
       android:description="@string/device_observer_accessibility_service_description"
@@ -23,5 +32,16 @@
         android:name="android.accessibilityservice"
         android:resource="@xml/device_observer_accessibility_service" />
     </service>
+
+    <!-- 助手安装包只经 FileProvider 交给系统安装器，不暴露给其他应用 -->
+    <provider
+      android:name="androidx.core.content.FileProvider"
+      android:authorities="${applicationId}.accessibilityassistant"
+      android:exported="false"
+      android:grantUriPermissions="true">
+      <meta-data
+        android:name="android.support.FILE_PROVIDER_PATHS"
+        android:resource="@xml/device_observer_assistant_apk_paths" />
+    </provider>
   </application>
 </manifest>

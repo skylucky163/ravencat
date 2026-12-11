@@ -16,6 +16,9 @@ import type {
   ProcessAIReplyCallbacks,
 } from './ChatReplyTypes';
 import type { PromptPackBlock } from '@shared/prompt';
+import { getDirectChatBlock } from '../../conversation/application/DirectChatBlocking';
+import { isDirectChatBlocked } from '../../conversation/domain/DirectChatBlock';
+import { buildChatReplyDeclinePromptBlock } from './ReplyTaskPromptBlocks';
 
 export interface RequestProactiveChatReplyParams {
   sessionId: string;
@@ -63,10 +66,11 @@ export interface RequestProactiveChatReplyResult {
   deliveryReceipts: AIMessageDeliveryReceipt[];
 }
 
+/** 主动联系回合明确选择静默时返回 null。 */
 export async function requestProactiveChatReply(
   params: RequestProactiveChatReplyParams,
-): Promise<RequestProactiveChatReplyResult> {
-  return (await executeProactiveChatReply(params, false))!;
+): Promise<RequestProactiveChatReplyResult | null> {
+  return executeProactiveChatReply(params, false);
 }
 
 /** 应用通知给 AI 一次发言机会，静默时不产生用户可见回复。 */
@@ -76,13 +80,17 @@ export function requestOptionalProactiveChatReply(params: RequestProactiveChatRe
 
 async function executeProactiveChatReply(
   params: RequestProactiveChatReplyParams,
-  allowSilentReply: boolean,
+  skipBlocked: boolean,
 ): Promise<RequestProactiveChatReplyResult | null> {
+  if (isDirectChatBlocked(await getDirectChatBlock(params.aiConfig.id))) {
+    if (skipBlocked) return null;
+    throw new Error('当前处于拉黑状态，无法发送私聊消息');
+  }
   const repository = getChatMessageRuntimeDependencies().messages;
   const correlationId = params.correlationId || undefined;
   const runtimeContext: AIReplyRuntimeContext = {
     inputSource: 'application',
-    allowSilentReply,
+    allowSilentReply: skipBlocked,
     abortSignal: params.abortSignal,
     executionDeadlineAt: params.executionDeadlineAt,
     correlationId,
@@ -93,7 +101,9 @@ async function executeProactiveChatReply(
     capabilities: params.capabilities,
     batchModelInput: params.batchModelInput,
     forceAppendUserText: true,
-    promptBlocks: params.promptBlocks,
+    promptBlocks: [...(params.promptBlocks ?? []), buildChatReplyDeclinePromptBlock(
+      params.triggerSource === 'ledger' ? 'ledger.reply' : 'chat.private_reply',
+    )],
     deliveryTiming: 'immediate',
     deliveryTriggerSource: params.deliveryTriggerSource ?? params.triggerSource,
     notificationScope: params.notificationScope ?? null,
@@ -147,7 +157,7 @@ async function executeProactiveChatReply(
     emitChatTypingStatusChanged(params.sessionId, false, correlationId);
   }
 
-  if (silent) return null;
+  if (silent && committedSegments.size === 0) return null;
   const segments = [...committedSegments.values()].sort(
     (left, right) => left.segmentIndex - right.segmentIndex,
   );

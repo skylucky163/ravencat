@@ -3,7 +3,7 @@ import { buildSharedMomentText } from '../../messages/domain/SharedMoment';
 import { randomUUID } from 'expo-crypto';
 import { throwIfAbortSignalAborted } from '@shared/runtime/abortSignal';
 import { emitChatSummaryChanged, getChatSummaryRuntime } from './ChatSummaryRuntime';
-import { DEFAULT_CHAT_SUMMARY_SETTINGS, ChatSummaryEditError, type ChatSummaryTextEdit, ChatSummaryGenerationError, type ChatSummaryTaskClaim, type ChatSummaryModelInput, type ChatSummarySettingsPatch, type ChatSummarySearchInput, type ChatSummarySegment, type ChatSummaryContextOptions, ChatBackgroundContextOptions } from '../domain/ChatSummaryRepository';
+import { DEFAULT_CHAT_SUMMARY_SETTINGS, ChatSummaryEditError, type ChatSummaryTextEdit, ChatSummaryGenerationError, hasChatSummaryFixedStart, type ChatSummaryTaskClaim, type ChatSummaryModelInput, type ChatSummarySettingsPatch, type ChatSummarySearchInput, type ChatSummarySegment, type ChatSummaryContextOptions, ChatBackgroundContextOptions } from '../domain/ChatSummaryRepository';
 import { buildSharedChatRecordText } from '../../messages/domain/SharedChatRecord';
 import { getChatConversationRuntimeDependencies } from '../../conversation/application/ChatConversationRuntime';
 import type { DatabaseTransactionExecutor } from '@platform/persistence';
@@ -71,6 +71,9 @@ export async function clearChatSummary(conversationId: string) {
   await getChatSummaryRuntime().repository.clear(conversationId);
   emitChatSummaryChanged(conversationId);
 }
+export function clearChatToolHistory(assistantId: string): Promise<void> {
+  return getChatSummaryRuntime().repository.clearToolHistory(assistantId);
+}
 export class ChatSummaryInputError extends Error {}
 /** 阈值在页面草稿边界验证；内部命令信任合法字段，独立增量由 Repository 原子合并。 */
 export async function updateChatSummarySettings(conversationId: string, patch: ChatSummarySettingsPatch) {
@@ -84,12 +87,16 @@ export function getChatSummarySettings(conversationId: string) {
 export async function getAssistantChatSummaryGenerationState(assistantId: string) {
   const conversation = await getChatConversationRuntimeDependencies().sessions.getCanonicalConversation(assistantId);
   const settings = conversation ? await getChatSummarySettings(conversation.id) : DEFAULT_CHAT_SUMMARY_SETTINGS;
-  const primaryEnabled = settings.generationEnabled && settings.fixedMessageId === null;
+  const primaryEnabled = settings.generationEnabled && !hasChatSummaryFixedStart(settings);
   return { primaryEnabled, secondaryEnabled: primaryEnabled && settings.secondaryEnabled };
 }
 export async function setFixedChatContextStart(conversationId: string, messageId: number | null) {
   await getChatSummaryRuntime().repository.setFixedStart(conversationId, messageId);
   emitChatSummaryChanged(conversationId);
+}
+/** 菜单展示需要固定目标的当前身份；解析失败的悬空引用由 Repository 同事务清理。 */
+export function getChatFixedContextStartTarget(conversationId: string) {
+  return getChatSummaryRuntime().repository.readFixedStartTarget(conversationId);
 }
 export async function retryChatSummaryTask(conversationId: string, taskId: string) {
   await getChatSummaryRuntime().repository.retryTask(conversationId, taskId, new Date().toISOString());

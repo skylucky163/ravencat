@@ -212,10 +212,13 @@ const windowSection = load('src/features/chat/presentation/conversation/ContextW
   './chatSettingsStyles': {},
 });
 const contextValues = { privatePrimary: '30', privateSecondary: '10', groupPrimary: '40', groupSecondary: '5' };
+const contextDialogs = [];
+const clearedAssistants = [];
 const { default: ContextForm } = load('src/features/chat/presentation/conversation/ContextSettings.tsx', {
   'react-native': native, 'react-native-safe-area-context': { SafeAreaView: 'SafeArea' },
-  '@features/assistants': { ContextLimitsApply: 'ContextLimitsApply' }, '@shared/theme': contextTheme,
-  '@shared/ui': { KeyboardAvoidingContainer: 'KeyboardAvoidingContainer' },
+  '@features/assistants': { ContextLimitsApply: 'ContextLimitsApply', getAssistantDisplayName: profile => profile.name }, '@shared/theme': contextTheme,
+  '@shared/ui': { Button: 'Button', KeyboardAvoidingContainer: 'KeyboardAvoidingContainer', showAppDialog: dialog => contextDialogs.push(dialog) },
+  '../../summary/application/ChatSummary': { clearChatToolHistory: async id => { clearedAssistants.push(id); } },
   '@shared/ui/NavigationHeader': { default: 'NavigationHeader' }, '@shared/ui/AutoSaveErrors': { AutoSaveErrors: 'AutoSaveErrors' },
   '@shared/ui/commonStyles': { createCommonStyles: () => ({}) },
   './ContextWindowSection': windowSection, './FixedChatContextSection': { default: 'FixedContext' },
@@ -229,6 +232,15 @@ await act(async () => { renderer = create(React.createElement(ContextForm, {
   aiAssistant: profiles.get('a'), conversationId: 'canonical-a', onBack() {}, onChooseFixedStart() {},
 })); });
 assert.equal(renderer.root.findAllByType('ContextInput').length, 4);
+assert.equal(renderer.root.findAllByType('Text').filter(node => node.children.join('') === '其他群聊消息注入').length, 1);
+assert.ok(renderer.root.findByType('NavigationHeader').props.help.sections.some(section => section.body.includes('摘要生成期间仍保留原文')));
+assert.ok(renderer.root.findAllByType('Text').every(node => !node.children.join('').includes('摘要生成期间')));
+await act(async () => { renderer.root.findByType('Button').props.onPress(); });
+assert.deepEqual(clearedAssistants, [], '打开确认框不提交清理');
+assert.match(contextDialogs[0].message, /单聊、群聊和主动唤醒/);
+await act(async () => { await contextDialogs[0].buttons.find(button => button.style === 'destructive').onPress(); });
+assert.deepEqual(clearedAssistants, ['a']);
+assert.equal(contextDialogs[1].tone, 'success');
 const primaryInput = () => renderer.root.findAllByType('ContextInput').find(node => node.props.accessibilityLabel === '当前单聊消息注入');
 await act(async () => { renderer.root.findByType('FixedContext').props.onFixedChange(true); });
 assert.equal(primaryInput().props.editable, false);
@@ -239,7 +251,7 @@ assert.equal(primaryInput().props.value, '30');
 assert.equal(renderer.root.findByType('HistoricalGroups').props.assistantId, 'a');
 await act(async () => { renderer.unmount(); });
 
-// 真实 Shell 以提交事实同步配置，保留当前会话、菜单、到达预览与置顶投影。
+// 真实 Shell 以提交事实同步配置，保留当前会话、到达预览与置顶投影。
 let aiList = [...profiles.values()];
 let listReads = 0;
 let viewed = 0;
@@ -265,7 +277,6 @@ await act(async () => { renderer = create(React.createElement(Probe)); });
 const sessionB = { id: 'canonical-b' };
 await act(async () => {
   await shell.handleSelectAI(profiles.get('b'), { preparedSession: sessionB });
-  shell.setCurrentSubScreen('menu');
 });
 const initialB = shell.currentAI;
 await act(async () => { for (const listener of listeners) listener({ ...profiles.get('a'), model: 'new-a' }); });
@@ -282,7 +293,6 @@ assert.equal(shell.currentAI.lastMessage, '已到达的预览');
 assert.equal(shell.currentAI.lastTime, '2026-11-01');
 assert.equal(shell.currentAI.isPinned, true);
 assert.equal(shell.currentSession, sessionB);
-assert.equal(shell.currentSubScreen, 'menu');
 aiList = [...profiles.values()];
 await act(async () => { renderer.update(React.createElement(Probe)); });
 assert.equal(shell.currentAI.model, 'new-b', '列表旧快照不能覆盖已提交的新配置');

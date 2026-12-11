@@ -34,7 +34,6 @@ const backup = load('src/features/backup/presentation/BackupPanel.tsx', {
   '@shared/ui': { showAppDialog: dialogs.showAppDialog },
   '@shared/theme': theme,
   '@shared/ui/NavigationHeaderHelp': 'Help',
-  '../application/BackupTargetCatalog': load('src/features/backup/application/BackupTargetCatalog.ts'),
   './BackupRestoreModal': { BackupRestoreModal: 'RestoreModal' },
   './BackupPanel.styles': { createBackupPanelStyles: () => ({}) },
 });
@@ -57,11 +56,23 @@ let completeBackup;
 let cachedSelectionClears = 0;
 let externalPicks = 0;
 let recycleBinOpens = 0;
+const localBackup = { artifactId: '42', fileName: 'local.ravenbackup', byteLength: 4096, createdAt: '2026-11-30T00:00:00Z' };
+const externalBackup = { artifactId: 'external', fileName: 'external.ravenbackup', byteLength: 8192, locator: 'content://test/external.ravenbackup' };
+let externalSelection = null;
+const restoreCalls = [];
 const props = { onBack() {}, onOpenAIRecycleBin() { recycleBinOpens++; }, backupRuntime: {
-  async listLocalBackups() { backupLists++; return []; },
+  async listLocalBackups() { backupLists++; return [localBackup]; },
   createLocalBackup() { backups++; return new Promise((resolve) => { completeBackup = resolve; }); },
   async clearLegacyCachedImageSelections() { cachedSelectionClears++; return { callBackground: true, wallpapers: 2, momentsCover: false }; },
-  async pickExternalBackup() { externalPicks++; return null; },
+  async pickExternalBackup() { externalPicks++; return externalSelection; },
+  async restoreLocalBackup(id) {
+    restoreCalls.push({ kind: 'local', id });
+    throw new Error('测试中止恢复，保留当前页面');
+  },
+  async restoreExternalBackup(artifact) {
+    restoreCalls.push({ kind: 'external', artifact });
+    throw new Error('测试中止恢复，保留当前页面');
+  },
 }, onClearData() {
   clears++;
   return new Promise((resolve) => { completeClear = resolve; });
@@ -126,5 +137,23 @@ await renderer.act(async () => { mounted.unmount(); });
 await renderer.act(async () => { mounted = renderer.create(React.createElement(DataManagementScreen, props)); });
 assert.ok(button('清空所有数据'), '重新进入页面仍直接展示清空入口');
 assert.ok(backupAction('创建备份'), '重新进入页面仍可直接备份');
+const restoreModal = () => mounted.root.findByType('RestoreModal');
+await renderer.act(async () => { backupAction('恢复').props.onPress(); });
+assert.equal(restoreModal().props.fileName, localBackup.fileName);
+assert.deepEqual(restoreCalls, [], '打开恢复确认时尚未执行恢复');
+await renderer.act(async () => { restoreModal().props.onRestore(); });
+assert.deepEqual(restoreCalls.shift(), { kind: 'local', id: localBackup.artifactId });
+dialogs.finishAppDialog(dialogs.getAppDialogSnapshot());
+await renderer.act(async () => { restoreModal().props.onCancel(); });
+assert.equal(restoreModal().props.fileName, null);
+
+externalSelection = externalBackup;
+await renderer.act(async () => { backupAction('选择外部备份包').props.onPress(); });
+assert.equal(restoreModal().props.fileName, externalBackup.fileName);
+assert.deepEqual(restoreCalls, [], '选中文件后仍需用户确认');
+await renderer.act(async () => { restoreModal().props.onRestore(); });
+assert.equal(restoreCalls[0].kind, 'external');
+assert.equal(restoreCalls[0].artifact, externalBackup);
+dialogs.finishAppDialog(dialogs.getAppDialogSnapshot());
 await renderer.act(async () => { mounted.unmount(); });
-console.log('数据管理验证通过：AI 回收站入口、页内备份、Help 说明、清空确认与操作互斥。');
+console.log('数据管理验证通过：AI 回收站入口、页内备份、恢复确认、Help 说明、清空确认与操作互斥。');

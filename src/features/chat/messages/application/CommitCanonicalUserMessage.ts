@@ -19,10 +19,12 @@ import type { ChatMessage, CreateMessageInput } from '../domain/ChatMessage';
 import type { CommitMessageInput, IMessageRepository } from '../domain/MessageRepository';
 import type { IConversationTurnRepository } from '../../reply/domain/ConversationTurnRepository';
 import { getChatMessageRuntimeDependencies } from './ChatMessageRuntime';
-import { emitChatTurnExecutionChanged } from '../events/ChatEvents';
+import { emitChatMessagesDeleted, emitChatTurnExecutionChanged } from '../events/ChatEvents';
 import { isSubstantiveUserMessage } from '../domain/SubstantiveUserMessage';
+import { buildSessionPreviewTextFromMessage, parseMessageMetadata } from '../domain/chatMessageMetadata';
 
 export interface CommitCanonicalUserMessageParams {
+  retryBlockedMessageId?: number;
   requestReply?: boolean;
   message: CreateMessageInput;
   /** 同次发送的前置消息；与尾消息在同一个 T1 内提交，只换代一次。 */
@@ -40,6 +42,7 @@ export interface CommitCanonicalUserMessageParams {
 }
 
 export interface CommitCanonicalUserMessageResult {
+  blocked: boolean;
   message: ChatMessage;
   messages: ChatMessage[];
   /** 被本事务 supersede 的旧 active run；无 active run 为 null。Host 据此精确 abort 并移除内存句柄。 */
@@ -61,21 +64,47 @@ export async function commitCanonicalUserMessage(
       { name: 'chat.commit-user-message', feature: 'chat', priority: 'interactive' },
       async (transaction) => {
         await turns.ensureTurnStateRowInTransaction(transaction, sessionId);
-        const submission = [...(params.precedingMessages ?? []), { message: params.message, previewText: params.previewText ?? params.message.text }];
+        const blocked = await repository.isDirectChatBlockedInTransaction(transaction, sessionId);
+        let submission = [...(params.precedingMessages ?? []), { message: params.message, previewText: params.previewText ?? params.message.text }];
+        const retryId = params.retryBlockedMessageId;
+        if (retryId !== undefined) {
+          const old = await repository.getMessageByIdInTransaction(transaction, retryId);
+          if (!old || old.sessionId !== sessionId || old.status !== 'failed' || !parseMessageMetadata(old)?.directBlockRejected) {
+            throw new Error('这条消息已重新发送或已删除');
+          }
+          const metadata = JSON.parse(old.metadataJson!);
+          delete metadata.directBlockRejected;
+          const message = { ...old, status: 'sent' as const, metadataJson: JSON.stringify(metadata),
+            clientMessageId: null, logicalMessageId: null, time: params.message.time,
+            createdAt: params.message.createdAt, updatedAt: params.message.createdAt, showTimeSeparatorBefore: undefined };
+          submission = [{ message, previewText: buildSessionPreviewTextFromMessage(message) }];
+          // 新消息复用原媒体引用。删除和写入共用事务，事务回滚时原记录仍可重发。
+          await repository.deleteMessagesWithMediaCandidatesInTransaction(transaction, [retryId], { replyVersions: 'preserve' });
+        }
         const inputs = params.materializeMessagesInTransaction
           ? await params.materializeMessagesInTransaction(transaction, submission) : submission;
+        const commit = ({ message, previewText }: CommitMessageInput) => {
+          if (!blocked) return repository.commitMessageInTransaction(transaction, { message, previewText });
+          return repository.commitMessageInTransaction(transaction, {
+            message: { ...message, status: 'failed', metadataJson: JSON.stringify({
+              ...JSON.parse(message.metadataJson ?? '{}'), directBlockRejected: true,
+            }) },
+            previewText: '消息未送达',
+          });
+        };
         const messages: ChatMessage[] = [];
         for (const input of inputs.slice(0, -1)) {
-          messages.push(await repository.commitMessageInTransaction(transaction, input));
+          messages.push(await commit(input));
         }
         const materializedMessage = params.materializeMessageInTransaction
           ? await params.materializeMessageInTransaction(transaction, inputs[inputs.length - 1].message)
           : inputs[inputs.length - 1].message;
-        const message = await repository.commitMessageInTransaction(transaction, {
+        const message = await commit({
           message: materializedMessage,
-          previewText: params.previewText ?? materializedMessage.text,
+          previewText: retryId === undefined ? params.previewText ?? materializedMessage.text : inputs[0].previewText,
         });
         messages.push(message);
+        if (blocked) return { message, messages, supersededRunId: null, blocked };
         if (messages.some(isSubstantiveUserMessage)) {
           await getChatMessageRuntimeDependencies().canonicalUserMessage?.onSubstantiveInputInTransaction?.(
             transaction, sessionId, message.createdAt,
@@ -86,12 +115,13 @@ export async function commitCanonicalUserMessage(
           sessionId,
         );
         await turns.setReplyRequestedInTransaction(transaction, sessionId, params.requestReply !== false);
-        return { message, messages, supersededRunId };
+        return { message, messages, supersededRunId, blocked };
       },
     );
-    committed = true;
+    committed = !result.blocked;
+    if (params.retryBlockedMessageId !== undefined) emitChatMessagesDeleted(sessionId, [params.retryBlockedMessageId]);
     emitChatTurnExecutionChanged(sessionId);
-    await presentation.interrupt(sessionId).catch(error => {
+    if (!result.blocked) await presentation.interrupt(sessionId).catch(error => {
       console.warn('[CommitCanonicalUserMessage] 中断历史刷新失败', error);
     });
 

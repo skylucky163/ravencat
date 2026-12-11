@@ -13,6 +13,7 @@ export interface TestAuxiliaryModelConnectionParams {
   temperature?: number | null;
   topP?: number | null;
   maxTokens?: number | null;
+  maxTokensField?: ConnectionTestOptions['maxTokensField'];
   skipParams?: boolean;
 }
 
@@ -44,6 +45,7 @@ function buildConnectionOptions(
   }
   if (params.maxTokens !== null && params.maxTokens !== undefined) {
     options.maxTokens = params.maxTokens;
+    options.maxTokensField = params.maxTokensField;
   }
   return options;
 }

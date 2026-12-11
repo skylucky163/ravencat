@@ -46,11 +46,6 @@ class RavenCatFloatingLayerModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("RavenCatFloatingLayer")
     Events(
-      "onSendMessage",
-      "onCaptureScreenRequest",
-      "onExpand",
-      "onCollapse",
-      "onCompanionWake",
       "onCompanionExecutionCancel",
       "onConversationDisplayed",
       "onConversationRefresh",
@@ -62,23 +57,6 @@ class RavenCatFloatingLayerModule : Module() {
       // JS 线程之后即使崩溃，Activity resume 仍能抑制 overlay。
       (context?.applicationContext as? Application)?.let {
         RavenCatOverlayRuntime.installAppForegroundFailSafe(it)
-      }
-      RavenCatCompanionWakeDispatcher.setListener(context) { event ->
-        sendEvent(
-          "onCompanionWake",
-          mapOf(
-            "wakeReason" to event.wakeReason,
-            "source" to event.source,
-            "eventId" to event.eventId,
-            "createdAtEpochMs" to event.createdAtEpochMs,
-            "scheduleRevision" to event.scheduleRevision,
-            "hostAIId" to event.hostAIId,
-            "triggerKind" to event.triggerKind,
-            "expectedRemindAtEpochMs" to event.expectedRemindAtEpochMs,
-            "projectionToken" to event.projectionToken,
-            "deliveryEventId" to event.deliveryEventId,
-          ),
-        )
       }
       // execution host 超时收口 → runner 取消请求：native → JS 的唯一取消通道。
       RavenCatCompanionWakeDispatcher.setExecutionCancelListener { deliveryEventId ->
@@ -103,7 +81,6 @@ class RavenCatFloatingLayerModule : Module() {
       (appContext.reactContext?.applicationContext as? Application)?.let {
         RavenCatOverlayRuntime.uninstallAppForegroundFailSafe(it)
       }
-      RavenCatCompanionWakeDispatcher.setListener(null, null)
       RavenCatCompanionWakeDispatcher.setExecutionCancelListener(null)
       RavenCatOverlayRuntime.conversationDisplayedListener = null
       RavenCatOverlayRuntime.conversationRefreshListener = null
@@ -221,8 +198,6 @@ class RavenCatFloatingLayerModule : Module() {
         "companionSchedulerDriver" to if (schedulerActive) "alarm_manager+one_time_work" else "none",
         // 保留旧字段供已持久化的诊断状态平滑迁移；真实含义已是系统调度器状态。
         "companionWakeTimerActive" to schedulerActive,
-        "bridgeConnected" to RavenCatCompanionWakeDispatcher.isBridgeConnected,
-        "eventListenerConnected" to RavenCatCompanionWakeDispatcher.isBridgeConnected,
         "companionWakeScheduled" to schedulerActive,
         "nextCompanionWakeAtEpochMs" to (scheduled.minOfOrNull { it.expectedRemindAtEpochMs } ?: 0L),
         "lastNativeWakeAtEpochMs" to wakeStatus.lastNativeWakeAtEpochMs,
@@ -242,8 +217,6 @@ class RavenCatFloatingLayerModule : Module() {
         "lastCompanionExecutionOutcome" to wakeStatus.lastExecutionOutcome,
         "lastCompanionExecutionDeliveryEventId" to wakeStatus.lastExecutionDeliveryEventId,
         "lastCompanionExecutionForegroundRunning" to wakeStatus.lastExecutionForegroundRunning,
-        "pendingNativeWakeCount" to wakeStatus.pendingNativeWakeCount,
-        "lastPendingWakeAtEpochMs" to wakeStatus.lastPendingWakeAtEpochMs,
       )
     }
 
@@ -352,9 +325,8 @@ class RavenCatFloatingLayerModule : Module() {
 
     AsyncFunction("getBubbleSkins") {
       val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
-      val store = BubbleSkinStore(context)
-      val selectedId = store.selectedId()
-      store.list().map { it.toMap(selectedId) }
+      val selection = BubbleSkinStore(context).readSelection()
+      selection.skins.map { it.toMap(selection.selected.id) }
     }
 
     AsyncFunction("getBubbleSkinBackupSource") {
@@ -378,28 +350,25 @@ class RavenCatFloatingLayerModule : Module() {
 
     AsyncFunction("importBubbleSkin") { payload: Map<String, Any?> ->
       val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
-      val store = BubbleSkinStore(context)
-      val skin = store.import(
+      BubbleSkinStore(context).import(
         uriText = payload["uri"] as String,
         fileName = payload["fileName"] as String,
         mimeType = payload["mimeType"] as? String,
         displayName = payload["name"] as String,
       )
       RavenCatOverlayRuntime.refreshBubbleSkin()
-      skin.toMap(store.selectedId())
+      null
     }
 
     AsyncFunction("renameBubbleSkin") { payload: Map<String, Any?> ->
       val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
-      val store = BubbleSkinStore(context)
-      store.rename(payload["id"] as String, payload["name"] as String)
-        .toMap(store.selectedId())
+      BubbleSkinStore(context).rename(payload["id"] as String, payload["name"] as String)
+      null
     }
 
     AsyncFunction("updateBubbleSkinImage") { payload: Map<String, Any?> ->
       val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
-      val store = BubbleSkinStore(context)
-      val skin = store.updateImage(
+      BubbleSkinStore(context).updateImage(
         id = payload["id"] as String,
         form = payload["form"] as String,
         uriText = payload["uri"] as String,
@@ -407,7 +376,7 @@ class RavenCatFloatingLayerModule : Module() {
         mimeType = payload["mimeType"] as? String,
       )
       RavenCatOverlayRuntime.refreshBubbleSkin()
-      skin.toMap(store.selectedId())
+      null
     }
 
     AsyncFunction("setBubbleSize") { id: String, sizeDp: Int ->
@@ -415,7 +384,7 @@ class RavenCatFloatingLayerModule : Module() {
       val store = BubbleSkinStore(context)
       val skin = store.setSizeDp(id, sizeDp)
       RavenCatOverlayRuntime.refreshBubbleSkin()
-      skin.toMap(store.selectedId())
+      skin.toMap(store.selected().id)
     }
 
     AsyncFunction("deleteBubbleSkin") { id: String ->
@@ -427,26 +396,10 @@ class RavenCatFloatingLayerModule : Module() {
 
     AsyncFunction("selectBubbleSkin") { id: String ->
       val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
-      val store = BubbleSkinStore(context)
-      val skin = store.select(id)
+      BubbleSkinStore(context).select(id)
       RavenCatOverlayRuntime.refreshBubbleSkin()
-      skin.toMap(store.selectedId())
+      null
     }
-
-    AsyncFunction("expand") {
-      RavenCatOverlayRuntime.expand()
-      null
-    }.runOnQueue(Queues.MAIN)
-
-    AsyncFunction("collapse") {
-      RavenCatOverlayRuntime.collapse()
-      null
-    }.runOnQueue(Queues.MAIN)
-
-    AsyncFunction("restoreAfterScreenCapture") {
-      RavenCatOverlayRuntime.restoreScreenshotWithoutRequestIdentity()
-      null
-    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("completeScreenCaptureVisibility") { payload: Map<String, Any?> ->
       RavenCatOverlayRuntime.completeScreenshot(

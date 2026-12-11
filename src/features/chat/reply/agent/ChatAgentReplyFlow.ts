@@ -78,10 +78,13 @@ export async function runChatAgentReplyFlow({
     : providedTimelineSink;
   const linkedCancellation = createLinkedCancellation(runtimeContext.abortSignal);
   const dependencies = getChatReplyRuntimeDependencies();
+  const canDeclineGroupSpeech = Boolean(runtimeContext.groupChat?.declineSpeechInstruction);
   const modelGateway = new ChatAgentModelGateway({
     client,
     initialMessages: requestMessages,
     toolInstructionsSlot,
+    canDeclinePrivateReply: runtimeContext.canDeclineUserReply || (runtimeContext.inputSource === 'application' && !runtimeContext.groupChat),
+    canDeclineGroupSpeech,
     diagnosticContext: {
       sessionId,
       runId,
@@ -112,7 +115,8 @@ export async function runChatAgentReplyFlow({
       : { kind: 'legacy', persistence },
     stopRuntime: linkedCancellation.stop,
     replyRunId: runId,
-    finalAssistantPolicy: 'commit_as_reply',
+    finalAssistantPolicy: runtimeContext.canDeclineUserReply ? 'user_reply_may_decline'
+      : runtimeContext.inputSource === 'application' && runtimeContext.allowSilentReply ? 'autonomous_reply' : 'commit_as_reply',
     timelineSink,
   });
 
@@ -157,17 +161,21 @@ export async function runChatAgentReplyFlow({
     });
     await eventQueue?.drain();
 
+    const modelRequestError = result.terminalCode === 'MODEL_REQUEST_FAILED'
+      ? modelGateway.requireModelRequestError()
+      : null;
     if (modelTransport === 'stream' && canFallbackToComplete(
       result,
       modelGateway.hasObservedModelOutput(),
       hasToolCall,
-      hasExecutedTool
+      hasExecutedTool,
+      modelRequestError?.parameterRejected
     )) {
       return { completed: false };
     }
-    if (result.terminalCode === 'MODEL_REQUEST_FAILED') {
+    if (modelRequestError) {
       await projector.failRun(result);
-      throw modelGateway.requireModelRequestError();
+      throw modelRequestError;
     }
     await projector.completeRun(result);
     return { completed: true };
@@ -207,12 +215,14 @@ export function canFallbackToComplete(
   result: AgentRunTerminalResult,
   hasObservedModelOutput: boolean,
   hasToolCall: boolean,
-  hasExecutedTool: boolean
+  hasExecutedTool: boolean,
+  parameterRejected = false,
 ): boolean {
   if (result.terminalCode !== 'MODEL_REQUEST_FAILED' && result.terminalCode !== 'MODEL_PROTOCOL_ERROR') {
     return false;
   }
-  return !hasObservedModelOutput
+  return !parameterRejected
+    && !hasObservedModelOutput
     && !hasToolCall
     && !hasExecutedTool;
 }

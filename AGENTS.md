@@ -355,8 +355,9 @@ Proactive Companion ON
 ```
 
 Overlay FGS 属于 Floating Interaction；Proactive Companion 不拥有、也不得依赖它。
-应用级通用保活由 `modules/background-runtime` 的独立总开关拥有，开启后跨业务任务持续运行，
-只有用户关闭或恢复出厂才撤销。聊天、悬浮消息与 Companion 共用应用唯一 RN 后台身份，不得为每条消息／日程创建 Service 或 RN task。
+应用级常驻前台服务由 `modules/background-runtime` 的独立总开关控制，开启后跨业务任务持续运行，
+由用户关闭或恢复出厂撤销。总开关关闭后，应用仍在 React 实例存活期间尽力后台运行，空闲时保留唯一 RN 后台身份。
+聊天、悬浮消息与 Companion 共用该身份，不得为每条消息／日程创建 Service 或 RN task。
 Companion execution host 仍必须有界等待本次任务终态与取消回执，不能用 fire-and-forget 替代执行所有权。
 通话媒体、悬浮 UI 与设备控制的功能服务继续由各自 owner 管理；不得借通用保活接管业务事实或绕过系统权限。
 完整契约见 `docs/architecture/application-background-runtime.md`。

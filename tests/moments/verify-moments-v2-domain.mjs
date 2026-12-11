@@ -2,7 +2,7 @@
  * Moments V2 Domain / Schema / Visibility 契约验证。
  *
  * 验证范围（对应 M1 完成标准）：
- * - fresh schema 与 V1 → V2 升级 schema 的表、FK、索引完全一致；
+ * - 生产建库的表与外键约束；
  * - Moment / Comment / Like 的稳定作者身份与改名语义；
  * - AI audience 的可见性由仓储 SQL 执行，用户读路径不受 ACL 限制；
  * - 不可见 AI 无法读列表、读详情、评论、回复、点赞；
@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import ts from 'typescript';
+import { bootstrapSqlite, createSqliteExecutor } from '../helpers/sqlite-bootstrap-fixture.mjs';
 import { createCoordinatedSqliteFixture, databaseErrors } from '../helpers/coordinated-sqlite-fixture.mjs';
 
 
@@ -264,19 +265,6 @@ assert.match(
 assert.ok(schemaModule.SCHEMAS.moments, 'SCHEMAS 必须包含 moments');
 assert.ok(schemaModule.SCHEMAS.momentAudienceAi, 'SCHEMAS 必须包含 moment_audience_ai');
 
-const MOMENT_INDEX_KEYS = [
-  'idxMomentsCreatedAt',
-  'idxMomentAudienceAiViewer',
-  'idxCommentsMomentCreated',
-  'idxCommentsParentId',
-  'idxMomentSocialInboxRecipientUnreadSeq',
-  'idxMomentSocialInboxRecipientMomentUnreadSeq',
-  'idxMomentSocialInboxSourceComment',
-  'idxMomentSocialInboxTargetComment',
-  'idxMomentSocialInboxUnreadLikeRevoke',
-  'idxMomentMediaMomentSort',
-  'idxMomentMediaAsset',
-];
 const MOMENT_TABLES = [
   'moments',
   'moment_audience_ai',
@@ -287,62 +275,11 @@ const MOMENT_TABLES = [
   'moment_settings',
 ];
 
-function applyMomentIndexes(db) {
-  for (const key of MOMENT_INDEX_KEYS) {
-    const sql = schemaModule.INDEXES[key];
-    assert.ok(sql, `INDEXES 必须包含 ${key}`);
-    db.exec(sql);
-  }
-}
-
-function describeDatabase(db) {
-  const description = {};
-  for (const table of MOMENT_TABLES) {
-    description[table] = {
-      columns: db.prepare(`PRAGMA table_info('${table}')`).all()
-        .map((row) => ({
-          name: row.name,
-          type: row.type,
-          notnull: row.notnull,
-          pk: row.pk,
-          dflt: row.dflt_value,
-        })),
-      foreignKeys: db.prepare(`PRAGMA foreign_key_list('${table}')`).all()
-        .map((row) => ({
-          table: row.table,
-          from: row.from,
-          to: row.to,
-          onUpdate: row.on_update,
-          onDelete: row.on_delete,
-        }))
-        .sort((left, right) => left.from.localeCompare(right.from)),
-      indexes: db.prepare(`PRAGMA index_list('${table}')`).all()
-        .map((row) => ({
-          name: row.name,
-          unique: row.unique,
-          columns: db.prepare(`PRAGMA index_info('${row.name}')`).all()
-            .map((info) => info.name),
-        }))
-        .sort((left, right) => left.name.localeCompare(right.name)),
-    };
-  }
-  return description;
-}
-
 // ── 1. fresh schema ─────────────────────────────────────
 
 const freshDb = new DatabaseSync(':memory:');
 freshDb.exec('PRAGMA foreign_keys = ON;');
-for (const sql of Object.values(schemaModule.SCHEMAS)) {
-  freshDb.exec(sql);
-}
-for (const sql of Object.values(schemaModule.INDEXES)) {
-  try {
-    freshDb.exec(sql);
-  } catch {
-    // 与 initialization.ts 一致：单个索引失败不阻断建库。
-  }
-}
+await bootstrapSqlite(createSqliteExecutor(freshDb));
 
 assert.equal(
   freshDb.prepare(
@@ -359,174 +296,17 @@ assert.deepEqual(
   'fresh schema 必须存在七张 Moments V2/M5 表',
 );
 
-// ── 2. upgraded schema（V1 → 迁移87）────────────────────
-
-const upgradedDb = new DatabaseSync(':memory:');
-upgradedDb.exec('PRAGMA foreign_keys = ON;');
-upgradedDb.exec(`
-  CREATE TABLE ai_assistants (
-    id TEXT PRIMARY KEY,
-    agent_id TEXT NOT NULL UNIQUE,
-    name TEXT NOT NULL
-  );
-  CREATE TABLE moments (
-    id TEXT PRIMARY KEY,
-    user_name TEXT NOT NULL,
-    avatar TEXT,
-    content TEXT NOT NULL,
-    created_at TEXT NOT NULL
-  );
-  CREATE TABLE moment_comments (
-    id TEXT PRIMARY KEY,
-    moment_id TEXT NOT NULL,
-    agent_id TEXT,
-    user_name TEXT NOT NULL,
-    avatar TEXT,
-    content TEXT NOT NULL,
-    is_ai INTEGER DEFAULT 0,
-    FOREIGN KEY (moment_id) REFERENCES moments(id) ON DELETE CASCADE
-  );
-  CREATE TABLE moment_likes (
-    id TEXT PRIMARY KEY,
-    moment_id TEXT NOT NULL,
-    agent_id TEXT,
-    user_name TEXT NOT NULL,
-    is_ai INTEGER DEFAULT 0,
-    FOREIGN KEY (moment_id) REFERENCES moments(id) ON DELETE CASCADE
-  );
-  CREATE TABLE moment_ai_interactions (
-    id TEXT PRIMARY KEY,
-    moment_id TEXT NOT NULL,
-    agent_id TEXT,
-    ai_name TEXT NOT NULL,
-    has_liked INTEGER DEFAULT 0,
-    has_commented INTEGER DEFAULT 0,
-    comment_content TEXT,
-    interacted_at TEXT NOT NULL,
-    UNIQUE(moment_id, ai_name),
-    FOREIGN KEY (moment_id) REFERENCES moments(id) ON DELETE CASCADE
-  );
-`);
-// V1 升级路径：parent_comment_id 是 ALTER 加进来的，没有 FK（fresh 与 upgraded 的已知差异）。
-upgradedDb.exec(`ALTER TABLE moment_comments ADD COLUMN parent_comment_id TEXT;`);
-upgradedDb.exec(`CREATE INDEX idx_comments_parent_id ON moment_comments(parent_comment_id);`);
-upgradedDb.exec(`CREATE UNIQUE INDEX idx_moment_likes_unique ON moment_likes(moment_id, user_name);`);
-
-// V1 开发期数据：必须在迁移中被清理，不能用用户名猜稳定身份。
-upgradedDb.exec(`
-  INSERT INTO ai_assistants (id, agent_id, name) VALUES ('ai-b', 'agent-b', 'AI乙');
-  INSERT INTO moments (id, user_name, avatar, content, created_at)
-    VALUES ('moment-v1', '旧名字', 'file:///legacy.png', 'V1 朋友圈', '2026-01-01T00:00:00.000Z');
-  INSERT INTO moment_comments (id, moment_id, agent_id, user_name, avatar, content, is_ai, parent_comment_id)
-    VALUES ('comment-v1', 'moment-v1', NULL, '旧名字', 'file:///legacy-avatar.png', 'V1 评论', 1, NULL);
-  INSERT INTO moment_likes (id, moment_id, agent_id, user_name, is_ai)
-    VALUES ('like-v1', 'moment-v1', 'agent-b', 'AI乙', 1);
-  INSERT INTO moment_ai_interactions (id, moment_id, agent_id, ai_name, has_liked, has_commented, interacted_at)
-    VALUES ('interaction-v1', 'moment-v1', 'agent-b', 'AI乙', 1, 1, '2026-01-01T00:00:10.000Z');
-  CREATE TABLE unrelated_owner_data (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-  INSERT INTO unrelated_owner_data (id, payload) VALUES ('chat-1', '不属于 Moments 的数据');
-`);
-
-const upgradedExecutor = createExecutor(upgradedDb);
-await momentsSchemaModule.migrateMomentsV2(upgradedExecutor);
-await momentsSchemaModule.migrateMomentSocialInbox(upgradedExecutor);
-await momentsSchemaModule.migrateMomentMediaAndSettings(upgradedExecutor);
-await momentsSchemaModule.migrateMomentLocationLabel(upgradedExecutor);
-applyMomentIndexes(upgradedDb);
-
-for (const table of MOMENT_TABLES) {
-  assert.equal(
-    upgradedDb.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get().count,
-    0,
-    `${table} 的 V1 开发期数据必须被清理，不得按用户名猜稳定身份`,
-  );
-}
-assert.equal(
-  upgradedDb.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE name = 'moment_ai_interactions'").get().count,
-  0,
-  '升级路径必须退役 moment_ai_interactions 物理表',
-);
-assert.deepEqual(
-  { ...upgradedDb.prepare("SELECT * FROM unrelated_owner_data WHERE id = 'chat-1'").get() },
-  { id: 'chat-1', payload: '不属于 Moments 的数据' },
-  'Moments 迁移不得触碰其他 owner 的数据',
-);
-assert.equal(
-  upgradedDb.prepare(
-    "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'index' AND name = 'idx_moment_likes_unique'",
-  ).get().count,
-  0,
-  '按 user_name 的点赞唯一索引必须随重建一起消失',
-);
-
-// fresh 与 upgraded 的结构必须逐字段一致：这是 M1 的硬性不变量。
-assert.deepEqual(
-  describeDatabase(upgradedDb),
-  describeDatabase(freshDb),
-  'fresh schema 与 V1 升级 schema 的列、FK、索引必须完全一致',
-);
-
-// 既有 V2 → all_except 必须走独立的数据保留迁移，不能重放 migration87。
-const existingV2Db = new DatabaseSync(':memory:');
-existingV2Db.exec('PRAGMA foreign_keys = ON;');
-existingV2Db.exec(`
-  CREATE TABLE ai_assistants (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL);
-  INSERT INTO ai_assistants (id, agent_id, name) VALUES ('ai-b', 'agent-b', 'AI乙');
-  CREATE TABLE moments (
-    id TEXT PRIMARY KEY,
-    author_type TEXT NOT NULL CHECK (author_type IN ('user', 'ai')),
-    author_id TEXT NOT NULL,
-    author_name_snapshot TEXT NOT NULL,
-    content TEXT NOT NULL,
-    audience_mode TEXT NOT NULL DEFAULT 'all' CHECK (audience_mode IN ('all', 'selected')),
-    created_at TEXT NOT NULL
-  );
-  ${momentsSchemaModule.MOMENT_AUDIENCE_AI_SCHEMA}
-  ${momentsSchemaModule.MOMENT_COMMENTS_SCHEMA}
-  ${momentsSchemaModule.MOMENT_LIKES_SCHEMA}
-  INSERT INTO moments VALUES
-    ('moment-existing-all', 'user', 'self', '用户', '保留 all', 'all', '2026-09-18T00:00:00.000Z'),
-    ('moment-existing-selected', 'user', 'self', '用户', '保留 selected', 'selected', '2026-09-18T00:00:01.000Z');
-  INSERT INTO moment_audience_ai VALUES ('moment-existing-selected', 'agent-b');
-  INSERT INTO moment_comments VALUES
-    ('comment-existing', 'moment-existing-selected', 'ai', 'agent-b', 'AI乙', NULL, '保留评论', '2026-09-18T00:00:02.000Z');
-  INSERT INTO moment_likes VALUES
-    ('moment-existing-selected', 'ai', 'agent-b', 'AI乙', '2026-09-18T00:00:03.000Z');
-`);
-await momentsSchemaModule.migrateMomentsAudienceAllExcept(createExecutor(existingV2Db));
-await momentsSchemaModule.migrateMomentSocialInbox(createExecutor(existingV2Db));
-await momentsSchemaModule.migrateMomentMediaAndSettings(createExecutor(existingV2Db));
-await momentsSchemaModule.migrateMomentLocationLabel(createExecutor(existingV2Db));
-applyMomentIndexes(existingV2Db);
-assert.equal(
-  existingV2Db.prepare('SELECT COUNT(*) AS count FROM moment_social_inbox_deliveries').get().count,
-  0,
-  'migration91 不得根据历史 Moment/comment/like 回填 Social Inbox delivery',
-);
-assert.deepEqual(
-  existingV2Db.prepare('PRAGMA foreign_key_check').all(),
-  [],
-  'migration90 + migration91 + migration92 后必须继续通过 foreign_key_check',
-);
+const parentForeignKey = freshDb.prepare("PRAGMA foreign_key_list('moment_comments')").all()
+  .find((key) => key.from === 'parent_comment_id');
+assert.ok(parentForeignKey, '回复必须引用父评论');
 assert.deepEqual(
   {
-    moments: existingV2Db.prepare('SELECT COUNT(*) AS count FROM moments').get().count,
-    audience: existingV2Db.prepare('SELECT COUNT(*) AS count FROM moment_audience_ai').get().count,
-    comments: existingV2Db.prepare('SELECT COUNT(*) AS count FROM moment_comments').get().count,
-    likes: existingV2Db.prepare('SELECT COUNT(*) AS count FROM moment_likes').get().count,
+    table: parentForeignKey.table,
+    from: parentForeignKey.from,
+    to: parentForeignKey.to,
+    onUpdate: parentForeignKey.on_update,
+    onDelete: parentForeignKey.on_delete,
   },
-  { moments: 2, audience: 1, comments: 1, likes: 1 },
-  'all_except 迁移必须保留全部既有 V2 Moment / audience / comment / like 数据',
-);
-assert.deepEqual(
-  describeDatabase(existingV2Db),
-  describeDatabase(freshDb),
-  '既有 V2 升级到 all_except 后必须与 fresh schema 完全一致',
-);
-const parentForeignKey = describeDatabase(freshDb).moment_comments.foreignKeys
-  .find((fk) => fk.from === 'parent_comment_id');
-assert.deepEqual(
-  parentForeignKey,
   {
     table: 'moment_comments',
     from: 'parent_comment_id',
@@ -534,10 +314,9 @@ assert.deepEqual(
     onUpdate: 'NO ACTION',
     onDelete: 'SET NULL',
   },
-  'parent_comment_id 必须存在且 fresh / upgraded 行为一致（V1 已知差异必须修平）',
+  '删除父评论后，回复保留为独立评论',
 );
 
-// 迁移必须挂在真实 bootstrap 链路上，否则上面的执行验证不代表生产行为。
 assert.match(
   read('src/platform/persistence/sqlite/schema.ts'),
   /moments: MOMENTS_SCHEMA/,
@@ -554,16 +333,7 @@ for (const legacyColumn of ['user_name', 'has_liked', 'has_commented', 'interact
 
 const db = new DatabaseSync(':memory:');
 db.exec('PRAGMA foreign_keys = ON;');
-for (const sql of Object.values(schemaModule.SCHEMAS)) {
-  db.exec(sql);
-}
-for (const sql of Object.values(schemaModule.INDEXES)) {
-  try {
-    db.exec(sql);
-  } catch {
-    // 忽略与本次验证无关的索引失败。
-  }
-}
+await bootstrapSqlite(createSqliteExecutor(db));
 db.exec(`
   INSERT INTO ai_assistants (id, agent_id, name, model, created_at, updated_at)
     VALUES ('ai-b', 'agent-b', 'AI乙', 'model-b', '2026-09-17T00:00:00.000Z', '2026-09-17T00:00:00.000Z');
@@ -1302,7 +1072,7 @@ assert.equal(
 
 // ── 11. 退役状态与 factory reset 覆盖 ───────────────────
 
-// 生产代码里不允许再有 SQL 级别的 legacy 状态表读写（表名只允许出现在迁移的退役清单中）。
+// 当前产品不读写旧版互动状态表。
 const LEGACY_INTERACTION_SQL = /(?:FROM|INTO|TABLE|JOIN|UPDATE)\s+(?:IF\s+NOT\s+EXISTS\s+)?moment_ai_interactions/i;
 for (const relativePath of collectSourceFiles('src')) {
   if (LEGACY_INTERACTION_SQL.test(read(relativePath))) {
@@ -1313,11 +1083,6 @@ assert.doesNotMatch(
   read('src/features/moments/domain/MomentRepository.ts'),
   /AIInteraction|interactedAt|InteractionPermission|canAIInteract/,
   'domain 端口不得再表达 V1 的互动状态机',
-);
-assert.match(
-  read('src/platform/persistence/sqlite/momentsSchema.ts'),
-  /moment_ai_interactions/,
-  '退役的表必须由迁移显式清理，而不是遗留在设备上',
 );
 assert.match(
   read('src/platform/persistence/helpers.ts'),
@@ -1337,17 +1102,9 @@ assert.deepEqual(
   [...MOMENT_TABLES].sort(),
   'factory reset 的动态枚举必须能覆盖 Moments 的五张表',
 );
-assert.match(
-  read('src/platform/persistence/helpers.ts'),
-  /moment_audience_ai/,
-  '数据库诊断必须报告新的 audience 表',
-);
-assert.doesNotMatch(
-  read('src/platform/persistence/helpers.ts'),
-  /momentAIInteractions/,
-  '数据库诊断不得再报告已退役的互动状态表',
-);
 
+freshDb.close();
+db.close();
 console.log('Moments V2 Domain / Schema / Visibility 验证通过。');
 
 function collectSourceFiles(relativeDirectory) {

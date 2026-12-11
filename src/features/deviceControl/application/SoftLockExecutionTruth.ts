@@ -6,11 +6,6 @@ import type {
   DeviceControlRuntimeState,
 } from './DeviceControlPort';
 
-export type SoftLockExecutionState =
-  | 'blocking_now'
-  | 'waiting_for_target'
-  | 'activated_but_not_executing';
-
 export type SoftLockExecutionIssue =
   | 'background_start_restricted'
   | 'runtime_unavailable'

@@ -98,7 +98,8 @@ const { promptPackAssembler: assembler } = load('src/host/prompt/PromptPackAssem
   './compiler/PromptPackCompiler': { promptPackCompiler }, './compiler/systemPromptPresets': presets,
   './compiler/promptBlockMetadata': metadata,
   './providers': { renderHostPromptProviderBlock: async (id, { params }) => (
-    id === 'context.moments_social_inbox' ? realFactory.createMomentSocialInboxBlock(params.aiConfig, params.toolContext)
+    id === 'context.mail_social_inbox' ? { ...block('mail_social_inbox', ''), status: 'omitted' }
+      : id === 'context.moments_social_inbox' ? realFactory.createMomentSocialInboxBlock(params.aiConfig, params.toolContext)
       : block(providerKeys[id], id === 'context.tools_description' ? params.toolsDescription
         : id === 'context.mcp_services' ? JSON.stringify(params.mcpServices) : providerKeys[id])
   ) },

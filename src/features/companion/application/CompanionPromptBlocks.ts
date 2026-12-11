@@ -1,11 +1,12 @@
 /** AI 日程是唯一的自主唤醒入口，事实与执行规则分别进入本轮 system。 */
 import type { PromptPackBlock } from '@shared/prompt';
-import { AUTONOMOUS_SILENT_REPLY } from '@features/chat';
+import { PRIVATE_CHAT_SILENCE_INSTRUCTION } from '@features/chat';
 import type { AIScheduleRecurrence, AIScheduleUnansweredItem } from '../domain/AIScheduleTiming';
 
 const AUTONOMOUS_OUTPUT_RULES = [
-  'assistant 正文（包括工具前言）与普通聊天一样是对用户的发言，流式生成时直接显示在独立气泡中，不需要调用发送文字的工具。思考与工具状态留在行动步骤里；内部计划不写进正文，最终正文只写想对用户说的话，不写执行总结或发送成功说明。',
-  `如果本轮不想追加文字消息，最终正文只输出 ${AUTONOMOUS_SILENT_REPLY}，不要附加解释、引号或其他文字；静默原因可留在思考中。该标记不会发送给用户，也不会撤回此前已经展示的正文、语音、表情或其他行动。`,
+  '私聊可发送时，assistant 正文（包括工具前言）与普通聊天一样是对用户的发言，流式生成时直接显示在独立气泡中，无需调用发送文字的工具。思考与工具状态留在行动步骤里；最终正文只写想对用户说的话，内部计划、执行总结和发送成功说明留在过程里。',
+  PRIVATE_CHAT_SILENCE_INSTRUCTION,
+  '选择沉默仅结束本轮，不撤回已展示的正文、语音、表情或其他行动。',
   '不把过程描述当作实际行动成功的证据，工具结果以真实执行记录为准。',
   '历史聊天里与本次有关的要求，以最新事实和已经提交的行动结果判断是否仍待履行。自由行动或者什么都不做。',
 ].join('\n');

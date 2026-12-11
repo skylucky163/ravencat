@@ -10,6 +10,8 @@ export function resolveMemoryParticipationMode(
   const triggerSource = runtimeContext.triggerSource || 'chat';
   const triggerReason = runtimeContext.triggerReason || 'user_message';
   const isUserChatTrigger = triggerReason === 'user_message';
+  if (runtimeContext.mail) return 'read_only';
+  if (runtimeContext.inputSource === 'application' && runtimeContext.memoryParticipation === 'read_only') return 'read_only';
   if (triggerSource === 'group_chat' && runtimeContext.groupChat && Number.isInteger(userMessageId) && userMessageId > 0) return 'read_write';
   return triggerSource === 'chat'
     && isUserChatTrigger

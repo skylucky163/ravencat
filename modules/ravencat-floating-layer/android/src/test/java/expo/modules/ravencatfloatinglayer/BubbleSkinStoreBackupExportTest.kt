@@ -1,6 +1,8 @@
 package expo.modules.ravencatfloatinglayer
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
@@ -24,8 +26,8 @@ import org.robolectric.shadows.ShadowBitmapFactory
 /**
  * Bubble Skin 备份导出契约。
  *
- * strict export 不允许跳过损坏项、不允许把无效 selectedId 降级成默认装扮；日常 `list()` /
- * `selectedId()` 的 UI 容错语义必须保持不变。
+ * strict export 不允许跳过损坏项、不允许把无效 selectedId 降级成默认装扮；
+ * 日常 `readSelection()` 的 UI 容错语义必须保持不变。
  */
 // Robolectric 4.14 最高支持 SDK 35，工程 targetSdk=36，需显式钉住 SDK。
 @Config(sdk = [35])
@@ -186,8 +188,9 @@ class BubbleSkinStoreBackupExportTest {
 
     val store = store()
 
-    // 日常 selectedId 仍然回退到内置默认装扮。
-    assertEquals(BubbleSkinStore.DEFAULT_SKIN_ID, store.selectedId())
+    val selection = store.readSelection()
+    assertEquals(BubbleSkinStore.DEFAULT_SKIN_ID, selection.selected.id)
+    assertEquals(selection.fallback, selection.selected)
     expectStrictExportRejected(store)
   }
 
@@ -226,7 +229,41 @@ class BubbleSkinStoreBackupExportTest {
     store.delete(skin.id)
     assertFalse(File(requireNotNull(updated.filePath)).exists())
     assertFalse(File(requireNotNull(updated.dockedFilePath)).exists())
-    assertEquals(BubbleSkinStore.DEFAULT_SKIN_ID, store.selectedId())
+    val selection = store.readSelection()
+    assertFalse(selection.skins.any { it.id == skin.id })
+    assertEquals(BubbleSkinStore.DEFAULT_SKIN_ID, selection.selected.id)
+  }
+
+  @Test
+  fun `a concurrent import keeps each read selection consistent`() {
+    val writer = store()
+    val previous = importSvg(writer)
+    writer.setSizeDp(previous.id, 44)
+    var imported: BubbleSkin? = null
+    val preferences = preferences()
+    val observing = object : SharedPreferences by preferences {
+      override fun getAll(): MutableMap<String, *> {
+        val values = preferences.all
+        if (imported == null) {
+          val skin = importSvg(writer)
+          imported = writer.setSizeDp(skin.id, 80)
+        }
+        return values
+      }
+    }
+    val reader = BubbleSkinStore(object : ContextWrapper(context) {
+      override fun getSharedPreferences(name: String, mode: Int): SharedPreferences = observing
+    })
+
+    val before = reader.readSelection()
+    val newSkin = checkNotNull(imported)
+    assertEquals(previous.copy(sizeDp = 44), before.selected)
+    assertTrue(before.selected in before.skins)
+    assertFalse(before.skins.any { it.id == newSkin.id })
+
+    val after = reader.readSelection()
+    assertEquals(newSkin, after.selected)
+    assertTrue(after.selected in after.skins)
   }
 
   @Test
@@ -272,7 +309,7 @@ class BubbleSkinStoreBackupExportTest {
   fun `old builtin selections migrate and old single image backup keeps default size`() {
     listOf("builtin-blue-ball", "builtin-orange-crab").forEach { oldId ->
       preferences().edit().putString("selected_id", oldId).commit()
-      assertEquals(BubbleSkinStore.DEFAULT_SKIN_ID, store().selectedId())
+      assertEquals(BubbleSkinStore.DEFAULT_SKIN_ID, store().selected().id)
       val oldBackup = JSONObject().put("schemaVersion", 1).put("selectedId", oldId).put("items", JSONArray()).toString()
       store().restoreBackup(oldBackup)
       assertEquals(BubbleSkinStore.DEFAULT_SIZE_DP, store().selected().sizeDp)

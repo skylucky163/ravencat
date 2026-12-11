@@ -30,6 +30,12 @@ export async function replaceRegeneratedReplyInTransaction(
   const old = await messageRepository.listTurnMessagesInTransaction(transaction, sourceRunId);
   const existing = await findReplyVersionSet(transaction, sourceRunId);
   const setId = existing?.id ?? sourceRunId;
+  // 召唤位置由原回合在领取时固定，完整提交与中断封存都沿用同一个位置。
+  const timelineAnchor = await transaction.getFirstAsync<{ id: number; createdAt: string }>(
+    `SELECT a.id, a.created_at AS createdAt FROM chat_timeline_run_anchors a
+     JOIN conversation_turn_runs root ON root.run_id = ? AND root.kind = 'summon'
+     WHERE a.session_id = ? AND a.turn_run_id = ?`, [setId, sessionId, sourceRunId],
+  );
   if (!existing) await transaction.runAsync(`INSERT INTO chat_reply_version_sets
     (id, session_id, current_run_id, selected_version_id, locked) VALUES (?, ?, ?, ?, ?)`,
   [setId, sessionId, sourceRunId, sourceRunId, lock ? 1 : 0]);
@@ -38,11 +44,16 @@ export async function replaceRegeneratedReplyInTransaction(
     [runId, runId, setId]);
   // 已产生的业务卡片不属于可替换回复。
   const { mediaAssetCandidates } = await messageRepository.deleteMessagesWithMediaCandidatesInTransaction(
-    transaction, old.map(row => row.id), { preserveReplyVersions: true },
+    transaction, old.map(row => row.id), { replyVersions: 'preserve' },
   );
-  await transaction.runAsync('DELETE FROM chat_timeline_run_anchors WHERE session_id = ? AND turn_run_id = ?',
-    [sessionId, sourceRunId]);
-  return { setId, mediaAssetCandidates };
+  if (timelineAnchor) {
+    await transaction.runAsync('UPDATE chat_timeline_run_anchors SET turn_run_id = ? WHERE session_id = ? AND turn_run_id = ?',
+      [runId, sessionId, sourceRunId]);
+  } else {
+    await transaction.runAsync('DELETE FROM chat_timeline_run_anchors WHERE session_id = ? AND turn_run_id = ?',
+      [sessionId, sourceRunId]);
+  }
+  return { setId, mediaAssetCandidates, timelineAnchor: timelineAnchor ?? undefined };
 }
 
 /** 只封存已交付正文；消息成立不要求本轮执行成功，也不推进回复游标或补发通知。 */
@@ -69,7 +80,9 @@ export async function finalizeInterruptedTurnMessagesInTransaction(
        AND ((r.kind = 'summon' AND r.created_at > COALESCE(s.visible_after_at, '')) OR (r.kind <> 'summon' AND CASE WHEN r.kind = 'autonomous' THEN origin.id ELSE r.input_high_watermark END > COALESCE(s.visible_after_message_id, 0)))
        ${sessionId ? 'AND p.session_id = ?' : ''} ${runId ? 'AND p.run_id = ?' : ''}
        AND EXISTS (SELECT 1 FROM chat_turn_display_items i WHERE i.run_id = p.run_id
-         AND json_extract(i.shown_json, '$.kind') = 'assistant' AND length(trim(json_extract(i.shown_json, '$.text'))) > 0)
+         AND (json_extract(i.shown_json, '$.kind') = 'assistant'
+           OR json_extract(json_extract(i.shown_json, '$.metadataJson'), '$.blockedScheduleMessage') = 1)
+         AND length(trim(json_extract(i.shown_json, '$.text'))) > 0)
        AND EXISTS (SELECT 1 FROM chat_turn_display_items i WHERE i.run_id = p.run_id AND i.shown_json IS NOT NULL
          AND (i.message_id IS NULL OR json_extract(i.shown_json, '$.text') <> json_extract(i.snapshot_json, '$.text')))
      ORDER BY r.created_at, r.rowid`, [...(sessionId ? [sessionId] : []), ...(runId ? [runId] : [])]);
@@ -95,8 +108,8 @@ export async function finalizeInterruptedTurnMessagesInTransaction(
       const metadata = shown.metadataJson ? JSON.parse(shown.metadataJson) : {};
       const message: CreateMessageInput = {
         sessionId: run.session_id, agentId: owner!.agent_id, clientMessageId: row.identity,
-        text: shown.text, senderType: shown.kind === 'tool' ? 'system' : shown.kind, isMe: false,
-        isRead: row.is_read === 1, createdAt: shown.createdAt, time: shown.time, status: 'sent',
+        text: shown.text, senderType: shown.kind === 'tool' || metadata.blockedScheduleMessage ? 'system' : shown.kind, isMe: false,
+        isRead: row.is_read === 1 || metadata.blockedScheduleMessage === true, createdAt: shown.createdAt, time: shown.time, status: 'sent',
         apiMessageId: shown.apiMessageId, turnRunId: run.run_id, turnItemIndex: index + 1,
         timelineAnchor: { id: anchor!.id, createdAt: anchor!.created_at },
         logicalMessageId: `agent-timeline:${run.run_id}:step:${shown.stepIndex}`,

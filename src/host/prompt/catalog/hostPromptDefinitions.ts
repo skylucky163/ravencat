@@ -117,6 +117,15 @@ export const HOST_PROMPT_DEFINITIONS: PromptDefinitionDescriptor[] = [
     contentDescription: '按 aiConfig.agentId 查询；无身份或无未读时 omitted。', sourcePath: FACTORY_SOURCE,
   }),
   define({
+    id: 'context.mail_social_inbox', name: 'AI 未读来信', owner: 'mail',
+    description: '提供当前 AI 的未读来信 ID 和主题。',
+    category: 'context', supportedScenarios: ['chat.private_reply', 'chat.group_member_reply', 'ledger.reply'],
+    defaultSlot: 'dynamic_context', placement: 'system', protection: 'locked',
+    protectionReason: '只向当前收件 AI 的模型请求提供来信摘要。',
+    contentKind: 'provider', providerId: 'mail.social_inbox',
+    contentDescription: '按当前收件 AI 查询，未读为空时省略。', sourcePath: 'src/host/prompt/providers/HostPromptProviderRegistry.ts',
+  }),
+  define({
     id: 'context.assistant_nickname', name: '用户给你的昵称备注', owner: 'assistants',
     description: '当前角色的私有昵称；修改事件随聊天历史注入。', category: 'persona',
     supportedScenarios: [...PACK_SCENARIOS, 'call.post_user_hangup', 'together_listening.post_user_decline'],

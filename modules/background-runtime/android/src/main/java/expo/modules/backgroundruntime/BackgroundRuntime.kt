@@ -63,7 +63,6 @@ object BackgroundRuntime {
   internal fun destroyed(instance: RavenCatBackgroundService) {
     if (service === instance) {
       service = null
-      ApplicationExecutionHost.updatePresence()
     }
   }
 
@@ -77,9 +76,8 @@ object BackgroundRuntime {
     pending = null
     service?.stopForeground(Service.STOP_FOREGROUND_REMOVE)
     context.stopService(Intent(context, RavenCatBackgroundService::class.java))
-    // 只撤销通用保障；不会取消聊天、通话、日程或它们的执行锁。
+    // 只撤销常驻服务，应用执行身份和业务执行锁继续由各自所有者管理。
     service = null
-    ApplicationExecutionHost.updatePresence()
   }
 
   private fun preferences(context: Context) = context.getSharedPreferences("ravencat_background_runtime", Context.MODE_PRIVATE)

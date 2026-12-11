@@ -26,6 +26,7 @@ import {
   getMessageAttachments,
   getMessageSticker,
   getMessageReplyQuote,
+  parseMessageMetadata,
 } from '../../../messages/domain/chatMessageMetadata';
 import type { ChatVoiceRecordingState, ChatVoiceMessageReviewDraft, ReplyTarget } from '../components/chatTypes';
 import {
@@ -352,7 +353,7 @@ export function useChatSendFlow({
   }, []);
 
   const startVoiceRecording = useCallback(async () => {
-    if (!sessionId || !aiAssistant?.id || !aiRequestConfig) {
+    if (!sessionId || !aiRequestConfig?.id) {
       return false;
     }
     // starting 期间重复触发直接忽略，避免第二次 start 与第一次抢同一个 generation。
@@ -376,7 +377,6 @@ export function useChatSendFlow({
     try {
       const result = await startUserVoiceMessageRecording({
         sessionId,
-        assistantId: aiAssistant.id,
         aiConfig: aiRequestConfig,
         onProgress: (progress) => {
           // 音量与转写结果共享同一所有权，旧录音不得刷新新会话的反馈。
@@ -411,7 +411,7 @@ export function useChatSendFlow({
         voiceStartInFlightRef.current = false;
       }
     }
-  }, [aiAssistant?.id, aiRequestConfig, sessionId]);
+  }, [aiRequestConfig, sessionId]);
 
   /**
    * 结束录音并进入发送前校对。
@@ -564,6 +564,22 @@ export function useChatSendFlow({
       );
 
       try {
+        if (parseMessageMetadata(message)?.directBlockRejected) {
+          const { userMessages, userMessage, success, error } = await sendUserMessage({
+            sessionId, text: message.text, retryBlockedMessageId: messageId,
+          }, aiRequestConfig);
+          if (userMessage) {
+            setMessages(prev => {
+              const merged = messageTimeline.mergeMessages(prev.filter(item => item.id !== messageId), userMessages, 'append');
+              lastMessageIdRef.current = merged.lastMessageId;
+              return merged.messages;
+            });
+          } else {
+            markMessageFailed(messageId);
+          }
+          if (!success) setError(error);
+          return;
+        }
         const attachments = getMessageAttachments(message);
         const sticker = getMessageSticker(message);
         const releaseRetry = retainChatAttachmentDraftFiles(attachments);

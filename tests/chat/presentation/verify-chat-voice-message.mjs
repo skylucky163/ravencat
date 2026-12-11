@@ -206,9 +206,7 @@ function createSpeechMock({
         return {
           success: false,
           code: 'VOICE_STT_NOT_CONFIGURED',
-          rawError: '未配置',
           errorInfo: { message: '未配置可用的语音识别模型' },
-          retryable: false,
         };
       }
       return {
@@ -380,7 +378,6 @@ function loadUserVoiceModule({
 
 const baseParams = {
   sessionId: 'session-1',
-  assistantId: 'assistant-1',
   aiConfig: { id: 'ai-1' },
 };
 
@@ -407,7 +404,7 @@ await scenario('start 失败（STT 未配置）时不启动录音、无任何资
   assert.equal(deviceMock.__calls.recordingStart, 0, 'STT 未配置时不得开始录音');
 });
 
-await scenario('native stop reject 时：transcription 被 cancel、临时文件被清理、返回录音失败码', async () => {
+await scenario('原生停止录音失败时关闭一次转写会话并返回录音失败码', async () => {
   const deviceMock = createDeviceMock({ stopRejects: true });
   const speechMock = createSpeechMock();
   const { module, mediaMock } = loadUserVoiceModule({ device: deviceMock, speech: speechMock });
@@ -417,7 +414,7 @@ await scenario('native stop reject 时：transcription 被 cancel、临时文件
   const result = await session.finish();
   assert.equal(result.success, false);
   assert.equal(result.code, 'VOICE_RECORDING_FAILED');
-  assert.equal(speechMock.__calls.cancel >= 1, true, 'stop 失败必须关闭 transcription session');
+  assert.equal(speechMock.__calls.cancel, 1, '停止录音失败时应关闭一次转写会话');
   assert.equal(
     mediaMock.__created.length, 0, 'stop 失败不得进入 media 准备',
   );
@@ -428,9 +425,7 @@ await scenario('STT 失败时不创建 Chat message / MediaAsset', async () => {
     transcriptionResult: {
       success: false,
       code: 'VOICE_STT_EMPTY_TRANSCRIPT',
-      rawError: '空',
       errorInfo: { message: '没有识别到可发送的语音内容' },
-      retryable: false,
     },
   });
   const commitMock = createCommitMock();
@@ -1059,9 +1054,7 @@ await scenario('STT provider 不支持实时识别：明确失败、不启动 na
     startFailure: {
       success: false,
       code: 'VOICE_STT_CONFIGURATION_INVALID',
-      rawError: 'provider unsupported',
       errorInfo: { message: '当前 STT Provider 不支持语音消息录制' },
-      retryable: false,
     },
   });
   const { module: voiceModule, deviceMock } = loadUserVoiceModule({ speech: speechMock });
@@ -1343,7 +1336,7 @@ await scenario('starting 期间输入区提供录音准备反馈', () => {
 
 await scenario('真实 platform 录音入口按当前权限结果决定是否启动 native', async () => {
   const fixture = loadNativeVoiceModule();
-  const params = { onAudioChunk: () => undefined, onError: () => undefined };
+  const params = { onAudioChunk: () => undefined };
   fixture.permission = 'denied';
   assert.equal(await fixture.module.requestMicrophonePermission(), false);
   await assert.rejects(
@@ -1366,7 +1359,6 @@ await scenario('录音反馈来自实际 PCM：静音继续计时，音量随输
   const chunks = [];
   const session = await fixture.module.voiceRecordingPort.start({
     onAudioChunk: (chunk) => chunks.push(chunk),
-    onError: () => undefined,
     onProgress: (value) => progress.push(value),
   });
   const emit = (sample, sessionId = session.sessionId) => {
@@ -1590,42 +1582,14 @@ await scenario('实时 STT 配置拒绝缺失的腾讯凭证参数，允许明�
 });
 
 // ============================================================================
-// 4) Android native 录音清理契约（源码级，真机行为另列）
+// 4) Android 录音适配与 Chat 完成录音的行为契约
 // ============================================================================
-
-await scenario('Android stopRecording：writeWav 失败时删除 PCM 与 partial WAV，并进入合法终态', () => {
-  const source = read(
-    'modules/voice-message-audio/android/src/main/java/expo/modules/voicemessageaudio/VoiceMessageAudioModule.kt',
-  );
-  assert.ok(
-    /writeWav\(source, wavFile, recordingSampleRate, recordedBytes\)[\s\S]{0,400}catch/.test(source),
-    'writeWav 必须被 try/catch 包裹',
-  );
-  assert.ok(source.includes('wavFile.delete()'), 'partial WAV 必须删除');
-  assert.ok(
-    /recordingSessionId = null/.test(source),
-    'stopRecording 必须在清理前把 session state 收口',
-  );
-});
-
-await scenario('Android stop barrier：先翻转 recording 标志并 join 线程，之后才 release recorder', () => {
-  const source = read(
-    'modules/voice-message-audio/android/src/main/java/expo/modules/voicemessageaudio/VoiceMessageAudioModule.kt',
-  );
-  const stopBody = source.slice(source.indexOf('private fun stopRecording'));
-  const flagIndex = stopBody.indexOf('recording = false');
-  const joinIndex = stopBody.indexOf('recordingThread?.join');
-  const releaseIndex = stopBody.indexOf('activeRecorder?.release()');
-  assert.ok(flagIndex >= 0 && joinIndex > flagIndex, '必须先翻转标志再 join 录音线程');
-  assert.ok(releaseIndex > joinIndex, '必须 join 线程后才 release recorder');
-});
 
 await scenario('JS stop() 等待 native flush，保留最后的音频 chunk 后释放订阅', async () => {
   const fixture = loadNativeVoiceModule();
   const chunks = [];
   const session = await fixture.module.voiceRecordingPort.start({
     onAudioChunk: (chunk) => chunks.push([...new Uint8Array(chunk)]),
-    onError: () => undefined,
   });
   const stopping = session.stop();
   assert.deepEqual(fixture.removed, [], 'native stop 尚未完成时必须保留订阅');
@@ -1638,15 +1602,24 @@ await scenario('JS stop() 等待 native flush，保留最后的音频 chunk 后�
   assert.equal(fixture.listeners.size, 0);
 });
 
-await scenario('JS stop() 的 native 失败仍释放订阅并报告录音错误', async () => {
+await scenario('松手后原生采集失败，显示错误且不生成语音校对草稿', async () => {
   const fixture = loadNativeVoiceModule();
-  const session = await fixture.module.voiceRecordingPort.start({
-    onAudioChunk: () => undefined,
-    onError: () => undefined,
+  const { module: voiceModule, speechMock } = loadUserVoiceModule({ device: fixture.module });
+  const react = createReactStub();
+  const { deps } = createSendFlowDeps({ voiceModule });
+  const module = loadUseChatSendFlow({ react, voiceModule, deps });
+  const hook = module.useChatSendFlow(buildSendFlowParams());
+  assert.equal(await hook.startVoiceRecording(), true);
+  const finishing = hook.finishVoiceRecording();
+  fixture.listeners.get('onRecordingChunk')({ sessionId: 'rec-native', base64: 'AQI=' });
+  fixture.stopResult.reject(new Error('录音采集中断'));
+  assert.equal(await finishing, false);
+  assert.equal(readHookVoiceState(react).interactionError, '录音采集中断');
+  assert.equal(readHookVoiceState(react).reviewDraft, null);
+  assert.equal(readHookVoiceState(react).recordingState, 'idle');
+  assert.deepEqual(speechMock.__calls, {
+    accept: 1, finish: 0, cancel: 1, start: 1,
   });
-  const stopping = session.stop();
-  fixture.stopResult.reject(new Error('native stop failure'));
-  await assert.rejects(stopping, (error) => error.code === 'VOICE_RECORDING_FAILED');
   assert.equal(fixture.listeners.size, 0);
 });
 
@@ -1859,6 +1832,7 @@ function loadChatAgentTimelineModule() {
     '../application/AutonomousReplyContract': loadTypeScriptModule('src/features/chat/reply/application/AutonomousReplyContract.ts'),
     '@platform/ai': {},
     '@platform/agentRuntime': {},
+    '@shared/aiTools/mailToolNames': loadTypeScriptModule('src/shared/aiTools/mailToolNames.ts'),
     '@features/stickers': stickerModule,
     '../../messages/domain/ChatMessage': {},
     '../../messages/domain/AgentTimelineIdentity': {
@@ -1887,6 +1861,7 @@ function loadChatAgentTimelineModule() {
     './SendVoiceMessageTool': voiceToolModule,
     './SharedMomentSendIntent': sharedMomentIntent,
     './SendImageTool': { isImageSendIntent: () => false },
+    './ReplyToMessageIntent': loadTypeScriptModule('src/features/chat/reply/agent/ReplyToMessageIntent.ts'),
     '../../messages/domain/chatMessageMetadata': metadataModule,
   });
   return { timeline, createdAssets };

@@ -107,9 +107,6 @@ const sessionTimelineCacheUrl = transpileToModuleUrl(
 
 const timelineCacheModule = await import(sessionTimelineCacheUrl);
 
-const chatScreenTypesUrl = transpileToModuleUrl(read(
-  'src/features/chat/presentation/shell/chatScreenTypes.ts',
-));
 const orderingModuleUrl = transpileToModuleUrl(read(
   'src/shared/utils/conversationListOrdering.ts',
 ));
@@ -146,8 +143,7 @@ const preloadHookUrl = transpileToModuleUrl(
       `from '../messages/components/chatBottomAnchorExperiment'`,
       `from '${chatBottomAnchorUrl}'`,
     )
-    .replaceAll(`from './conversationPreloadCandidates'`, `from '${preloadCandidatesUrl}'`)
-    .replaceAll(`from './chatScreenTypes'`, `from '${chatScreenTypesUrl}'`),
+    .replaceAll(`from './conversationPreloadCandidates'`, `from '${preloadCandidatesUrl}'`),
 );
 const { useChatEntryPreload } = await import(preloadHookUrl);
 
@@ -225,7 +221,7 @@ function createSession(id, aiId) {
 }
 
 function createEntryHarness({ resolveResult, resolver } = {}) {
-  const captured = { currentAI: undefined, currentSession: undefined, subScreen: undefined, viewed: [] };
+  const captured = { currentAI: undefined, currentSession: undefined, viewed: [] };
   let resolveCount = 0;
   const resolveCalls = [];
   let loadCount = 0;
@@ -234,7 +230,6 @@ function createEntryHarness({ resolveResult, resolver } = {}) {
     currentAI: null,
     setCurrentAI: (ai) => { captured.currentAI = ai; },
     setCurrentSession: (session) => { captured.currentSession = session; },
-    setCurrentSubScreen: (screen) => { captured.subScreen = screen; },
     loadAIAssistants: async () => { loadCount += 1; return []; },
     removeAIAssistant: async () => {},
     resolveConversation: resolver ?? (async (ai) => {
@@ -511,7 +506,7 @@ function createPreloadHarness() {
   }));
 
   await preload.preloadConversationTimelines(batch);
-  env.pendingInteractions.splice(0).forEach((callback) => callback());
+  assert.equal(env.pendingInteractions.length, 0, '不足一批的候选不会安排第二层预热');
   await flushAsyncWork();
 
   assert.deepEqual(
@@ -519,6 +514,10 @@ function createPreloadHarness() {
     ['session_ok_1', 'session_fail_mid', 'session_ok_2'],
     '单条预热失败不得中断后续会话',
   );
+  env.failingSessions.delete('session_fail_mid');
+  await preload.preloadConversationTimelines([batch[1]]);
+  assert.equal(env.calls.at(-1).sessionId, 'session_fail_mid');
+  assert.ok(timelineCacheModule.getSessionTimelineCache('session_fail_mid'), '失败请求结束后可以重新预热');
 }
 
 // 缓存命中：已缓存的会话不得重复读库；并发预热同一会话只读一次。
@@ -544,8 +543,8 @@ function createPreloadHarness() {
     createdAt: '2026-01-01T00:00:00.000Z',
   };
 
-  const first = preload.warmConversationEntry(cachedCandidate);
-  const second = preload.warmConversationEntry(cachedCandidate);
+  const first = preload.preloadConversationTimelines([cachedCandidate]);
+  const second = preload.preloadConversationTimelines([cachedCandidate]);
   await Promise.all([first, second]);
 
   assert.deepEqual(env.calls, [], '缓存命中时必须跳过读库');
@@ -555,8 +554,8 @@ function createPreloadHarness() {
     id: 'ai_fresh',
     sessionId: 'session_fresh',
   };
-  const firstFresh = preload.warmConversationEntry(freshCandidate);
-  const secondFresh = preload.warmConversationEntry(freshCandidate);
+  const firstFresh = preload.preloadConversationTimelines([freshCandidate]);
+  const secondFresh = preload.preloadConversationTimelines([freshCandidate]);
   await Promise.all([firstFresh, secondFresh]);
 
   assert.deepEqual(
@@ -566,6 +565,65 @@ function createPreloadHarness() {
   );
 }
 
+
+// 失效后可以重读。同一会话的旧请求晚到时，不能回填缓存或撤销新请求。
+for (const clearAll of [false, true]) {
+  const env = createPreloadEnv();
+  const preload = createPreloadHarness();
+  const [candidate] = preloadCandidatesModule.buildConversationPreloadCandidates({
+    aiList: [createAssistant(clearAll ? 'invalidate_all' : 'invalidate_one')],
+  });
+  const older = Promise.withResolvers();
+  const newer = Promise.withResolvers();
+  let reads = 0;
+  env.openTimeline = () => (++reads === 1 ? older.promise : newer.promise);
+
+  const oldRound = preload.preloadConversationTimelines([candidate]);
+  await flushAsyncWork();
+  timelineCacheModule.clearSessionTimelineCache(clearAll ? undefined : candidate.sessionId);
+  const newRound = preload.preloadConversationTimelines([candidate]);
+  await flushAsyncWork();
+
+  older.resolve({ success: true, messages: [{ id: 41 }], hasMore: false, nextCursor: null });
+  await oldRound;
+  assert.equal(timelineCacheModule.getSessionTimelineCache(candidate.sessionId), null, '失效前读到的窗口不能回填');
+
+  const joinedRound = preload.preloadConversationTimelines([candidate]);
+  await flushAsyncWork();
+  assert.equal(reads, 2, '失效后只发起一次新读取，旧请求结束后仍能合并到新请求');
+  newer.resolve({ success: true, messages: [{ id: 42 }], hasMore: false, nextCursor: null });
+  await Promise.all([newRound, joinedRound]);
+  assert.equal(timelineCacheModule.getSessionTimelineCache(candidate.sessionId).lastMessageId, 42);
+}
+
+// 前台写入已经为首屏提供窗口，后续预热立即命中，旧读取晚到也不能覆盖它。
+{
+  const env = createPreloadEnv();
+  const preload = createPreloadHarness();
+  const [candidate] = preloadCandidatesModule.buildConversationPreloadCandidates({
+    aiList: [createAssistant('foreground_window')],
+  });
+  const older = Promise.withResolvers();
+  env.openTimeline = () => older.promise;
+
+  const oldRound = preload.preloadConversationTimelines([candidate]);
+  await flushAsyncWork();
+  timelineCacheModule.setSessionTimelineCache({
+    sessionId: candidate.sessionId,
+    messages: [{ id: 42 }],
+    hasMore: false,
+    nextCursor: null,
+    lastMessageId: 42,
+  });
+  let newerRoundFinished = false;
+  const newRound = preload.preloadConversationTimelines([candidate]).then(() => { newerRoundFinished = true; });
+  await flushAsyncWork();
+  assert.equal(newerRoundFinished, true, '已有前台窗口时不等待旧的后台读取');
+
+  older.resolve({ success: true, messages: [{ id: 41 }], hasMore: false, nextCursor: null });
+  await Promise.all([oldRound, newRound]);
+  assert.equal(timelineCacheModule.getSessionTimelineCache(candidate.sessionId).lastMessageId, 42, '旧预热不得覆盖前台窗口');
+}
 
 // ============================================================================
 // I：热点集合变化后开新一轮预热，但已缓存的候选不得重复读 SQLite
@@ -684,7 +742,7 @@ function createPreloadHarness() {
   );
 
   // 根因：不判 invalid 的话，旧 cache 会把这一轮预热短路成「什么都没刷新」。
-  await preload.warmConversationEntry(advancedStale);
+  await preload.preloadConversationTimelines([advancedStale]);
   assert.equal(
     Array.from(env.calls).length,
     0,

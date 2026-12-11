@@ -14,7 +14,7 @@ Repository 是 ACL 真值，Tool、Prompt 和 UI 不复制规则：
 | selected | allow list，至少一个合法 agentId |
 | all_except | deny list，空名单规范化为 all |
 
-Application 在边界校验身份、去重和 audience；AI 作者始终可看自己内容，用户可看 AI 内容。AI 查询、点赞、评论、reply 和删除都受所属权限；删除还要求 ownership。发布后 audience 不可编辑。
+Application 在边界校验身份、去重和 audience；AI 作者始终可看自己内容，用户可看 AI 内容。AI 查询、点赞、评论、回复和删除都受原帖可见范围约束，删除还要求作者身份。作者可以编辑正文、图片与可见范围，用户还可编辑地点。缩小可见范围会在同一事务内清理失去权限的未读投递，扩大范围后可查询原帖。
 
 ## 2. Canonical 写入与 Timeline
 
@@ -75,7 +75,7 @@ AI 的发布、查询、详情、评论/reply、like/unlike 与删除通过唯�
 
 Moment 事件只进入 Inbox。AI 在正常获授权的 Chat/AI 日程执行机会中决定是否读取、互动，不恢复随机 participant、XML 行为协议、独立 Moments 模型 run 或 Moment→Chat 主动私聊旁路。
 
-AI 发布工具 `aiCreateMoment` 接受可选 `mediaAssetIds`，按传入顺序最多引用 9 张已有图片；省略或空数组仍发布纯文字，正文必填。Application 校验 ID、重复和数量，并通过 Media resolver 确认文件可用及图片类型；不接受路径或 URL。图片引用与 Moment、audience、Inbox 同事务提交，提交后复用用户发布的 one-shot 分析，分析失败不撤回发布。图片来源沿用已有消息、下载与生图能力，不另建 Moments 图片库；定位仍不提供 AI 入口。Ambient Wake、创建后 audience 编辑与历史编辑不属于当前能力。
+AI 发布工具 `aiCreateMoment` 接受可选 `mediaAssetIds`，按传入顺序最多引用 9 张已有图片；省略或空数组仍发布纯文字，正文必填。Application 校验 ID、重复和数量，并通过 Media resolver 确认文件可用及图片类型；不接受路径或 URL。图片引用与 Moment、audience、Inbox 同事务提交，提交后复用用户发布的 one-shot 分析，分析失败不撤回发布。图片来源沿用已有消息、下载与生图能力，不另建 Moments 图片库。AI 编辑自己的已发时刻使用 `aiEditOwnMoment`，可替换正文、图片和可见范围，地点仍由用户侧编辑入口管理。
 
 ## 7. 升级、验收与长期不变量
 

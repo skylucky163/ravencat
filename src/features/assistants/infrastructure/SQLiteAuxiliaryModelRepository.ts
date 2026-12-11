@@ -32,6 +32,7 @@ interface AuxiliaryModelConfigRow {
   temperature: number | null;
   top_p: number | null;
   max_tokens: number | null;
+  max_tokens_field: AuxiliaryModelConfig['maxTokensField'];
   metadata_json: string | null;
   created_at: string;
   updated_at: string;
@@ -81,9 +82,9 @@ export class AuxiliaryModelRepository implements IAuxiliaryModelRepository {
         : null;
       await transaction.runAsync(
         `INSERT INTO auxiliary_model_configs (
-           id, capability_kind, name, base_url, api_key, model, temperature, top_p, max_tokens,
+           id, capability_kind, name, base_url, api_key, model, temperature, top_p, max_tokens, max_tokens_field,
            metadata_json, created_at, updated_at, service_config_id
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id,
           input.capabilityKind,
@@ -94,6 +95,7 @@ export class AuxiliaryModelRepository implements IAuxiliaryModelRepository {
           input.temperature ?? null,
           input.topP ?? null,
           input.maxTokens ?? null,
+          input.maxTokensField ?? null,
           serviceConfigId ? withoutServiceCredentials(input.metadataJson ?? null) : input.metadataJson ?? null,
           now,
           now,
@@ -121,7 +123,7 @@ export class AuxiliaryModelRepository implements IAuxiliaryModelRepository {
   async updateModelConfig(id: string, input: UpdateAuxiliaryModelConfigInput): Promise<AuxiliaryModelConfig> {
     const db = databaseCoordinator.openTaskExecutor({ name: 'assistants.updateModelConfig', feature: 'assistants', priority: 'runtime' });
     const { updated, initialized } = await db.withExclusiveTransactionAsync(async transaction => {
-      const columns = { name: 'name', capabilityKind: 'capability_kind', model: 'model', temperature: 'temperature', topP: 'top_p', maxTokens: 'max_tokens' } as const;
+      const columns = { name: 'name', capabilityKind: 'capability_kind', model: 'model', temperature: 'temperature', topP: 'top_p', maxTokens: 'max_tokens', maxTokensField: 'max_tokens_field' } as const;
       const fields: string[] = [], values: (string | number | null)[] = [];
       for (const key of Object.keys(columns) as (keyof typeof columns)[]) {
         if (input[key] !== undefined) { fields.push(`${columns[key]} = ?`); values.push(input[key]); }
@@ -178,6 +180,7 @@ export class AuxiliaryModelRepository implements IAuxiliaryModelRepository {
       temperature: row.temperature,
       topP: row.top_p,
       maxTokens: row.max_tokens,
+      maxTokensField: row.max_tokens_field,
       metadataJson: service ? withServiceCredentials(row.metadata_json, service) : row.metadata_json,
       createdAt: row.created_at,
       updatedAt: row.updated_at,

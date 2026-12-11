@@ -60,14 +60,14 @@ export class CompleteModelTurnAdapter {
   }
 }
 
-function assertSuccessfulResponse(response: ChatResponse): void {
+export function assertSuccessfulResponse(response: ChatResponse): void {
   if (response.success) {
     return;
   }
   if (!response.error) {
     throw new Error('Model provider returned an unsuccessful response without an error');
   }
-  throw new Error(response.error);
+  throw Object.assign(new Error(response.error), { parameterRejected: response.parameterRejected });
 }
 
 function toModelToolCall(toolCall: ToolCall, index: number): ModelToolCall {

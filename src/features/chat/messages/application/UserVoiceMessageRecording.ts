@@ -88,14 +88,13 @@ export async function prepareUserVoiceMessageRecording(): Promise<UserVoiceRecor
 
 export async function startUserVoiceMessageRecording(params: {
   sessionId: string;
-  assistantId: string;
   aiConfig: AIReplyConfig;
   onProgress?: (progress: VoiceRecordingProgress) => void;
 }): Promise<
   UserVoiceMessageRecording
   | Extract<UserVoiceMessageResult, { success: false }>
 > {
-  const transcription = await startVoiceMessageTranscription({ assistantId: params.assistantId });
+  const transcription = await startVoiceMessageTranscription();
   if ('success' in transcription) {
     return {
       success: false,
@@ -104,12 +103,10 @@ export async function startUserVoiceMessageRecording(params: {
     };
   }
 
-  let recordingFailure: VoiceRecordingError | null = null;
   let recording: VoiceRecordingSession;
   try {
     recording = await voiceRecordingPort.start({
       onAudioChunk: (chunk) => transcription.acceptAudioChunk(chunk),
-      onError: (error) => { recordingFailure = error; },
       onProgress: params.onProgress,
     });
   } catch (error) {
@@ -130,14 +127,8 @@ export async function startUserVoiceMessageRecording(params: {
         return { success: false, code: 'VOICE_RECORDING_FAILED', message: '录音已经结束' };
       }
       active = false;
-      if (recordingFailure) {
-        await Promise.all([recording.cancel(), transcription.cancel()]);
-        return { success: false, code: recordingFailure.code, message: recordingFailure.message };
-      }
 
-      // recording.stop() 本身也可能失败（native stop/WAV materialization）。它必须在
-      // try 内执行：一旦 reject，finally 仍负责删除临时录音与 transcription session，
-      // 不能把清理留在 stop 之后。
+      // 原生停止失败时也要关闭转写会话；取得 WAV 后才由这里负责文件清理。
       let recordedUri: string | null = null;
       try {
         let recorded: Awaited<ReturnType<VoiceRecordingSession['stop']>>;
@@ -145,7 +136,6 @@ export async function startUserVoiceMessageRecording(params: {
           recorded = await recording.stop();
           recordedUri = recorded.uri;
         } catch (error) {
-          await transcription.cancel().catch(() => undefined);
           const failure = error as VoiceRecordingError;
           return {
             success: false,
@@ -155,7 +145,6 @@ export async function startUserVoiceMessageRecording(params: {
         }
 
         if (recorded.durationMs < 300) {
-          await transcription.cancel().catch(() => undefined);
           return { success: false, code: 'VOICE_RECORDING_TOO_SHORT', message: '录音时间太短，请重新录制' };
         }
         const transcribed = await transcription.finish();

@@ -51,7 +51,9 @@ mocks.set('@features/companion', { loadAIScheduleContext: async () => '' });
 const metadata = load('src/features/chat/messages/domain/chatMessageMetadata.ts');
 const { projectChatContextMessage } = load('src/features/chat/summary/domain/ChatContext.ts');
 const { buildConversationTimeline } = load('src/features/chat/summary/domain/ChatSummaryTimeline.ts');
-mocks.set('@features/chat', { ...metadata, ...load('src/features/chat/messages/domain/ChatCodeBlock.ts'), getChatBackgroundContexts: async () => [], getChatInterruptedTurnContext: async () => [], getChatSummaryContext: async (_conversation, protectedIds = []) => ({
+mocks.set('@features/chat', { ...metadata, ...load('src/features/chat/messages/domain/ChatCodeBlock.ts'),
+  hasChatSummaryFixedStart: load('src/features/chat/summary/domain/ChatSummaryRepository.ts').hasChatSummaryFixedStart,
+  getChatBackgroundContexts: async () => [], getChatInterruptedTurnContext: async () => [], getChatSummaryContext: async (_conversation, protectedIds = []) => ({
   segments, pendingCalls, raw: remaining.filter((item) => !protectedIds.includes(item.messageId)),
   settings: summarySettings, contextSegments: summarySettings.injectEnabled ? contextSegments ?? segments : [],
   timeline: buildConversationTimeline(remaining.filter((item) => !protectedIds.includes(item.messageId)), pendingCalls),
@@ -106,6 +108,19 @@ assert.ok(summarized.systemPrompt.includes('Asia/Shanghai'));
 segments = [...segments, { ...segments[0], content: '摘要第二段' }];
 const appended = await assembler.assembleChatPromptPack(params);
 assert.ok(appended.systemPrompt.startsWith(summarized.systemPrompt), '追加摘要必须保留旧摘要的字节前缀');
+const letter = '这是本轮新邮件';
+const mailPack = await assembler.assembleChatPromptPack({ ...params, currentInput: letter, runtimeContext: {
+  ...params.runtimeContext, triggerSource: 'mail', forceAppendUserText: true,
+  mail: { history: [{ role: 'assistant', content: '历史回信' }], userBlockedAssistant: true, assistantBlockedUser: true },
+} });
+assert.equal(mailPack.stableSystemPrompt, appended.stableSystemPrompt, '邮件的通道与拉黑信息不得改写人设前缀');
+assert.equal(mailPack.systemPrompt, appended.systemPrompt, '相同已送达历史与工具配置复用摘要前缀');
+assert.ok(mailPack.recentMessages.some(message => message.content === '原文 21'), '邮件回合保留普通私聊的原文');
+assert.deepEqual(mailPack.recentMessages.at(-1), { role: 'assistant', content: '历史回信' });
+assert.deepEqual(mailPack.modelMessages.at(-1), { role: 'user', content: letter });
+assert.match(mailPack.dynamicSystemPrompt, /应用内邮箱/);
+assert.match(mailPack.dynamicSystemPrompt, /用户目前拉黑了你/);
+assert.match(mailPack.dynamicSystemPrompt, /你目前拉黑了用户/);
 // 跨会话背景不变时，新增本会话摘要也必须保留完整的前置 system。
 const defaultBackgroundReader = mocks.get('@features/chat').getChatBackgroundContexts;
 const appendedSegments = segments;
@@ -122,6 +137,23 @@ assert.ok(withBackgroundSummary.systemPrompt.indexOf('群里的稳定背景') < 
 segments = appendedSegments;
 const withBackgroundAppend = await assembler.assembleChatPromptPack(params);
 assert.ok(withBackgroundAppend.systemPrompt.startsWith(withBackgroundSummary.systemPrompt), '跨会话背景不能挡在新增摘要之后');
+Object.assign(mocks.get('@features/chat'), load('src/features/chat/reply/application/AutonomousReplyContract.ts'));
+const { buildAIScheduleTriggerBlocks } = load('src/features/companion/application/CompanionPromptBlocks.ts');
+const autonomousParams = { ...params, currentInput: '', additionalBlocks: buildAIScheduleTriggerBlocks({
+  scheduleId: 'schedule', remindAt: '2026-10-04T04:00:00Z', triggeredAt: '2026-10-04T04:00:00Z',
+  summary: '日程摘要', details: '', sourceExcerpt: null, triggerKind: 'scheduled', recurrence: null,
+  unanswered: [], followUpEnabled: false, followUpIntervalMinutes: 10,
+}), runtimeContext: {
+  inputSource: 'application', triggerSource: 'raven_cat_ai_schedule',
+} };
+const autonomousPack = await assembler.assembleChatPromptPack(autonomousParams);
+const blockedAutonomousPack = await assembler.assembleChatPromptPack({ ...autonomousParams, runtimeContext: {
+  ...autonomousParams.runtimeContext, privateChatBlockNotice: '你已拉黑用户。本轮的私聊正文不会投递。',
+} });
+assert.match(autonomousPack.systemPrompt, /群里的稳定背景/);
+assert.equal(blockedAutonomousPack.systemPrompt, autonomousPack.systemPrompt);
+assert.deepEqual(blockedAutonomousPack.recentMessages, autonomousPack.recentMessages);
+assert.match(blockedAutonomousPack.dynamicSystemPrompt, /你已拉黑用户/);
 mocks.get('@features/chat').getChatBackgroundContexts = defaultBackgroundReader;
 // 待总结通话与聊天共用完整上下文；通话状态只追加到动态后缀。
 const callInfo = { callId: 'finished-call', mediaMode: 'video', direction: 'outgoing',

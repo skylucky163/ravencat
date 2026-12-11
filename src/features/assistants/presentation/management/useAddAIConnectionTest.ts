@@ -3,14 +3,12 @@
 import { showAppDialog } from '@shared/ui';
 import { useState, useCallback } from 'react';
 
-import { runConnectionTestByConfig } from './sharedModelConfig';
-import type { ConnectionTestOptions } from '@platform/ai';
+import { runConnectionTestByConfig } from '../../application/AIModelService';
 
 interface UseAddAIConnectionTestOptions {
   apiBaseUrl: string;
   apiKey: string;
   selectedModel: string;
-  requestOptions?: ConnectionTestOptions;
 }
 
 interface UseAddAIConnectionTestResult {
@@ -24,7 +22,6 @@ export default function useAddAIConnectionTest({
   apiBaseUrl,
   apiKey,
   selectedModel,
-  requestOptions,
 }: UseAddAIConnectionTestOptions): UseAddAIConnectionTestResult {
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<'success' | 'error' | null>(null);
@@ -46,7 +43,7 @@ export default function useAddAIConnectionTest({
         apiBaseUrl,
         apiKey,
         selectedModel,
-        requestOptions: requestOptions ?? { skipParams: true },
+        requestOptions: { skipParams: true },
       });
 
       if (result.success) {
@@ -65,7 +62,7 @@ export default function useAddAIConnectionTest({
     } finally {
       setIsTesting(false);
     }
-  }, [apiBaseUrl, apiKey, selectedModel, requestOptions, resetConnectionTest]);
+  }, [apiBaseUrl, apiKey, selectedModel, resetConnectionTest]);
 
   return {
     isTesting,

@@ -31,13 +31,15 @@ async function read(db: DatabaseTransactionExecutor): Promise<SearchSettings> {
 export const sqliteSearchSettingsRepository: SearchSettingsRepository = {
   read: () => executor('read').withExclusiveTransactionAsync(read),
   change: change => executor('change').withExclusiveTransactionAsync(async db => {
-    const next = changeSearchSettings(await read(db), change);
+    const current = await read(db);
+    const next = changeSearchSettings(current, change);
     await db.runAsync(`UPDATE web_search_settings SET revision = ?, default_engine = ?, custom_configured = ?, allow_advanced = ?, connection_mode = ? WHERE id = 1`,
       [next.revision, next.defaultEngine, next.customConfigured ? 1 : 0, next.allowAdvanced ? 1 : 0, next.connectionMode]);
-    for (const source of next.sources) {
+    for (const [index, source] of next.sources.entries()) {
+      const previous = current.sources[index];
+      if (source.enabled === previous.enabled && source.credentialRef === previous.credentialRef) continue;
       await db.runAsync('UPDATE web_search_sources SET enabled = ?, credential_ref = ? WHERE engine = ?',
         [source.enabled ? 1 : 0, source.credentialRef, source.engine]);
     }
-    return next;
   }),
 };

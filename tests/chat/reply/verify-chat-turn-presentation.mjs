@@ -51,12 +51,15 @@ try {
   database = new DatabaseSync(filename);
   database.exec(`PRAGMA foreign_keys = ON;
     CREATE TABLE chat_conversations(id TEXT PRIMARY KEY);
-    CREATE TABLE sessions(id TEXT PRIMARY KEY, visible_after_message_id INTEGER, visible_after_at TEXT);
+    CREATE TABLE ai_assistants(id TEXT PRIMARY KEY);
+    INSERT INTO ai_assistants VALUES ('ai'), ('other-ai');
+    ${SCHEMAS.sessions}
     CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id TEXT, client_message_id TEXT, created_at TEXT);
     ${SCHEMAS.conversationTurnRuns}
     ${SCHEMAS.conversationTurnState}
     ${SCHEMAS.chatSummary}
-    INSERT INTO chat_conversations VALUES ('s'); INSERT INTO sessions VALUES ('s', 0, NULL);
+    INSERT INTO chat_conversations VALUES ('s');
+    INSERT INTO sessions(id,ai_assistant_id,name,created_at,updated_at,visible_after_message_id) VALUES ('s','ai','会话','','',0);
     INSERT INTO conversation_turn_runs(run_id,session_id,kind,status,revision_at_claim,input_high_watermark,reply_cursor_at_claim,created_at)
       VALUES ('r', 's', 'user_reply', 'active', 2, 10, 0, '2026-10-15');
     INSERT INTO conversation_turn_state(session_id,active_run_id,revision,updated_at) VALUES ('s', 'r', 2, '2026-10-15');`);
@@ -102,7 +105,8 @@ try {
   assert.equal(database.prepare("SELECT state FROM chat_turn_presentations WHERE run_id = 'r'").get().state, 'completed');
   assert.equal(await repository.publishMessage(11), null, '终态后的迟到发布不能取得新资格');
   // client identity 的消息归属包含会话，其他会话的同名来源不能改变历史窗口或清空边界。
-  database.exec(`INSERT INTO chat_conversations VALUES ('other'); INSERT INTO sessions VALUES ('other', 0, NULL);
+  database.exec(`INSERT INTO chat_conversations VALUES ('other');
+    INSERT INTO sessions(id,ai_assistant_id,name,created_at,updated_at,visible_after_message_id) VALUES ('other','other-ai','其他会话','','',0);
     INSERT INTO conversation_turn_runs(run_id,session_id,status,revision_at_claim,input_high_watermark,reply_cursor_at_claim,created_at,kind)
       VALUES ('autonomous', 's', 'failed', 2, 0, 0, '2026-10-16', 'autonomous');
     INSERT INTO chat_turn_presentations(run_id,session_id,state,updated_at)

@@ -309,6 +309,10 @@ class RavenCatCompanionExecutionHostTest {
     val status = RavenCatCompanionWakeStore.status(context)
     assertEquals("START_REJECTED", status.lastExecutionOutcome)
     assertEquals("wake-diagnostics", status.lastExecutionDeliveryEventId)
+    val terminal = RavenCatCompanionWakeStore.scheduleDiagnostics(context)
+      .single { it["stage"] == "HOST_FINISHED" }
+    assertEquals("wake-diagnostics", terminal["deliveryEventId"])
+    assertEquals("START_REJECTED;foregroundRunning=false", terminal["outcome"])
     assertTrue(status.lastExecutionAtEpochMs > 0L)
     // 应用持续后台运行关闭：收口真值必须如实记录为「未建立」。
     assertFalse(status.lastExecutionForegroundRunning)

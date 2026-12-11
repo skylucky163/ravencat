@@ -297,6 +297,7 @@ const MediaViewer = load('src/features/moments/presentation/MomentMediaViewerMod
     ImageViewerModal: ({ footer }) => (footer ? footer(0) : null),
   },
   '@features/media': { resolveMediaAsset: async mediaAssetId => ({ localUri: `file://${mediaAssetId}` }) },
+  '../application/MomentMediaAnalysis': { MAX_MOMENT_MEDIA_ANALYSIS_LENGTH: 4000 },
   '../presentationFacade': {
     retryMomentMediaAnalysis: async id => { mediaManagementCalls.push(['retry', id]); return { success: true }; },
     saveMomentMediaAnalysis: async (id, text) => { mediaManagementCalls.push(['save', id, text]); },

@@ -16,7 +16,6 @@ interface ContextWindowFieldMeta {
 // 单聊场景读取：当前单聊 + 已参加群。群聊场景读取：当前群聊 + 这位 AI 的单聊 + 其他群。
 const SINGLE_CHAT_FIELDS: ContextWindowFieldMeta[] = [
   { field: 'privatePrimary', label: '当前单聊消息注入', description: '和这位 AI 单聊时使用' },
-  { field: 'groupSecondary', label: '其他群聊消息注入', description: '单聊时带入已参加的群 · 0 为不带入' },
 ];
 
 const GROUP_CHAT_FIELDS: ContextWindowFieldMeta[] = [
@@ -73,16 +72,8 @@ export default function ContextWindowSection({ values, onChange, onBlur, errors 
       {SINGLE_CHAT_FIELDS.map(renderField)}
       <Text style={styles.sectionLabel}>群聊</Text>
       {GROUP_CHAT_FIELDS.map(renderField)}
-      {/* 与单聊场景是同一个值，这里只回显，避免两处输入框互相拉扯。 */}
-      <View style={styles.contextLimitField}>
-        <View style={styles.contextLimitRow}>
-          <View style={styles.rowCopy}>
-            <Text style={styles.rowTitle}>其他群聊消息注入</Text>
-            <Text style={styles.rowDescription}>群聊时带入其他已参加的群 · 与单聊场景共用</Text>
-          </View>
-          <Text style={styles.sharedValue}>{values.groupSecondary} 条</Text>
-        </View>
-      </View>
+      <Text style={styles.sectionLabel}>单聊与群聊共用</Text>
+      {renderField({ field: 'groupSecondary', label: '其他群聊消息注入', description: '按每个群计数 · 0 为不带入' })}
       {children}
     </ThemedSurface>
   );

@@ -288,7 +288,7 @@ const { default: AssetForm } = load('src/features/assistants/presentation/auxili
   '@platform/ai/imageGenerationConfig': configuration,
   '../management/AIModelSettings/MaxTokensSection': { default: 'MaxTokens' },
   '../management/AIModelSettings/styles': { createModelSettingsStyles: () => ({ section: {}, contentContainer: {} }) },
-  '../management/sharedModelConfig': { fetchModelsWithConfig: async () => { discoveries++; return { models: [] }; } },
+  '../../application/AIModelService': { fetchModelsWithConfig: async () => { discoveries++; return { models: [] }; } },
   '@shared/ui/useAutoSaveDraft': {
     useAutoSaveDraft: ({ initial, parse, save, enabled }) => {
       const [editor] = React.useState(() => new AutoSaveDraftEditor(initial, parse, save));

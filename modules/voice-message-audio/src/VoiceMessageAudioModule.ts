@@ -9,7 +9,6 @@ export type VoiceRecordingChunkEvent = {
   chunkIndex: number;
 };
 
-export type VoiceRecordingErrorEvent = { sessionId: string; message: string };
 export type VoiceRecordingResult = {
   sessionId: string;
   uri: string;
@@ -26,7 +25,6 @@ export type VoiceAudioSubscription = { remove(): void };
 
 type VoiceMessageAudioEvents = {
   onRecordingChunk: (event: VoiceRecordingChunkEvent) => void;
-  onRecordingError: (event: VoiceRecordingErrorEvent) => void;
   onPlaybackStarted: (event: VoicePlaybackEvent) => void;
   onPlaybackProgress: (event: VoicePlaybackEvent) => void;
   onPlaybackEnded: (event: VoicePlaybackEvent) => void;

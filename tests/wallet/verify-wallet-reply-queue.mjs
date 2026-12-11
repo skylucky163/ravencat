@@ -72,6 +72,12 @@ assert.equal(triggered.success, true);
 assert.equal((triggerRequest.triggerData.match(/历史餐饮[(（]历史午餐[)）]/g) ?? []).length, 1,
   '同一笔历史账目在回复资料中只能出现一次');
 assert.ok(triggerRequest.triggerData.includes('1. 支出 餐饮 ¥42.00'), '本批次账目保持原有详细投影');
+const silentLedgerReply = await triggerLedgerAIReply({ aiProfile: ai, newRecords: [currentRecord] }, {
+  hostRepository: { cleanupExpiredBlocks: async () => {}, isAIBlocked: async () => ({ isBlocked: false }) },
+  ledgerRepository: repository,
+  chatReplyGateway: { generateReply: async () => ({ sessionId: 'session', text: null, error: null }) },
+});
+assert.deepEqual(silentLedgerReply, { success: true, error: null }, '模型主动静默是记账回复成功终态');
 
 await enqueue(deleted);
 fire(); await setImmediate(); assert.equal(calls.length, 1, '全部账目已删除时不启动回复');

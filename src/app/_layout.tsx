@@ -54,6 +54,9 @@ export default function RootLayout() {
           <Stack.Screen name="assistants/[aiId]/chat-settings" dangerouslySingular />
           <Stack.Screen name="assistants/[aiId]/context-settings" dangerouslySingular />
           <Stack.Screen name="favorites" />
+          <Stack.Screen name="mail/index" />
+          <Stack.Screen name="mail/compose" />
+          <Stack.Screen name="mail/[threadId]" dangerouslySingular />
           <Stack.Screen name="profile/[field]" />
           <Stack.Screen name="moments/publish" />
           <Stack.Screen name="moments/edit" />

@@ -17,13 +17,13 @@ import {
   consumePendingNotificationResponses as consumeNativePendingResponses,
   getNotificationDiagnostics as getNativeNotificationDiagnostics,
   getNotificationPermissionStatus,
-  openFullScreenIntentSettings as openNativeFullScreenIntentSettings,
   openIncomingCallNotificationSettings as openNativeIncomingCallNotificationSettings,
   postConversationNotification,
   postIncomingCallNotification,
   upsertTogetherListeningPresentation as upsertNativeTogetherListeningPresentation,
   requestNotificationPermission as requestNativeNotificationPermission,
   type NativeNotificationDiagnostics,
+  type NativeNotificationPostResult,
   type NativeTogetherListeningPresentationResult,
   type PostTogetherListeningPresentationRequest,
 } from '../../../modules/kimiphone-notifications';
@@ -40,6 +40,8 @@ import {
   type SendAIIncomingCallNotificationParams,
   type SendAIMessageNotificationParams,
 } from './notificationPayload';
+
+export { getIncomingCallUnavailableReason } from '../../../modules/kimiphone-notifications';
 
 type NotificationSubscription = {
   remove: () => void;
@@ -128,7 +130,7 @@ export async function sendAIMessageNotification(
 
 export async function sendAIIncomingCallNotification(
   params: SendAIIncomingCallNotificationParams
-): Promise<boolean> {
+): Promise<NativeNotificationPostResult> {
   const displayId = `kimiphone-call-${params.callId}`;
   try {
     const result = await postIncomingCallNotification({
@@ -146,10 +148,10 @@ export async function sendAIIncomingCallNotification(
     if (!result.posted) {
       console.warn('[Notification] Android 原生来电通知未发送。', result);
     }
-    return result.posted;
+    return result;
   } catch (error) {
     console.warn('[Notification] Android 原生来电通知发送失败。', error);
-    return false;
+    return { status: 'failed', posted: false, displayId };
   }
 }
 
@@ -206,14 +208,9 @@ export function getNotificationDiagnostics(
   return getNativeNotificationDiagnostics(scopeKey || null);
 }
 
-/** 显式用户操作入口：Android 14+ 打开 FSI 系统授权页；不得在启动时自动调用。 */
-export function openFullScreenIntentSettings(): Promise<boolean> {
-  return openNativeFullScreenIntentSettings();
-}
-
-/** 显式用户操作入口：打开来电 Channel 系统通知设置页（检查 OEM 锁屏/悬浮通知开关）；不得自动调用。 */
-export function openIncomingCallNotificationSettings(): Promise<boolean> {
-  return openNativeIncomingCallNotificationSettings();
+/** 显式用户操作，打开来电铃振或横幅的系统通道设置。 */
+export function openIncomingCallNotificationSettings(banner = false): Promise<boolean> {
+  return openNativeIncomingCallNotificationSettings(banner);
 }
 
 /** 恢复出厂：取消全部已展示通知并清空原生通知状态（不删 Channel、不改权限）。 */

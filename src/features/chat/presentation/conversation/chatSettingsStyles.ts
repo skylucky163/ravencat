@@ -45,7 +45,6 @@ export const createStyles = (theme: PresentationTheme) => {
       textAlignVertical: 'center',
     },
     unit: { color: theme.colors.text.tertiary, fontSize: 12 },
-    sharedValue: { color: theme.colors.text.secondary, fontSize: 14 },
     disabled: { opacity: 0.45 },
     contextLimitError: { color: theme.colors.feedback.error, fontSize: 13, marginTop: theme.spacing.xs },
     fixedPreview: {

@@ -7,11 +7,10 @@ import type {
   ToolContextParams,
   PrepareHostModelRun,
 } from '@shared/aiTools';
+import type { LocalImageInspection, VisionImageReadResult } from '@platform/device';
 import type {
   AgentRunModelGateway,
   AgentRunResult,
-  AgentRunTerminalResult,
-  AgentRuntimeCancelRequest,
   AgentRuntimeRequest,
 } from '@platform/agentRuntime';
 import type {
@@ -34,6 +33,7 @@ export interface ChatOCRModelConfig {
   temperature: number | null;
   topP: number | null;
   maxTokens: number | null;
+  maxTokensField: import('@platform/ai').MaxTokensField | null;
   metadataJson: string | null;
 }
 
@@ -51,7 +51,7 @@ export interface ChatAgentRunRequest extends AgentRuntimeRequest {
 
 /** M3/M4 完成前 legacy URI 与稳定 asset ID 必须显式区分，禁止字符串猜测与 fallback。 */
 export type ChatMediaReadInput =
-  | { kind: 'legacy_uri'; uri: string }
+  | { kind: 'legacy_uri'; uri: string; inspection?: LocalImageInspection }
   | { kind: 'media_asset'; assetId: string };
 
 export interface ChatReplyRuntimeDependencies {
@@ -60,8 +60,8 @@ export interface ChatReplyRuntimeDependencies {
   };
   assistantDirectory: Pick<ChatAssistantDirectory, 'getBlockState'>;
   media: {
-    /** 文件边界负责真实格式、尺寸与静态帧准备，调用方不再猜 MIME。 */
-    readVisionImage: (input: ChatMediaReadInput) => Promise<{ base64: string; mimeType: string }>;
+    /** 文件边界负责真实格式、尺寸与静态帧准备，调用方不再猜 MIME；元数据对应实际待发送图片。 */
+    readVisionImage: (input: ChatMediaReadInput) => Promise<VisionImageReadResult>;
   };
   vision: {
     /** 解析当前角色的图片识别选择；未选择表示直接向聊天模型传图。 */
@@ -69,7 +69,6 @@ export interface ChatReplyRuntimeDependencies {
   };
   agent: {
     run: (request: ChatAgentRunRequest) => Promise<AgentRunResult>;
-    cancel: (request: AgentRuntimeCancelRequest) => Promise<AgentRunTerminalResult>;
   };
   runPreparation: {
     prepare: PrepareHostModelRun;

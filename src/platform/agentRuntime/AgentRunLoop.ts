@@ -42,8 +42,6 @@ export interface AgentModelTurnRequest {
     forceFinalResponse: boolean;
   };
   transport: ModelTransportMode;
-  /** 正常完成前由调用方请求的受限补充指令；不改变原始 AgentTask。 */
-  completionContinuationInstruction?: string;
   /** Host 固定的已授权用途目录与本次请求的展开状态。 */
   toolInstructions?: PromptToolInstructions;
   signal: AbortSignal;
@@ -57,27 +55,9 @@ export interface AgentRunModelGateway {
 export interface AgentRunLoopContext {
   signal: AbortSignal;
   eventSink?: AgentRunEventSink;
-  beforeComplete?: AgentBeforeComplete;
   /** 每次请求的可见集合；只能从 task 已授权工具中收窄。 */
   resolveVisibleToolNames?: () => readonly string[];
 }
-export interface AgentBeforeCompleteContext {
-  runId: string;
-  task: AgentTask;
-  history: readonly ModelHistoryItem[];
-  finalText: string;
-  completionContinuationUsed: boolean;
-}
-export type AgentBeforeCompleteDecision =
-  | { action: 'complete' }
-  | {
-      action: 'continue';
-      instruction: string;
-      allowedToolNames: readonly string[];
-    };
-export type AgentBeforeComplete = (
-  context: AgentBeforeCompleteContext,
-) => Promise<AgentBeforeCompleteDecision>;
 export interface AgentRunLoopDependencies {
   modelGateway: AgentRunModelGateway;
   registry: AgentToolRegistry;
@@ -94,22 +74,14 @@ export class AgentRunLoop {
   ): Promise<void> {
     await emitAgentEvent(context, { type: 'run_started', runId: state.runId, taskId: state.task.id });
     let toolAccessClosed = false;
-    let completionContinuation: {
-      instruction: string;
-      allowedToolNames: readonly string[];
-      toolCallAvailable: boolean;
-    } | null = null;
-    let completionContinuationUsed = false;
     while (state.status === 'running') {
       this.dependencies.budgetGuard.assertNotCancelled(context.signal);
-      const forceFinalResponse = completionContinuation
-        ? !completionContinuation.toolCallAvailable
-        : toolAccessClosed || this.dependencies.budgetGuard.shouldForceFinalResponse(state);
+      const forceFinalResponse = toolAccessClosed || this.dependencies.budgetGuard.shouldForceFinalResponse(state);
       const stepIndex = state.stepCount + 1;
       await emitAgentEvent(context, { type: 'model_turn_started', runId: state.runId, stepIndex });
 
       const visibleNames = context.resolveVisibleToolNames?.();
-      const authorizedNames = completionContinuation?.allowedToolNames ?? state.task.allowedToolNames;
+      const authorizedNames = state.task.allowedToolNames;
       const effectiveNames = visibleNames
         ? authorizedNames.filter((name) => visibleNames.includes(name))
         : authorizedNames;
@@ -124,17 +96,15 @@ export class AgentRunLoop {
         stepIndex,
         effectiveTools,
         forceFinalResponse,
-        completionContinuation,
       );
       // 模型已返回的回合先留在运行结果中，方便失败后诊断；记录不代表允许提案或执行。
       const step = this.recordModelTurn(state, turn, stepIndex);
       const exposedToolNames = new Set(effectiveTools.map((tool) => tool.name));
       if (
-        (context.resolveVisibleToolNames || completionContinuation || effectiveTools.length === 0)
+        (context.resolveVisibleToolNames || effectiveTools.length === 0)
         && turn.toolCalls.some((toolCall) => !exposedToolNames.has(toolCall.name))
       ) {
-        // 模型只能调用本 turn 实际看到的工具；completion continuation 可能比
-        // 原始 task 更窄，不能让 task allowlist 重新放大这一边界。
+        // Host 可以收窄本轮可见工具，不能让 task allowlist 重新放大这一边界。
         throw new AgentRuntimeTerminalError('MODEL_PROTOCOL_ERROR');
       }
       await emitAgentEvent(context, {
@@ -150,9 +120,7 @@ export class AgentRunLoop {
           throw new AgentRuntimeTerminalError('MODEL_PROTOCOL_ERROR');
         }
       } else {
-        const batchRejection = completionContinuation
-          ? inspectCompletionContinuationBatch(turn.toolCalls)
-          : this.dependencies.budgetGuard.inspectToolBatch(state, turn.toolCalls);
+        const batchRejection = this.dependencies.budgetGuard.inspectToolBatch(state, turn.toolCalls);
         if (batchRejection) {
           await rejectAgentToolBatch(
             this.dependencies,
@@ -162,9 +130,6 @@ export class AgentRunLoop {
             batchRejection,
             context
           );
-          if (completionContinuation) {
-            completionContinuation.toolCallAvailable = false;
-          }
           toolAccessClosed = toolAccessClosed || batchRejection.closeToolAccess;
           markStepCompleted(step, this.dependencies.clock.now());
           await emitStepCompleted(state, step, context);
@@ -178,9 +143,6 @@ export class AgentRunLoop {
           turn.toolCalls,
           context
         );
-        if (completionContinuation) {
-          completionContinuation.toolCallAvailable = false;
-        }
         toolAccessClosed = toolAccessClosed || batchResult.closeToolAccess;
         markStepCompleted(step, this.dependencies.clock.now());
         await emitStepCompleted(state, step, context);
@@ -189,21 +151,8 @@ export class AgentRunLoop {
         }
       }
 
-      // 正文结束与工具声明结束共用完成入口；截断只保存已有内容，不触发补充生成。
       state.finalText = turn.assistantText;
-      const decision = turn.finishReason === 'length' ? undefined : await context.beforeComplete?.({
-        runId: state.runId,
-        task: state.task,
-        history: state.history,
-        finalText: state.finalText,
-        completionContinuationUsed,
-      });
       this.dependencies.budgetGuard.assertNotCancelled(context.signal);
-      if (!completionContinuationUsed && decision?.action === 'continue') {
-        completionContinuation = validateCompletionContinuation(decision, state.task);
-        completionContinuationUsed = true;
-        continue;
-      }
       throw new AgentRuntimeTerminalError('COMPLETED');
     }
   }
@@ -214,10 +163,6 @@ export class AgentRunLoop {
     stepIndex: number,
     effectiveTools: readonly AgentToolDescriptor[],
     forceFinalResponse: boolean,
-    completionContinuation: {
-      instruction: string;
-      toolCallAvailable: boolean;
-    } | null,
   ): Promise<ModelTurnResult> {
     try {
       const turn = await this.dependencies.operationGuard.runModelTurn(
@@ -228,16 +173,11 @@ export class AgentRunLoop {
             history: state.history,
             tools: effectiveTools,
             toolBudget: {
-              remainingToolCalls: completionContinuation
-                ? Number(completionContinuation.toolCallAvailable)
-                : this.dependencies.budgetGuard.remainingToolCalls(state),
-              maxToolCallsPerStep: completionContinuation
-                ? 1
-                : state.task.maxToolCallsPerStep,
+              remainingToolCalls: this.dependencies.budgetGuard.remainingToolCalls(state),
+              maxToolCallsPerStep: state.task.maxToolCallsPerStep,
               forceFinalResponse,
             },
             transport: state.task.modelTransport,
-            completionContinuationInstruction: completionContinuation?.instruction,
             signal: operationSignal,
           },
           (event) => emitModelEvent(context, state.runId, stepIndex, event)
@@ -293,39 +233,6 @@ function shouldCompleteAfterToolBatch(step: AgentStepRecord): boolean {
   return lastOutcome.status === 'success'
     && lastOutcome.metadata?.completionIntent === 'finish'
     && step.toolCalls.every(({ outcome }) => outcome.status === 'success');
-}
-
-function validateCompletionContinuation(
-  decision: Extract<AgentBeforeCompleteDecision, { action: 'continue' }>,
-  task: AgentTask,
-): {
-  instruction: string;
-  allowedToolNames: readonly string[];
-  toolCallAvailable: boolean;
-} {
-  const instruction = decision.instruction.trim();
-  if (!instruction) {
-    throw new Error('Agent completion continuation instruction cannot be empty');
-  }
-  const allowedToolNames = [...new Set(decision.allowedToolNames)];
-  if (allowedToolNames.length === 0) {
-    throw new Error('Agent completion continuation must expose at least one tool');
-  }
-  if (allowedToolNames.some((name) => !task.allowedToolNames.includes(name))) {
-    throw new Error('Agent completion continuation cannot expand the task tool allowlist');
-  }
-  return { instruction, allowedToolNames, toolCallAvailable: true };
-}
-
-function inspectCompletionContinuationBatch(
-  toolCalls: readonly ModelToolCall[],
-): import('./AgentRuntimeGuards').AgentToolBatchRejection | null {
-  if (toolCalls.length <= 1) return null;
-  return {
-    code: 'TOOL_BATCH_LIMIT_EXCEEDED',
-    modelContent: '完成前的补充阶段最多调用一个工具；本批次未执行。请根据已有上下文直接完成本次 Agent run。',
-    closeToolAccess: true,
-  };
 }
 
 async function emitAgentEvent(

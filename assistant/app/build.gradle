@@ -1,0 +1,82 @@
+// RavenCat 无障碍助手：独立 applicationId 的配套 APK。
+// 通过 Binder（assistant-contract AIDL）向同签名的 RavenCat 主应用提供
+// 窗口事实、语义读屏、截屏与小红书步骤执行能力；不引入 expo 任何依赖。
+apply plugin: "com.android.application"
+apply plugin: "org.jetbrains.kotlin.android"
+
+// 签名由 Gradle 在构建时读取，源码仓库不保存密钥或密码。
+// 本地与 EAS 共用 credentials.json；缺失凭据时禁止 release 回退到 debug 签名。
+def releaseCredentialsFile = rootProject.file("../credentials.json")
+def hasReleaseCredentials = releaseCredentialsFile.exists()
+
+android {
+    namespace "com.skylucky.kimiphone.accessibility"
+    compileSdk rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        applicationId "com.skylucky.kimiphone.accessibility"
+        minSdkVersion 33
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName "1.0.0"
+    }
+
+    signingConfigs {
+        debug {
+            // 与开发版主应用同一调试签名：signature 级权限依赖两端签名一致。
+            storeFile rootProject.file('app/debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+        release {
+            if (hasReleaseCredentials) {
+                def credentials = new groovy.json.JsonSlurper().parse(releaseCredentialsFile)
+                def keystore = credentials.android.keystore
+                storeFile rootDir.parentFile.toPath().resolve(keystore.keystorePath).toFile()
+                storePassword keystore.keystorePassword
+                keyAlias keystore.keyAlias
+                keyPassword(keystore.containsKey("keyPassword") ? keystore.keyPassword : keystore.keystorePassword)
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix ".dev"
+            signingConfig signingConfigs.debug
+        }
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    lintOptions {
+        abortOnError false
+    }
+}
+
+// 开发版不依赖发布凭据；release 必须在执行任务前明确失败，不能产出另一身份的 APK。
+gradle.taskGraph.whenReady { graph ->
+    if (!hasReleaseCredentials && graph.allTasks.any { it.project == project && it.name.contains("Release") }) {
+        throw new GradleException("Release 缺少 credentials.json：请运行 eas credentials --platform android，下载 preview 的现有签名；不要创建新密钥。")
+    }
+}
+
+dependencies {
+    implementation "androidx.core:core-ktx:1.13.1"
+    // 共享实现（窗口事实、语义读屏、截屏、小红书步骤）与 AIDL 契约
+    implementation project(':assistant-core')
+    implementation project(':assistant-contract')
+    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2"
+}

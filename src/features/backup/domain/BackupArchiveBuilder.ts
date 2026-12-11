@@ -1,4 +1,4 @@
-import type { BackupArtifactHandle } from './BackupTarget';
+import type { PreparedBackupArtifact } from './BackupTarget';
 
 export interface PrepareBackupArchiveInput {
   databaseSnapshotUri: string;
@@ -13,5 +13,5 @@ export interface PrepareBackupArchiveInput {
 
 /** 将已收集的来源流式封装为完整备份产物。 */
 export interface BackupArchiveBuilder {
-  prepare(input: PrepareBackupArchiveInput): Promise<BackupArtifactHandle>;
+  prepare(input: PrepareBackupArchiveInput): Promise<PreparedBackupArtifact>;
 }

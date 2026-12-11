@@ -48,6 +48,8 @@ const mocks = {
   '@shared/theme/themeVariants': {},
   '@platform/persistence': { databaseCoordinator: coordinator },
   '@features/media': { releaseMediaAssetCandidates: async () => {} },
+  '@features/assistants': {},
+  '@features/profile': {},
   '@features/stickers': { isStickerSendIntent: value => value?.discriminator === 'ravencat.sticker.send.v1' },
   '@shared/diagnostics/TurnTimelineLog': { logTurnTimeline() {} },
   ...agentToolSchemaDependencies,
@@ -95,6 +97,7 @@ if (!directory) {
   const mediaOrphan = await turns.takeOverOrphan('early-media-crash', 'user_reply');
   console.log(JSON.stringify({ unreadBeforeRead, unreadAfterRead, history: await displays.listHistory('s'), visible: (await messages.getMessages('s', { limit: 100 })).messages,
     orphan, orphanStatus: db.prepare("SELECT status, terminal_reason FROM conversation_turn_runs WHERE session_id = 'orphan-tools'").get(),
+    clearedInterruptedContext: await presentation.getChatInterruptedTurnContext('s', 0),
     earlyHistory: await displays.listHistory('early-text'),
     earlyVisible: (await messages.getMessages('early-text', { limit: 100 })).messages,
     autonomousFailureHistory: await displays.listHistory('autonomous-model-failure'),
@@ -120,6 +123,12 @@ const { AgentRunEventQueue } = load('src/platform/agentRuntime/AgentRunEventQueu
 mocks['@platform/agentRuntime'] = { AgentRunEventQueue };
 const runtime = load('src/features/chat/messages/application/ChatMessageRuntime.ts');
 const { commitCanonicalUserMessage } = load('src/features/chat/messages/application/CommitCanonicalUserMessage.ts');
+const { configureChatConversationRuntime } = load('src/features/chat/conversation/application/ChatConversationRuntime.ts');
+const { sessionRepository: sessions } = load('src/features/chat/conversation/infrastructure/SQLiteSessionRepository.ts');
+configureChatConversationRuntime({ sessions });
+const { configureChatGroupRuntime } = load('src/features/chat/group/application/ChatGroupRuntime.ts');
+const { groupChatRepository: groups } = load('src/features/chat/group/infrastructure/SQLiteGroupChatRepository.ts');
+configureChatGroupRuntime({ groups });
 const defer = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const stamp = '2026-10-15T10:00:00.000Z';
 const ai = { id: 'ai', agentId: 'agent', name: 'AI' };
@@ -157,6 +166,29 @@ assert.equal(partial[0].toolExecutions[0].modelContent, 'actual-result-a');
 assert.equal(partial[0].toolExecutions[1].status, 'proposed');
 assert.equal(deltaTimeline.snapshots().length, 4, '完整快照消费者保留原契约');
 
+const { convertLegacyToolResult } = load('src/host/composition/agent/LegacyAgentToolAdapter.ts');
+{
+  const timeline = new ChatAgentTimeline('group-tool-batch', {});
+  const deniedCall = { id: 'invite', name: 'invite_listening_together', arguments: '{}' };
+  const searchCall = { id: 'search', name: 'web_search', arguments: '{"keyword":"private-search"}' };
+  timeline.startStep(1);
+  timeline.reconcileModelTurn(1, { reasoningText: '', assistantText: '', usage: {},
+    toolCalls: [deniedCall, searchCall] });
+  timeline.startToolStatus(1);
+  const refusal = convertLegacyToolResult({ success: false, errorCode: 'group_chat_not_supported',
+    error: '暂不支持在群聊内发起一起听' });
+  timeline.completeToolCall(1, deniedCall.id, refusal);
+  timeline.completeToolCall(1, searchCall.id, { status: 'success', data: {}, modelContent: 'private-result' });
+  const [{ message }] = timeline.buildCommitItems({ sessionId: 'group', aiConfig: { ...ai, name: '发起调用的 AI' },
+    runtimeContext: { groupChat: { groupId: 'group' } },
+    policy: { bubbleDeliveryMode: 'single-bubble' }, finalAssistantPolicy: 'commit_as_reply', finalStepIndex: 1 });
+  const metadata = JSON.parse(message.metadataJson);
+  assert.deepEqual(metadata.toolNames, [deniedCall.name, searchCall.name]);
+  assert.equal(metadata.status, 'failed', '群聊行动步骤保留批次状态');
+  assert.equal(metadata.toolExecutions, undefined, '群聊持久行动记录不保存任一工具的原始参数和结果');
+  assert.doesNotMatch(message.metadataJson, /private-search|private-result|暂不支持在群聊内发起一起听/);
+}
+
 for (const bubbleDeliveryMode of ['single-bubble', 'multi-bubble']) for (const cachedTokens of [80, 0, undefined]) {
   const usageRun = `usage-${bubbleDeliveryMode}-${cachedTokens}`;
   const timeline = new ChatAgentTimeline(usageRun, {}, { bubbleDeliveryMode });
@@ -175,19 +207,23 @@ for (const bubbleDeliveryMode of ['single-bubble', 'multi-bubble']) for (const c
 try {
   db.exec(`PRAGMA foreign_keys = ON;
     CREATE TABLE chat_conversations(id TEXT PRIMARY KEY, kind TEXT);
-    CREATE TABLE ai_assistants(id TEXT PRIMARY KEY, agent_id TEXT, deleted_at TEXT);
+    CREATE TABLE ai_assistants(id TEXT PRIMARY KEY, agent_id TEXT, name TEXT NOT NULL DEFAULT '', deleted_at TEXT);
     INSERT INTO ai_assistants(id,agent_id) VALUES ('ai', 'agent-ai'), ('fixture-owner', 'fixture-agent');
-    CREATE TABLE sessions(id TEXT PRIMARY KEY, last_message TEXT, last_time TEXT, updated_at TEXT,
-      visible_after_message_id INTEGER, visible_after_at TEXT, ai_assistant_id TEXT NOT NULL DEFAULT 'fixture-owner');
+    ${SCHEMAS.sessions.replace("ai_assistant_id TEXT NOT NULL,", "ai_assistant_id TEXT NOT NULL DEFAULT 'fixture-owner',")
+      .replace('name TEXT NOT NULL,', "name TEXT NOT NULL DEFAULT '',")
+      .replace('created_at TEXT NOT NULL,', "created_at TEXT NOT NULL DEFAULT '',")
+      .replace('updated_at TEXT NOT NULL,', "updated_at TEXT NOT NULL DEFAULT '',")
+      .replace('UNIQUE (ai_assistant_id),', '')}
     INSERT INTO chat_conversations VALUES ('s', 'direct'); INSERT INTO sessions(id) VALUES ('s');
     CREATE TABLE media_assets(id TEXT PRIMARY KEY);
     CREATE TABLE business_effects(id INTEGER PRIMARY KEY, value INTEGER); INSERT INTO business_effects VALUES (1, 0);`);
-  for (const key of ['messages', 'conversationTurnRuns', 'conversationTurnState', 'chatToolPackageExposure', 'chatRegenerationRequests', 'chatTimelineRunAnchors', 'chatTurnPresentations', 'chatSummary', 'groupChats']) {
+  for (const key of ['messages', 'conversationTurnRuns', 'conversationTurnState', 'chatToolPackageExposure', 'chatRegenerationRequests', 'chatTimelineRunAnchors', 'chatTurnPresentations', 'chatSummary', 'groupChats', 'groupSpeechPlans', 'groupSpeechTasks']) {
     if (SCHEMAS[key]) db.exec(SCHEMAS[key]);
   }
   // canonical 排序锚点与生产建库保持同源。
   installChatTimelineSchema(db);
-  mocks['@shared/prompt'] = { estimateTextTokens: text => text.length };
+  mocks['@shared/prompt'] = { estimateTextTokens: text => text.length,
+    ...load('src/shared/prompt/messageTimestamp.ts') };
   const { SQLiteChatSummaryRepository } = load('src/features/chat/summary/infrastructure/SQLiteChatSummaryRepository.ts');
   const summaries = new SQLiteChatSummaryRepository(async () => []);
   db.exec(INDEXES.idxTurnRunsSingleActive);
@@ -213,8 +249,54 @@ try {
     if (active) { assert.equal(activeDisplays.has(runId), false); activeDisplays.add(runId); }
     else { activeDisplays.delete(runId); closed.delete(runId); }
   });
-  runtime.configureChatMessageRuntime({ messages, turns,
+  runtime.configureChatMessageRuntime({ messages, turns, turnCancellation: { onCommitted: async () => {} },
     turnPresentation: { freeze: presentation.freezeTurnDisplays, interrupt: presentation.interruptSessionTurnDisplays } });
+  // 拉黑关系、拒收记录和重发共用真实事务，重复点击只替换一次。
+  const { setDirectChatBlock, getDirectChatBlock } = load('src/features/chat/conversation/application/DirectChatBlocking.ts');
+  const { SetDirectChatBlockTool } = load('src/features/chat/conversation/application/SetDirectChatBlockTool.ts');
+  db.prepare('INSERT INTO ai_assistants(id, agent_id) VALUES (?, ?)').run('private-block-ai', 'private-block-agent');
+  const setAssistantBlock = blocked => SetDirectChatBlockTool.execute({ blocked }, {
+    task: { assistantId: 'private-block-ai' }, abortSignal: new AbortController().signal,
+  });
+  await setDirectChatBlock('private-block-ai', 'assistant', true);
+  await setDirectChatBlock('private-block-ai', 'user', true);
+  const partiallyUnblocked = await setAssistantBlock(false);
+  assert.match(partiallyUnblocked.modelContent, /已解除自己设下的拉黑/);
+  assert.match(partiallyUnblocked.modelContent, /用户仍然拉黑了你/);
+  assert.equal(partiallyUnblocked.data.assistantAt, null);
+  assert.ok(partiallyUnblocked.data.userAt);
+  assert.equal((await getDirectChatBlock('private-block-ai')).assistantAt, null);
+  assert.ok((await getDirectChatBlock('private-block-ai')).userAt);
+  const blockSession = (await sessions.getCanonicalConversation('private-block-ai')).id;
+  const rejected = await commitCanonicalUserMessage({ message: { ...user('拒收内容'), sessionId: blockSession } });
+  assert.equal(rejected.message.status, 'failed');
+  assert.equal(await turns.requestUserReply(blockSession), false);
+  assert.equal(await messages.getQuotableUserMessage(blockSession, rejected.message.id), null);
+  assert.deepEqual((await summaries.readContext(blockSession, [])).raw.map(item => item.kind), ['app_event', 'app_event', 'app_event']);
+  const retry = messageId => commitCanonicalUserMessage({ retryBlockedMessageId: messageId,
+    requestReply: false, message: { ...user('拒收内容'), sessionId: blockSession, createdAt: new Date().toISOString() } });
+  const rejectedAgain = await retry(rejected.message.id);
+  assert.equal(rejectedAgain.blocked, true);
+  assert.equal(rejectedAgain.message.status, 'failed');
+  assert.equal(rejectedAgain.message.text, rejected.message.text);
+  assert.equal(JSON.parse(rejectedAgain.message.metadataJson).directBlockRejected, true);
+  assert.equal(await messages.getMessageById(rejected.message.id), null);
+  assert.equal(await turns.requestUserReply(blockSession), false);
+  await setDirectChatBlock('private-block-ai', 'user', false);
+  assert.equal(await turns.claimIfIdle(blockSession, 'user_reply'), null);
+  const retryId = rejectedAgain.message.id;
+  const retries = await Promise.allSettled([retry(retryId), retry(retryId)]);
+  const sent = retries.filter(result => result.status === 'fulfilled');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].value.message.status, 'sent');
+  assert.equal(JSON.parse(sent[0].value.message.metadataJson).directBlockRejected, undefined);
+  assert.equal(await messages.getMessageById(retryId), null);
+  assert.equal(await turns.claimIfIdle(blockSession, 'user_reply'), null);
+  assert.match((await setAssistantBlock(true)).modelContent, /已拉黑用户/);
+  const unblocked = await setAssistantBlock(false);
+  assert.equal(unblocked.modelContent, '你已解除自己设下的拉黑。');
+  assert.deepEqual(unblocked.data, { userAt: null, assistantAt: null });
+  assert.equal((await setAssistantBlock(false)).modelContent, '你原本就没有拉黑用户。');
   // 启动回执独立于执行 revision；旧请求的迟到拒绝不得覆盖新请求或新输入。
   db.prepare('INSERT INTO chat_conversations VALUES (?, ?)').run('host-status', 'direct');
   db.prepare('INSERT INTO sessions(id) VALUES (?)').run('host-status');
@@ -338,6 +420,9 @@ try {
   assert.deepEqual(continuation[0].items.flatMap(item => item.toolExecutions ?? []).map(call => [call.toolCallId, call.status, call.modelContent]),
     [['tool-1', 'success', '业务已修改'], ['tool-2', 'success', '业务已修改']]);
   mocks['@features/chat'] = {
+    REPLY_TO_MESSAGE_TOOL_NAME: 'reply_to_message',
+    buildReplyToMessageNotice: load('src/features/chat/reply/application/ChatReplyUtils.ts').buildReplyToMessageNotice,
+    hasChatSummaryFixedStart: load('src/features/chat/summary/domain/ChatSummaryRepository.ts').hasChatSummaryFixedStart,
     getChatInterruptedTurnContext: presentation.getChatInterruptedTurnContext,
     getChatSummaryContext: async (_sessionId, protectedIds = []) => ({ settings: { generationEnabled: false, fixedMessageId: null }, contextSegments: [],
       timeline: (await messages.listUserMessagesInRange('s', 0, Number.MAX_SAFE_INTEGER)).filter(message => !protectedIds.includes(message.id)).map(message => ({
@@ -348,7 +433,8 @@ try {
   const { promptHistoryBuilder } = load('src/host/prompt/PromptHistoryBuilder.ts');
   const pendingUsers = await messages.listUserMessagesInRange('s', 0, Number.MAX_SAFE_INTEGER);
   const resumedHistory = await promptHistoryBuilder.loadPrivateSummaryContext({ sessionId: 's', aiConfig: ai,
-    runtimeContext: { batchedUserMessageIds: [pendingUsers.at(-1).id] } });
+    allowedToolNames: ['reply_to_message'], runtimeContext: { batchedUserMessageIds: [pendingUsers.at(-1).id] } });
+  assert.match(resumedHistory.messages[0].systemNotice, new RegExp(`message_id=${pendingUsers[0].id}\\b`));
   const toolHistory = resumedHistory.messages.filter(message => message.logicalMessageId === `interrupted:${run.runId}`);
   assert.equal(toolHistory.length, 1, '后续模型必须读到旧执行的真实工具结果');
   assert.equal(toolHistory[0].role, 'user', '应用执行资料不能冒充助手曾经发给用户的回复');
@@ -369,7 +455,8 @@ try {
   const { applyRuntimeModelInput } = load('src/features/chat/reply/application/ChatReplyUtils.ts');
   const actualModelInput = applyRuntimeModelInput([{ role: 'system', content: '冻结上下文' }, { role: 'user', content: continuedInput.displayText }],
     undefined, continuedInput.turnInputMessages);
-  assert.deepEqual(actualModelInput.slice(1), continuedInput.turnInputMessages.map(({ createdAt, ...message }) => message), '真实模型输入适配不能把旧任务重复追加到执行结果之后');
+  assert.deepEqual(actualModelInput.slice(1), continuedInput.turnInputMessages.map(({ createdAt, sourceMessageId, ...message }) => message),
+    '真实模型输入适配不能把旧任务重复追加到执行结果之后');
   const protectedHistory = await promptHistoryBuilder.loadPrivateSummaryContext({ sessionId: 's', aiConfig: ai,
     runtimeContext: { batchedUserMessageIds: pendingUsers.map(message => message.id) } });
   assert.equal(protectedHistory.messages.some(message => message.logicalMessageId === `interrupted:${run.runId}`), false, '本轮固定输入内的执行记录不能重复注入普通历史');
@@ -1196,13 +1283,63 @@ try {
     agent: { run: request => new AgentRuntime({
     registry: new AgentToolRegistry(), modelGateway: request.modelGateway,
   }).run(request) } });
+  await setDirectChatBlock('private-block-ai', 'user', true);
+  const blockedScheduleRun = await turns.claimAutonomousIfIdle(blockSession, 'blocked-autonomous');
+  assert.ok(blockedScheduleRun);
+  const blockedScheduleText = '只有展开行动步骤才看得到';
+  const blockedTurn = { assistantText: blockedScheduleText, reasoningText: '', toolCalls: [], historyItems: [],
+    finishReason: 'stop', messageId: 'blocked-autonomous', usage: { totalTokens: 5, promptTokens: 2, completionTokens: 3 } };
+  await runChatVisibleAgent({
+    sessionId: blockSession, runId: blockedScheduleRun.runId, aiConfig: { ...ai, id: 'private-block-ai' },
+    runtimeContext: { triggerSource: 'raven_cat_ai_schedule' }, finalAssistantPolicy: 'autonomous_reply',
+    prepare: async (_signal, privateChatBlockNotice) => {
+      assert.match(privateChatBlockNotice, /用户已拉黑你.*屏蔽的消息/);
+      assert.match(privateChatBlockNotice, /用户设下的拉黑只能由用户解除/);
+      assert.doesNotMatch(privateChatBlockNotice, /你可以直接解除自己设下的拉黑/);
+      return { request: { task: { id: blockedScheduleRun.runId, type: 'raven_cat_autonomous', source: 'raven_cat_ai_schedule',
+        goal: '自主行动', assistantId: 'private-block-ai', sessionId: blockSession, allowedToolNames: [], modelTransport: 'stream',
+        maxSteps: 2, maxToolCalls: 1, maxToolCallsPerStep: 1, createdAt: stamp }, initialHistory: [] },
+      modelGateway: { runTurn: async (_request, emit) => {
+        await emit({ type: 'assistant_text_delta', text: blockedScheduleText });
+        return blockedTurn;
+      }, takeCompletedTurn: () => blockedTurn }, createLegacyContext: () => ({}) };
+    },
+  });
+  const shielded = (await messages.getMessages(blockSession, { limit: 30 })).messages.filter(message => message.text === blockedScheduleText);
+  assert.equal(shielded.length, 1);
+  assert.equal(shielded[0].senderType, 'system');
+  assert.equal(JSON.parse(shielded[0].metadataJson).blockedScheduleMessage, true);
+  assert.equal(autonomousDeliveries.filter(item => item.sessionId === blockSession).length, 0);
+  assert.ok((await summaries.readContext(blockSession, [])).raw.some(item => item.role === 'assistant'
+    && item.content === '[在用户拉黑你期间尝试发送] ' + blockedScheduleText));
+  await setDirectChatBlock('private-block-ai', 'user', false);
+  await setDirectChatBlock('private-block-ai', 'assistant', true);
+  const ownBlockScheduleRun = await turns.claimAutonomousIfIdle(blockSession, 'own-block-autonomous');
+  assert.ok(ownBlockScheduleRun);
+  const ownBlockTurn = { ...blockedTurn, assistantText: '这段私聊正文不会投递', messageId: 'own-block-autonomous' };
+  await runChatVisibleAgent({
+    sessionId: blockSession, runId: ownBlockScheduleRun.runId, aiConfig: { ...ai, id: 'private-block-ai' },
+    runtimeContext: { triggerSource: 'raven_cat_ai_schedule' }, finalAssistantPolicy: 'autonomous_reply',
+    prepare: async (_signal, privateChatBlockNotice) => {
+      assert.match(privateChatBlockNotice, /你已拉黑用户/);
+      assert.match(privateChatBlockNotice, /你可以直接解除自己设下的拉黑/);
+      assert.doesNotMatch(privateChatBlockNotice, /用户设下的拉黑只能由用户解除|若要请求解除/);
+      return { request: { task: { id: ownBlockScheduleRun.runId, type: 'raven_cat_autonomous', source: 'raven_cat_ai_schedule',
+        goal: '自主行动', assistantId: 'private-block-ai', sessionId: blockSession, allowedToolNames: [], modelTransport: 'stream',
+        maxSteps: 2, maxToolCalls: 1, maxToolCallsPerStep: 1, createdAt: stamp }, initialHistory: [] },
+      modelGateway: { runTurn: async (_request, emit) => {
+        await emit({ type: 'assistant_text_delta', text: ownBlockTurn.assistantText });
+        return ownBlockTurn;
+      }, takeCompletedTurn: () => ownBlockTurn }, createLegacyContext: () => ({}) };
+    },
+  });
   for (const transport of ['complete', 'stream']) for (const silent of [false, true]) {
     const sessionId = `autonomous-${transport}-${silent}`;
     db.prepare('INSERT INTO chat_conversations VALUES (?, ?)').run(sessionId, 'direct');
     db.prepare('INSERT INTO sessions(id) VALUES (?)').run(sessionId);
     const autonomousOwner = await turns.claimAutonomousIfIdle(sessionId, sessionId);
     assert.ok(autonomousOwner, '自主执行必须先取得与普通聊天共享的持久 owner');
-    const turn = { assistantText: silent ? AUTONOMOUS_SILENT_REPLY : '今天过得怎么样？\n\n想你了。',
+    const turn = { assistantText: silent ? `${AUTONOMOUS_SILENT_REPLY}\n日程已经完成。` : '今天过得怎么样？\n\n想你了。',
       reasoningText: '根据最近的对话决定是否联系', toolCalls: [], historyItems: [], finishReason: 'stop',
       messageId: sessionId, usage: { totalTokens: 10, promptTokens: 6, completionTokens: 4 } };
     let requests = 0;
@@ -1297,6 +1434,7 @@ try {
     const owner = await turns.claimAutonomousIfIdle(sessionId, sessionId);
     const controller = new AbortController();
     const partial = '收到的半段';
+    const requestError = new Error('Network request failed: Software caused connection abort');
     const turn = { assistantText: partial, reasoningText: '', toolCalls: [], historyItems: [], finishReason: 'stop',
       messageId: sessionId, usage: { totalTokens: 4, promptTokens: 2, completionTokens: 2 } };
     const running = runChatVisibleAgent({ sessionId, runId: sessionId, aiConfig: ai,
@@ -1315,15 +1453,21 @@ try {
             });
             const timer = setTimeout(() => { stop(); reject(new Error('半段正文未交付')); }, 2000);
           });
-          if (mode === 'model-failure') throw new Error('模型请求失败');
+          if (mode === 'model-failure') throw requestError;
           if (mode === 'cancelled') controller.abort('CANCELLED_BY_USER');
           if (mode === 'superseded') await commitCanonicalUserMessage({ message: { ...user('用户继续说话'), sessionId } });
           return turn;
-        }, takeCompletedTurn: () => turn }, createLegacyContext: () => ({}) };
+        }, takeCompletedTurn: () => turn, requireModelRequestError: () => requestError }, createLegacyContext: () => ({}) };
       },
     });
     if (mode === 'prepare-failure') await assert.rejects(running, /准备失败/);
-    else await running;
+    else {
+      const result = await running;
+      if (mode === 'model-failure') {
+        assert.equal(result.terminalCode, 'MODEL_REQUEST_FAILED');
+        assert.equal(result.error, requestError);
+      }
+    }
     await turns.finishAutonomous(owner);
     assert.deepEqual((await messages.getMessages(sessionId, { limit: 30 })).messages.filter(message => message.senderType === 'assistant').map(message => message.text), mode === 'prepare-failure' ? [] : [partial]);
     assert.equal(autonomousDeliveries.filter(item => item.sessionId === sessionId).length, 0);
@@ -1346,7 +1490,7 @@ try {
       assert.deepEqual(await displays.listInterruptedContext(sessionId, 0), [], '清空聊天同样关闭旧日程的模型上下文可见范围');
     }
   }
-  mocks['@features/chat'].getChatSummaryContext = (sessionId, protectedIds = []) => summaries.readContext(sessionId, protectedIds);
+  mocks['@features/chat'].getChatSummaryContext = (sessionId, protectedIds = [], options) => summaries.readContext(sessionId, protectedIds, options);
   const continuedScheduleInput = await commitCanonicalUserMessage({ message: { ...user('刚才怎么了'), sessionId: 'autonomous-model-failure' } });
   const scheduleHistory = await promptHistoryBuilder.loadPrivateSummaryContext({ sessionId: 'autonomous-model-failure', aiConfig: ai,
     runtimeContext: { batchedUserMessageIds: [continuedScheduleInput.id] } });
@@ -1372,15 +1516,176 @@ try {
   let modelClient;
   mocks['@platform/ai'] = { ...load('src/platform/ai/agent/AgentModelGateway.ts'),
     createAIClient: () => modelClient, getErrorDisplayInfo: error => ({ message: error.message }) };
-  Object.assign(mocks['@platform/agentRuntime'], load('src/platform/agentRuntime/BaseAIClientAgentModelGateway.ts'));
+  Object.assign(mocks['@platform/agentRuntime'], load('src/platform/agentRuntime/BaseAIClientAgentModelGateway.ts'),
+    load('src/platform/agentRuntime/AgentRunState.ts'));
   mocks['@shared/aiTools'] = { ...load('src/shared/aiTools/AgentToolInputSchema.ts'),
     ...load('src/shared/aiTools/HostModelRunPreparation.ts') };
+  let assembledDeclinePrompt;
+  let assembledContext;
+  let assembleGroupHistory = false;
   override('src/features/chat/reply/application/ChatReplyRuntime.ts', {
     buildRuntimeAIToolsConfig: config => config,
     createRuntimeToolContext: () => ({}),
-    assemblePromptPackForRuntimeContext: async () => ({ systemPrompt: '', modelMessages: [{ role: 'user', content: '发个表情' }] }),
+    assemblePromptPackForRuntimeContext: async (sessionId, text, assistant, _repo, _tools, context) => {
+      assembledContext = { text, assistant, context };
+      assembledDeclinePrompt = context.promptBlocks.find(block => block.definitionId === 'output.chat_reply_decline');
+      const groupHistory = assembleGroupHistory ? (await promptHistoryBuilder.loadGroupSummaryContext({
+        sessionId, aiConfig: assistant, runtimeContext: context,
+      })).messages : [];
+      return { systemPrompt: assembledDeclinePrompt?.content ?? '',
+        modelMessages: [...groupHistory, { role: 'user', content: '发个表情' }] };
+    },
   });
   const { processAIReply } = load('src/features/chat/reply/application/ProcessAIReply.ts');
+  const { executeUserReplyTurn } = load('src/features/chat/reply/application/ExecuteUserReplyTurn.ts');
+  configureChatReplyRuntime({
+    assistantDirectory: { getBlockState: async () => ({ isBlocked: false }) },
+    runPreparation: { prepare: async () => ({ additionalPromptBlocks: [], dynamicAllowedToolNames: [] }) },
+    mutations: { isRunCurrent: (tx, runId) => turns.isRunCurrentInTransaction(tx, runId) },
+    agent: { run: request => new AgentRuntime({ registry: new AgentToolRegistry(), modelGateway: request.modelGateway }).run(request) },
+  });
+  const { executeOptionalApplicationChatTurn } = load('src/features/chat/reply/application/ExecuteOptionalApplicationChatTurn.ts');
+  const authorityVersion = db.prepare('SELECT value FROM business_effects WHERE id = 1').get().value;
+  for (const mode of ['reply', 'silent', 'stale']) {
+    const sessionId = `listening-decline-${mode}`;
+    db.prepare('INSERT INTO chat_conversations VALUES (?, ?)').run(sessionId, 'direct');
+    db.prepare('INSERT INTO sessions(id, ai_assistant_id) VALUES (?, ?)').run(sessionId, ai.id);
+    const run = await turns.claimAutonomousIfIdle(sessionId, sessionId);
+    const input = {
+      run, aiConfig: { ...ai, systemPrompt: '同一个人设' }, eventText: '用户拒绝了一起听邀请。',
+      source: 'together_listening', reason: 'together_listening_invitation_declined',
+      entityType: 'togetherListeningActivity', entityId: 'invitation', signal: new AbortController().signal,
+      executionDeadlineAt: performance.now() + 60_000,
+      canCommit: async tx => Boolean(await tx.getFirstAsync('SELECT 1 FROM business_effects WHERE id = 1 AND value = ?', [authorityVersion])),
+    };
+    modelClient = { chat: async () => {
+      if (mode === 'stale') await coordinator.transaction({}, tx => tx.runAsync('UPDATE business_effects SET value = value + 1 WHERE id = 1'));
+      return { success: true, text: mode === 'silent' ? `${AUTONOMOUS_SILENT_REPLY}\n给你留点空间。` : '好呀，那就下次。', finishReason: 'stop' };
+    } };
+    if (mode === 'stale') {
+      await assert.rejects(executeOptionalApplicationChatTurn(input), { name: 'ChatReplyRunCancelledError' });
+      await turns.revoke(run, 'cancelled', 'event_authority_changed');
+      db.prepare('UPDATE business_effects SET value = ? WHERE id = 1').run(authorityVersion);
+    } else await executeOptionalApplicationChatTurn(input);
+    assert.equal(assembledContext.text, input.eventText);
+    assert.equal(assembledContext.assistant.systemPrompt, input.aiConfig.systemPrompt);
+    assert.equal(assembledContext.context.inputSource, 'application');
+    assert.equal(assembledContext.context.memoryParticipation, 'read_only');
+    const saved = (await messages.getMessages(sessionId, { limit: 20 })).messages;
+    assert.ok(saved.every(message => !message.isMe && !message.text.includes(AUTONOMOUS_SILENT_REPLY)));
+    assert.deepEqual(saved.filter(message => message.senderType === 'assistant').map(message => message.text),
+      mode === 'reply' ? ['好呀，那就下次。'] : []);
+    if (mode === 'silent') assert.equal(JSON.parse(saved[0].metadataJson).phase, 'privateSilent');
+    const delivered = deliveryEvents.filter(event => event.sessionId === sessionId);
+    assert.deepEqual(delivered.map(event => [event.triggerSource, event.deliveryKind]),
+      mode === 'reply' ? [['together_listening', 'passive']] : []);
+    assert.equal(db.prepare('SELECT reply_cursor FROM conversation_turn_state WHERE session_id = ?').get(sessionId).reply_cursor, 0);
+    await messages.markMessagesAsRead(sessionId);
+  }
+  for (const transport of ['complete', 'stream']) {
+    const sessionId = `user-declined-${transport}`;
+    const reasoning = transport === 'stream' ? '当时觉得她需要一点安静。' : '';
+    db.prepare('INSERT INTO chat_conversations VALUES (?, ?)').run(sessionId, 'direct');
+    db.prepare('INSERT INTO sessions(id, ai_assistant_id) VALUES (?, ?)').run(sessionId, ai.id);
+    const { message: input } = await commitCanonicalUserMessage({ message: { ...user('你现在想聊吗？'), sessionId } });
+    const run = await turns.claimIfIdle(sessionId, 'user_reply');
+    const reason = '现在想安静一会儿。';
+    const response = { success: true, text: `${AUTONOMOUS_SILENT_REPLY}\n${reason}`, reasoningText: reasoning, finishReason: 'stop' };
+    modelClient = {
+      chat: async () => response,
+      chatStream: async (_modelMessages, options) => {
+        await options.onDelta({ type: 'reasoning_delta', text: reasoning });
+        for (const text of ['[[NO', '_MESSAGE]]', '\n现在想', '安静一会儿。']) {
+          await options.onDelta({ type: 'answer_delta', text });
+          assert.ok(store.snapshotAgentTransientTimelineWithReplacements(sessionId).every(message => message.senderType !== 'assistant'));
+        }
+        return response;
+      },
+    };
+    assert.equal(await executeUserReplyTurn({ run, aiConfig: { ...ai, enableStreamingReply: transport === 'stream' } }), 'committed');
+    assert.ok(assembledDeclinePrompt.content.includes(AUTONOMOUS_SILENT_REPLY));
+    assert.equal((await turns.listRunStates([run.runId]))[0].status, 'committed');
+    assert.equal(await turns.claimIfIdle(sessionId, 'user_reply'), null, '静默回合已经消费输入');
+    const saved = (await messages.getMessages(sessionId, { limit: 20 })).messages;
+    assert.deepEqual(saved.filter(message => !message.isMe).map(message => [message.senderType, message.text, message.isRead]), [
+      ...(reasoning ? [['reasoning', reasoning, true]] : []), ['system', 'AI 选择不回复消息', true],
+    ]);
+    assert.equal((await messages.getLatestArrivedConversationPreview(sessionId, [])).text, input.text);
+    assert.equal(deliveryEvents.filter(event => event.sessionId === sessionId).length, 0);
+    const { message: next } = await commitCanonicalUserMessage({ message: { ...user('你怎么不回我？'), sessionId, createdAt: new Date().toISOString() } });
+    const history = await promptHistoryBuilder.loadPrivateSummaryContext({ sessionId, aiConfig: ai,
+      runtimeContext: { batchedUserMessageIds: [next.id] } });
+    assert.deepEqual(history.messages.map(message => message.role), ['user', 'user']);
+    assert.match(history.messages[0].content, /你现在想聊吗/);
+    const event = JSON.parse(history.messages[1].content.split('\n').at(-1));
+    assert.equal(event.event, 'chat_reply_declined');
+    assert.deepEqual(event.inputMessageIds, [input.id]);
+    assert.equal(event.reason, reason);
+    assert.equal(event.reasoning, undefined, '后续单聊只读取独立理由');
+    const normalSnapshot = await summaries.readContext(sessionId, []);
+    assert.ok(normalSnapshot.timeline.every(item => !item.content.includes('当时觉得她需要一点安静')),
+      '摘要及管理快照不读取该轮的思考全文');
+    assert.ok(normalSnapshot.timeline.every(item => !item.content.includes(reason)), '摘要及管理快照不读取隐藏理由');
+  }
+
+  for (const mode of ['disconnect', 'length', 'stop', 'missing-reason']) {
+    const sessionId = `incomplete-decline-${mode}`;
+    const prefix = mode === 'missing-reason' ? AUTONOMOUS_SILENT_REPLY : mode === 'length' ? '[[' : '[[NO_MESS';
+    db.prepare('INSERT INTO chat_conversations VALUES (?, ?)').run(sessionId, 'direct');
+    db.prepare('INSERT INTO sessions(id, ai_assistant_id) VALUES (?, ?)').run(sessionId, ai.id);
+    await commitCanonicalUserMessage({ message: { ...user('你现在想聊吗？'), sessionId } });
+    const run = await turns.claimIfIdle(sessionId, 'user_reply');
+    let requests = 0;
+    modelClient = {
+      chatStream: async (_messages, options) => {
+        requests++;
+        await options.onDelta({ type: 'answer_delta', text: prefix });
+        return mode === 'disconnect' ? { success: false, text: '', error: '模拟标记中途断开' }
+          : { success: true, text: prefix, finishReason: mode === 'length' ? 'length' : 'stop' };
+      },
+    };
+    await assert.rejects(executeUserReplyTurn({ run, aiConfig: { ...ai, enableStreamingReply: true } }),
+      mode === 'disconnect' ? /模拟标记中途断开/u : /MODEL_PROTOCOL_ERROR/u);
+    await turns.revoke(run, 'failed', 'model_failure');
+    const saved = (await messages.getMessages(sessionId, { limit: 20 })).messages;
+    assert.ok(saved.every(message => !message.text.includes(prefix) && !message.text.includes('选择不回复消息')));
+    assert.equal(db.prepare('SELECT reply_cursor FROM conversation_turn_state WHERE session_id = ?').get(sessionId).reply_cursor,
+      run.replyCursorAtClaim, '没有完整控制标记的失败回合不消费输入');
+    assert.equal(requests, 1, '收到半个标记后不自动再请求一次');
+  }
+
+  {
+    const sessionId = 'regeneration-declined';
+    db.prepare('INSERT INTO chat_conversations VALUES (?, ?)').run(sessionId, 'direct');
+    db.prepare('INSERT INTO sessions(id, ai_assistant_id) VALUES (?, ?)').run(sessionId, ai.id);
+    await commitCanonicalUserMessage({ message: { ...user('聊一会儿吗？'), sessionId } });
+    const originalRun = await turns.claimIfIdle(sessionId, 'user_reply');
+    const original = await turns.commitTurn(originalRun, [{ message: {
+      ...user('原来的回答'), sessionId, isMe: false, senderType: 'assistant',
+    } }], { assistantId: ai.id, changes: [] });
+    await messages.markMessagesAsRead(sessionId);
+    await turns.requestRegeneration(sessionId, original.messages[0].id);
+    const run = await turns.claimIfIdle(sessionId, 'user_reply');
+    modelClient = { chat: async () => ({
+      success: true, text: `${AUTONOMOUS_SILENT_REPLY}\n这次不想重写。`, finishReason: 'stop',
+    }) };
+    assert.equal(await executeUserReplyTurn({ run, aiConfig: { ...ai, enableStreamingReply: false } }), 'committed');
+    const saved = (await messages.getMessages(sessionId, { limit: 20 })).messages;
+    assert.ok(!saved.some(message => message.senderType === 'assistant'), '静默成为当前版本，旧正文退出时间线');
+    const declined = saved.find(message => message.senderType === 'system' && message.text.includes('选择不回复消息'));
+    assert.ok(declined);
+    const state = await turns.getRegenerationState(sessionId);
+    assert.equal(state.eligibleMessageId, declined.id, '静默版本仍可重写');
+    assert.equal(state.replyRunByInputMessageId[originalRun.inputHighWatermark], run.runId);
+    const history = await turns.getReplyVersionHistory(sessionId, run.runId);
+    assert.equal(history.selectedVersionId, run.runId);
+    assert.ok(history.versions.some(version => version.messages.some(message => message.text === '原来的回答')));
+    await turns.adoptReplyVersion(sessionId, run.runId, originalRun.runId, run.runId);
+    await turns.adoptReplyVersion(sessionId, run.runId, run.runId, originalRun.runId);
+    const adopted = (await messages.getMessages(sessionId, { limit: 20 })).messages;
+    assert.equal(adopted.filter(message => message.text.includes('选择不回复消息')).length, 1, '采用静默版本不需要助手正文');
+  }
+
   for (const mode of ['answered', 'empty', 'partial-failure', 'follow-up-502']) {
     const sessionId = `empty-search-${mode}`;
     db.prepare('INSERT INTO chat_conversations VALUES (?, ?)').run(sessionId, 'direct');
@@ -1468,7 +1773,7 @@ try {
   holdArrival = false;
   for (const kind of ['sticker', 'image']) for (const transport of ['complete', 'stream']) for (const mode of [
     'success', 'model-failure', 'model-aborted-error', 'commit-failure', 'commit-failure-stale',
-    'cancelled', 'superseded', 'fence-failed', 'output-failure', 'output-fence-failed', 'deleted-output', 'read-output', 'observer-failure', 'finish',
+    'cancelled', 'superseded', 'fence-failed', 'output-failure', 'output-fence-failed', 'deleted-output', 'read-output', 'observer-failure', 'finish', 'decline-after-output',
   ]) {
     const sessionId = `media-${kind}-${transport}-${mode}`;
     const toolName = kind === 'sticker' ? 'select_sticker' : 'send_image';
@@ -1515,7 +1820,7 @@ try {
       if (mode === 'model-aborted-error') return { success: false, text: '', error: 'Upstream request aborted' };
       if (mode === 'cancelled') controller.abort('CANCELLED_BY_USER');
       if (mode === 'superseded') { await newInput(); controller.abort('SUPERSEDED'); }
-      return { success: true, text: '', finishReason: 'stop' };
+      return { success: true, text: mode === 'decline-after-output' ? `${AUTONOMOUS_SILENT_REPLY}\n表情已经表达意思。` : '', finishReason: 'stop' };
     };
     modelClient = {
       chatWithTools: () => { assert.equal(transport, 'complete'); return request(); },
@@ -1561,13 +1866,18 @@ try {
       input.id, messages, { notifyUI() {}, onReplyFailed: payload => failures.push(payload),
         onReplyCommitted: () => completed++, onReplySegment: payload => { segments.push(payload); },
         onAIMessageDelivered: () => { if (mode === 'observer-failure') throw new Error('模拟交付观察者失败'); } },
-      { replyRunId: run.runId, abortSignal: controller.signal }, commit);
+      { replyRunId: run.runId, abortSignal: controller.signal, canDeclineUserReply: mode === 'decline-after-output' }, commit);
     if (mode.startsWith('commit-failure') || mode === 'output-failure') db.exec('DROP TRIGGER reject_sticker_commit');
     await display.finish();
     assert.equal(calls, mode === 'finish' || mode.startsWith('output-') ? 1 : 2, 'continue 正常续轮，finish 与输出提交失败不追加模型请求');
     if (!mode.startsWith('output-')) assert.equal(terminalCode, mode.startsWith('model-') ? 'MODEL_REQUEST_FAILED'
       : mode === 'cancelled' ? 'CANCELLED_BY_USER' : mode === 'superseded' ? 'SUPERSEDED' : 'COMPLETED');
     const persisted = (await messages.getMessages(sessionId, { limit: 100 })).messages;
+    if (mode === 'decline-after-output') {
+      assert.equal(commit.turnCommitOutcome(), 'committed');
+      assert.ok(persisted.every(message => !message.text.includes('选择不回复消息') && !message.text.includes(AUTONOMOUS_SILENT_REPLY)),
+        '媒体已发出，本轮有真实回复，续轮标记只能收口');
+    }
     const errors = persisted.filter(message => JSON.parse(message.metadataJson || '{}').kind === 'error');
     const media = persisted.filter(message => JSON.parse(message.metadataJson || '{}').kind === kind);
     const sent = !mode.startsWith('output-');
@@ -1727,6 +2037,77 @@ try {
   const { groupChatRepository: groups } = load('src/features/chat/group/infrastructure/SQLiteGroupChatRepository.ts');
   load('src/features/chat/group/application/ChatGroupRuntime.ts').configureChatGroupRuntime({ groups });
   const { createGroupSegmentedReplyPersistence } = load('src/features/chat/group/application/GroupAssistantTurnCommit.ts');
+  {
+    const groupId = 'group-tool-privacy', planId = 'group-tool-privacy-plan';
+    const memberB = { ...ai, id: 'fixture-owner', agentId: 'fixture-agent', name: '成员乙' };
+    const members = [ai, memberB].map(member => ({ aiAssistantId: member.id, agentId: member.agentId, name: member.name }));
+    db.exec(SCHEMAS.groupChatMembers);
+    db.prepare('INSERT INTO chat_conversations VALUES (?, ?)').run(groupId, 'group');
+    db.prepare('INSERT INTO group_chats(id,name,created_at,updated_at) VALUES (?,?,?,?)').run(groupId, groupId, stamp, stamp);
+    db.prepare("INSERT INTO group_speech_plans(id,group_id,status,created_at,updated_at) VALUES (?,?,'running',?,?)")
+      .run(planId, groupId, stamp, stamp);
+    Object.assign(mocks['@features/chat'], mocks['@features/chat/messages/domain'], {
+      buildChatCodeWorkReference: () => null,
+    });
+    await messages.commitMessage({ message: { ...user('legacy-tool-status'), sessionId: groupId, isMe: false, senderType: 'system',
+      metadataJson: JSON.stringify({ type: 'toolStatus', source: 'chatToolFlow', status: 'completed',
+        toolNames: ['web_search'], displayNames: ['搜索'], displayText: 'legacy-tool-status',
+        toolExecutions: [{ toolCallId: 'old', name: 'web_search', arguments: '{"query":"legacy-tool-argument"}',
+          status: 'success', modelContent: 'legacy-tool-result' }] }) } });
+    const registry = new AgentToolRegistry();
+    registry.register({ descriptor: { name: 'web_search', description: '搜索', inputSchema: { type: 'object' } },
+      execute: async ({ query }) => ({ status: 'success', data: {}, modelContent: `${query}-result` }) });
+    configureChatReplyRuntime({
+      assistantDirectory: { getBlockState: async () => ({ isBlocked: false }) },
+      tools: { resolveRuntimeContext: async () => ({}), resolveAllowedNames: async () => ['web_search'],
+        resolveMcpExposure: async () => ({ allowedToolNames: [], services: [] }), getRuntimeAllowedNames: () => ['web_search'] },
+      runPreparation: { prepare: async () => ({ additionalPromptBlocks: [], dynamicAllowedToolNames: [] }) },
+      agent: { run: request => new AgentRuntime({ registry, modelGateway: request.modelGateway }).run(request) },
+    });
+    assembleGroupHistory = true;
+    const groupContext = member => ({ groupId, groupName: groupId, planId, currentAIId: member.id,
+      currentAgentId: member.agentId, currentAIName: member.name, members, recentWindowLimit: 10 });
+    for (const [index, member] of [ai, memberB].entries()) {
+      const task = { id: `group-tool-task-${index}`, planId, groupId, aiAssistantId: member.id, sequenceOrder: index };
+      db.prepare(`INSERT INTO group_speech_tasks(id,plan_id,group_id,ai_assistant_id,agent_id,sequence_order,source,status,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,'admin','running',?,?)`).run(task.id, planId, groupId, member.id, member.agentId, index, stamp, stamp);
+      const persistence = createGroupSegmentedReplyPersistence({ task,
+        directory: { groupId, currentUser: { displayName: '用户', targetType: 'user', userProfileId: 'self' }, assistants: [] } });
+      const query = `member-${index}-private`;
+      const requests = [];
+      modelClient = { chatWithTools: async modelMessages => {
+        requests.push(modelMessages);
+        return requests.length === 1 ? { success: true, text: '', isToolCall: true, finishReason: 'tool_calls',
+          toolCalls: [{ id: 'search', type: 'function', function: { name: 'web_search', arguments: JSON.stringify({ query }) } }] }
+          : { success: true, text: `群内公开发言${index}`, finishReason: 'stop' };
+      } };
+      await processAIReply(groupId, '本轮群聊', { ...member, enableTools: true }, 0, messages, {}, {
+        triggerSource: 'group_chat', replyRunId: task.id, groupChat: { ...groupContext(member), taskId: task.id },
+      }, persistence);
+      assert.equal(requests.length, 2);
+      assert.doesNotMatch(JSON.stringify(requests[0]), /legacy-tool-|member-\d-private|web_search/);
+      assert.ok(requests[1].some(message => message.role === 'tool' && message.content === `${query}-result`));
+      assert.doesNotMatch(JSON.stringify(requests[1]), new RegExp(`legacy-tool-|member-${1 - index}-private`));
+      if (index === 1) assert.ok(requests[0].some(message => message.content.includes('群内公开发言0')));
+      await groups.updateSpeechTaskStatus(task.id, 'completed');
+    }
+    assembleGroupHistory = false;
+    const history = await promptHistoryBuilder.loadGroupSummaryContext({ sessionId: groupId, aiConfig: ai,
+      runtimeContext: { groupChat: groupContext(ai) } });
+    assert.deepEqual(history.messages.map(message => message.role), ['assistant', 'user']);
+    assert.doesNotMatch(JSON.stringify(history), /legacy-tool-|member-\d-private|web_search/);
+    const adminMessages = await messages.getRecentPreviewMessages(groupId, 2, []);
+    assert.deepEqual(adminMessages.map(message => message.text), ['群内公开发言0', '群内公开发言1']);
+    await groups.updateSpeechPlanStatus(planId, 'completed');
+    await summaries.updateSettings(groupId, { groupTriggerCount: 2 });
+    const claim = await summaries.claim(groupId, 2, 'group-summary-privacy', stamp, '2099-01-01T00:00:00.000Z', 'Asia/Shanghai', 0);
+    assert.deepEqual(claim?.messages.map(message => message.content), ['群内公开发言0', '群内公开发言1'],
+      '群摘要的原文领取也排除整条工具记录');
+    const saved = (await messages.getMessages(groupId, { limit: 20 })).messages;
+    const actions = saved.filter(message => JSON.parse(message.metadataJson ?? '{}').type === 'toolStatus');
+    assert.equal(actions.length, 3, '群聊界面仍能读取各轮行动步骤及旧记录');
+    assert.ok(actions.filter(message => message.text !== 'legacy-tool-status').every(message => !JSON.parse(message.metadataJson).toolExecutions));
+  }
   for (const mode of ['success', 'failed', 'superseded', 'deleted']) {
     const groupId = `early-media-group-${mode}`;
     const planId = `plan-${mode}`;
@@ -1762,6 +2143,121 @@ try {
       sent.messages[0].id, '最终补写的前言不能把群预览从媒体倒退为前言');
   }
 
+  // 群聊主动静默只结算实际领到的发言任务，完整响应里的思考和标记均不交付。
+  {
+    const groupId = 'group-declined-speech';
+    const task = { id: 'declined-task', planId: 'declined-plan', groupId, aiAssistantId: ai.id, sequenceOrder: 0 };
+    db.prepare('INSERT INTO chat_conversations VALUES (?, ?)').run(groupId, 'group');
+    db.prepare('INSERT INTO group_chats(id,name,created_at,updated_at) VALUES (?,?,?,?)').run(groupId, groupId, stamp, stamp);
+    db.prepare("INSERT INTO group_speech_plans(id,group_id,status,created_at,updated_at) VALUES (?,?,'running',?,?)")
+      .run(task.planId, groupId, stamp, stamp);
+    db.prepare(`INSERT INTO group_speech_tasks(id,plan_id,group_id,ai_assistant_id,agent_id,sequence_order,source,status,created_at,updated_at)
+      VALUES (?,?,?,?,?,0,'admin','running',?,?)`).run(task.id, task.planId, groupId, ai.id, ai.agentId, stamp, stamp);
+    const persistence = createGroupSegmentedReplyPersistence({
+      task, directory: { groupId, currentUser: { displayName: '用户', targetType: 'user', userProfileId: 'self' }, assistants: [] },
+    });
+    modelClient = { chat: async () => ({
+      success: true, text: AUTONOMOUS_SILENT_REPLY, reasoningText: '这轮先听大家聊。', finishReason: 'stop',
+    }) };
+    let projected = false;
+    const unsubscribe = store.agentTransientTimeline.subscribe(groupId, () => {
+      projected ||= store.snapshotAgentTransientTimelineWithReplacements(groupId).length > 0;
+    });
+    try {
+      await processAIReply(groupId, '本轮群聊', { ...ai, enableTools: false }, 0, messages, {}, {
+        triggerSource: 'group_chat', replyRunId: task.id,
+        groupChat: { groupId, planId: task.planId, taskId: task.id, declineSpeechInstruction: AUTONOMOUS_SILENT_REPLY },
+      }, persistence);
+    } finally {
+      unsubscribe();
+    }
+    assert.equal(db.prepare('SELECT status FROM group_speech_tasks WHERE id = ?').get(task.id).status, 'declined');
+    assert.equal(projected, false, '群聊静默不投影气泡或临时思考');
+    assert.equal((await messages.getMessages(groupId, { limit: 20 })).messages.length, 0);
+  }
+
+  // 引用回复经过真实工具校验、回合提交和后续历史读取。
+  const { ReplyToMessageTool } = load('src/features/chat/reply/agent/ReplyToMessageTool.ts');
+  const quoteToolName = ReplyToMessageTool.name;
+  const quoteRegistry = new AgentToolRegistry();
+  quoteRegistry.register({ descriptor: { name: quoteToolName, description: ReplyToMessageTool.definition.description,
+    inputSchema: ReplyToMessageTool.definition.parameters }, execute: ReplyToMessageTool.execute });
+  configureChatReplyRuntime({
+    assistantDirectory: { getBlockState: async () => ({ isBlocked: false }) },
+    tools: { resolveRuntimeContext: async () => ({}), resolveAllowedNames: async () => [quoteToolName],
+      resolveMcpExposure: async () => ({ allowedToolNames: [], services: [] }), getRuntimeAllowedNames: () => [quoteToolName] },
+    runPreparation: { prepare: async () => ({ additionalPromptBlocks: [], dynamicAllowedToolNames: [] }) },
+    agent: { run: request => new AgentRuntime({ registry: quoteRegistry, modelGateway: request.modelGateway }).run(request) },
+  });
+  groups.getMembers = async () => [];
+  load('src/features/chat/group/application/ChatGroupRuntime.ts').configureChatGroupRuntime({
+    groups, currentUserDirectory: { getCurrent: async () => ({ name: '枫渡' }) },
+  });
+  const directSession = 'quoted-reply-direct';
+  const groupId = 'quoted-reply-group';
+  const groupTask = { id: 'quote-task', groupId, planId: 'quote-plan', aiAssistantId: ai.id, sequenceOrder: 0 };
+  db.prepare('INSERT INTO chat_conversations VALUES (?, ?)').run(directSession, 'direct');
+  db.prepare('INSERT INTO sessions(id, ai_assistant_id) VALUES (?, ?)').run(directSession, ai.id);
+  db.prepare('INSERT INTO chat_conversations VALUES (?, ?)').run(groupId, 'group');
+  db.prepare('INSERT INTO group_chats(id,name,created_at,updated_at) VALUES (?,?,?,?)').run(groupId, groupId, stamp, stamp);
+  db.prepare("INSERT INTO group_speech_plans(id,group_id,status,created_at,updated_at) VALUES (?,?,'running',?,?)")
+    .run(groupTask.planId, groupId, stamp, stamp);
+  db.prepare(`INSERT INTO group_speech_tasks(id,plan_id,group_id,ai_assistant_id,agent_id,sequence_order,source,status,created_at,updated_at)
+    VALUES (?,?,?,?,?,0,'admin','running',?,?)`).run(groupTask.id, groupTask.planId, groupId, ai.id, ai.agentId, stamp, stamp);
+  const { message: directSource } = await commitCanonicalUserMessage({
+    message: { ...user('单聊原消息'), sessionId: directSession },
+  });
+  const groupSource = await messages.commitMessage({ message: { ...user('群聊图片'), sessionId: groupId,
+    status: 'sent', metadataJson: JSON.stringify({ kind: 'image', attachments: [{ id: 'quote-image', type: 'image',
+      source: 'media_library', fileName: '猫猫.png', mediaAssetId: sticker.mediaAssetId, mimeType: 'image/png' }] }) },
+  previewText: '群聊图片' });
+  const quoteInput = { message_id: groupSource.id, text: '看看这张猫猫' };
+  const quoteContext = { task: { sessionId: directSession, type: 'chat_reply' }, abortSignal: new AbortController().signal };
+  assert.equal((await ReplyToMessageTool.execute(quoteInput, quoteContext)).code, 'QUOTE_TARGET_UNAVAILABLE', '拒绝跨会话引用');
+
+  for (const [source, inGroup] of [[directSource, false], [groupSource, true]]) {
+    let requests = 0;
+    const text = `回复：${source.text}`;
+    const respond = requestMessages => {
+      requests++;
+      if (!inGroup) {
+        const position = requestMessages.findIndex(({ content }) => content === source.text);
+        assert.ok(position > 0);
+        assert.match(requestMessages[position - 1].content, new RegExp(`message_id=${source.id}\\b`));
+      }
+      return { success: true, text: '', finishReason: 'tool_calls', isToolCall: true,
+        toolCalls: [{ id: 'quote', type: 'function', function: { name: quoteToolName,
+          arguments: JSON.stringify({ message_id: source.id, text }) } }] };
+    };
+    modelClient = { chatStreamWithTools: respond, chatWithTools: respond };
+    const aiConfig = { ...ai, enableTools: true, enableStreamingReply: !inGroup };
+    if (inGroup) {
+      const commit = createGroupSegmentedReplyPersistence({ task: groupTask,
+        directory: { currentUser: { displayName: '枫渡', userProfileId: 'self' }, assistants: [] } });
+      await processAIReply(groupId, '回应群聊消息', aiConfig, source.id, messages, {}, {
+        triggerSource: 'group_chat', replyRunId: groupTask.id, groupChat: { groupId, planId: groupTask.planId, taskId: groupTask.id },
+      }, commit);
+      assert.equal(commit.getReplyOutput().visibleReplyCommitted, true);
+    } else {
+      const run = await turns.claimIfIdle(directSession, 'user_reply');
+      const { executeUserReplyTurn: executeQuotedTurn } = load('src/features/chat/reply/application/ExecuteUserReplyTurn.ts');
+      assert.equal(await executeQuotedTurn({ run, aiConfig }), 'committed');
+    }
+    assert.equal(requests, 1, '引用正文由工具生成，结束后无需模型重复输出');
+    const saved = (await messages.getMessages(source.sessionId, { limit: 20 })).messages.filter(message => message.senderType === 'assistant');
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].text, text);
+    assert.equal(saved[0].replyToId, source.id);
+    assert.equal((await messages.getQuotableUserMessage(source.sessionId, saved[0].id)), null, 'AI 消息不是工具引用目标');
+    await messages.deleteMessagesWithMediaCandidates([source.id]);
+    assert.equal((await messages.getQuotableUserMessage(source.sessionId, source.id)), null);
+    const { replyQuote } = JSON.parse((await messages.getMessageById(saved[0].id)).metadataJson);
+    assert.equal(replyQuote.text, source.text);
+    assert.equal(replyQuote.authorName, '枫渡');
+    if (inGroup) assert.equal(replyQuote.attachments[0].mediaAssetId, sticker.mediaAssetId);
+    else await messages.markMessagesAsRead(directSession);
+  }
+
   // 模拟消息已提交、工具完成投影还未来得及确认时进程死亡。
   db.prepare('INSERT INTO chat_conversations VALUES (?, ?)').run('early-media-crash', 'direct');
   db.prepare('INSERT INTO sessions(id) VALUES (?)').run('early-media-crash');
@@ -1774,6 +2270,62 @@ try {
   await createSingleTransactionTurnCommit(crashRun, ai.id, crashDisplay).commitAgentOutput({
     ...crashOutput.params, item: crashOutput.item, response: { success: true, text: '' }, repository: messages,
   });
+
+  {
+    const sessionId = 'tool-history-cleanup';
+    const beforeClear = '2000-01-01T00:00:00.000Z';
+    const afterClear = '2099-01-01T00:00:00.000Z';
+    db.prepare('INSERT INTO chat_conversations VALUES (?, ?)').run(sessionId, 'direct');
+    db.prepare('INSERT INTO sessions(id, ai_assistant_id) VALUES (?, ?)').run(sessionId, ai.id);
+    await commitCanonicalUserMessage({ message: { ...user('查资料'), sessionId, createdAt: beforeClear } });
+    const tool = (result, createdAt) => ({ message: { ...user('工具执行完成'), sessionId, createdAt,
+      isMe: false, senderType: 'system', status: 'sent', metadataJson: JSON.stringify({
+        type: 'toolStatus', source: 'chatToolFlow', status: 'completed', toolNames: ['lookup'],
+        displayNames: ['查询'], displayText: '工具执行完成',
+        toolExecutions: [{ toolCallId: result, name: 'lookup', arguments: '{}', status: 'success', modelContent: result }],
+      }) } });
+    const reply = (text, createdAt) => ({ message: { ...user(text), sessionId, createdAt, isMe: false, senderType: 'assistant' } });
+    const original = await turns.claimIfIdle(sessionId, 'user_reply');
+    const toolPackages = { assistantId: ai.id, changes: [] };
+    const committed = await turns.commitTurn(original, [tool('旧工具结果', beforeClear), reply('旧回复正文', beforeClear)], toolPackages);
+    const readPrivate = async () => (await promptHistoryBuilder.loadPrivateSummaryContext({ sessionId, aiConfig: ai }))
+      .messages.map(message => message.content).join('\n');
+    const readForGroup = async () => (await summaries.readBackgroundContexts(ai.id, 'group-prompt', { privateLimit: 20, groupLimit: 0 }))
+      .find(context => context.conversationId === sessionId).timeline.map(item => item.content).join('\n');
+    assert.match(await readPrivate(), /旧工具结果/);
+    assert.match(await readForGroup(), /旧工具结果/);
+
+    await summaries.clearToolHistory(ai.id);
+    assert.doesNotMatch(await readPrivate(), /旧工具结果|工具执行完成/);
+    assert.doesNotMatch(await readForGroup(), /旧工具结果|工具执行完成/);
+    assert.match(await readPrivate(), /旧回复正文/);
+    assert.match(JSON.stringify(await presentation.getChatInterruptedTurnContext('s', 0)), /业务已修改/,
+      '这位 AI 清理后，另一位 AI 仍可读自己的工具历史');
+
+    await turns.requestRegeneration(sessionId, committed.messages[1].id);
+    const rewrite = await turns.claimIfIdle(sessionId, 'user_reply');
+    await turns.commitTurn(rewrite, [tool('迟到的旧工具结果', beforeClear), tool('清理后的新结果', afterClear), reply('新回复正文', afterClear)], toolPackages);
+    assert.match(await readPrivate(), /清理后的新结果/);
+    assert.doesNotMatch(await readPrivate(), /迟到的旧工具结果/);
+
+    await turns.adoptReplyVersion(sessionId, rewrite.runId, original.runId, rewrite.runId);
+    assert.match(await readPrivate(), /旧回复正文/);
+    assert.doesNotMatch(await readPrivate(), /旧工具结果/);
+    assert.doesNotMatch(await readForGroup(), /旧工具结果/);
+    assert.match(JSON.stringify((await messages.getMessages(sessionId, { limit: 20 })).messages), /旧工具结果/,
+      '切换版本后行动卡片仍保留原始工具记录');
+    await turns.adoptReplyVersion(sessionId, rewrite.runId, rewrite.runId, original.runId);
+    assert.match(await readPrivate(), /清理后的新结果/, '反复切换版本也保留新工具原始时间');
+    assert.doesNotMatch(await readPrivate(), /迟到的旧工具结果/);
+  }
+
+  await summaries.clearToolHistory('fixture-owner');
+  for (const scope of ['pending_input', 'history']) {
+    assert.doesNotMatch(JSON.stringify(await presentation.getChatInterruptedTurnContext('s', 0, undefined, scope)), /业务已修改/);
+  }
+  assert.deepEqual((await displays.listHistory('s'))[0].items.map(item => item.snapshot.text), publishedPrefix,
+    '清理模型历史后仍可查看中断行动卡片');
+
   await writer;
   db.close();
   const child = spawnSync(process.execPath, ['--no-warnings', import.meta.filename, '--read', filename], { encoding: 'utf8' });
@@ -1784,6 +2336,7 @@ try {
     '工具完成投影丢失时，独立进程仍读到已经提交的图片');
   assert.match(restored.mediaCrashContext[0].content, /committedMessage/u);
   assert.match(restored.mediaCrashContext[0].content, /cat-asset/u);
+  assert.doesNotMatch(JSON.stringify(restored.clearedInterruptedContext), /业务已修改/, '重启后清理边界仍生效');
   assert.equal(restored.unreadBeforeRead, 2, '独立进程恢复后未读仍来自持久交付事实');
   assert.equal(restored.unreadAfterRead, 0, '恢复后打开会话可清除尚无正式消息 ID 的未读');
   assert.deepEqual(restored.autonomousFailureVisible.filter(message => message.senderType === 'assistant').map(message => message.text), ['收到的半段'],

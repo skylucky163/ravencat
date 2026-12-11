@@ -1,6 +1,6 @@
 /** 用户任命／撤销触发的有界回复；通知只作为本轮输入，不写成用户发言或系统提示条。 */
 import { getAIAssistantById } from '@features/assistants';
-import { AUTONOMOUS_SILENT_REPLY, requestOptionalProactiveChatReply, requestProactiveChatReply, resolveCanonicalConversation } from '@features/chat';
+import { requestOptionalProactiveChatReply, requestProactiveChatReply, resolveCanonicalConversation } from '@features/chat';
 import { readRoleApplicationNotice } from '@features/chat/composition';
 import { ensureHostDatabaseReady } from '../composition/ensureHostDatabaseReady';
 import type { ApplicationExecutionContext } from './ApplicationExecutionHost';
@@ -64,7 +64,6 @@ async function executeHostApplicationReply(aiId: string, messageId: number, life
       `申请时间 ${card.occurredAt}。`,
       `AI ${JSON.stringify(applicant.name)} 向用户发出了一张申请成为主理 AI 的卡片。你的主理身份仍然有效。`,
       card.decision === 'declined' ? '用户已拒绝该申请。' : '你在任期间，用户只能拒绝这张卡片。',
-      `你可以按自己的性格决定要不要就这件事联系用户。若决定安静处理，请只输出 ${AUTONOMOUS_SILENT_REPLY}，应用会保持静默。`,
     ].join('\n'),
     triggerSource: 'host_role_application', triggerReason: 'host_ai_application',
     relatedEntityType: 'role_application', relatedEntityId: String(messageId),

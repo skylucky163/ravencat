@@ -43,8 +43,6 @@ function restoreFixture(overrides = {}) {
         if (overrides.prepareError) throw overrides.prepareError;
         return {
           restoreId: 'restore-1',
-          createdAt: '2026-01-01T00:00:00Z',
-          appVersion: '2.0.0',
           stableSettingsJson: 'incoming-settings',
           bubbleSkinRootUri: 'file://staging/bubble-skins',
           mediaRootUri: 'file://staging/media/persistent-media',

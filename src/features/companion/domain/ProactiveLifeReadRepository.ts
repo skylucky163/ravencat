@@ -1,4 +1,5 @@
 /** 主动生活只读端口；不拥有 AI 日程的业务事实。 */
+import type { AISchedule } from './AISchedule';
 import type { AIScheduleRecurrence } from './AIScheduleTiming';
 
 export type ProactiveLifeSourceType = 'ai_schedule';
@@ -60,7 +61,13 @@ export interface ProactiveLifeCalendarRecordPage {
   counts: ProactiveLifeDayCount[];
   page: ProactiveLifePage<ProactiveLifeCalendarRecord, ProactiveLifeCalendarCursor>;
 }
+export interface ProactiveLifeScheduleDetail {
+  schedule: AISchedule;
+  resultReason: string | null;
+}
+
 export interface ProactiveLifeReadRepository {
+  getScheduleDetail(input: { scheduleId: string; ownerAIId: string }): Promise<ProactiveLifeScheduleDetail | null>;
   loadCalendar(input: ProactiveLifeCalendarQuery): Promise<ProactiveLifeCalendarRecordPage>;
   listDay(input: ProactiveLifeDayQuery): Promise<ProactiveLifePage<ProactiveLifeCalendarRecord, ProactiveLifeCalendarCursor>>;
 }

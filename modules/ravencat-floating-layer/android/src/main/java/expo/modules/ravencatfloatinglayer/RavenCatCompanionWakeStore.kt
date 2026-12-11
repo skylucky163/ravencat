@@ -37,8 +37,6 @@ internal data class RavenCatCompanionWakeStatus(
   val lastExecutionOutcome: String?,
   val lastExecutionDeliveryEventId: String?,
   val lastExecutionForegroundRunning: Boolean,
-  val pendingNativeWakeCount: Int,
-  val lastPendingWakeAtEpochMs: Long,
 )
 
 internal enum class AIScheduleDiagnosticStage {
@@ -68,9 +66,6 @@ internal object RavenCatCompanionWakeStore {
   private const val KEY_LAST_EXECUTION_FOREGROUND_RUNNING = "lastExecutionForegroundRunning"
   // 同上：legacy persisted key name，值是 completion ring 里的 delivery identity。
   private const val KEY_RECENT_RUNNER_COMPLETION_DELIVERY_IDS = "recentRunnerCompletionEventIds"
-  private const val KEY_PENDING_NATIVE_WAKE_COUNT = "pendingNativeWakeCount"
-  private const val KEY_LAST_PENDING_WAKE_AT_EPOCH_MS = "lastPendingWakeAtEpochMs"
-  private const val KEY_PENDING_QUEUE = "pendingWakeQueue"
   private const val KEY_SCHEDULE_DIAGNOSTICS = "aiScheduleDiagnostics"
   internal const val MAX_SCHEDULE_DIAGNOSTICS = 80
 
@@ -166,8 +161,6 @@ internal object RavenCatCompanionWakeStore {
       lastExecutionOutcome = prefs.getString(KEY_LAST_EXECUTION_OUTCOME, null),
       lastExecutionDeliveryEventId = prefs.getString(KEY_LAST_EXECUTION_DELIVERY_EVENT_ID, null),
       lastExecutionForegroundRunning = prefs.getBoolean(KEY_LAST_EXECUTION_FOREGROUND_RUNNING, false),
-      pendingNativeWakeCount = prefs.getInt(KEY_PENDING_NATIVE_WAKE_COUNT, 0),
-      lastPendingWakeAtEpochMs = prefs.getLong(KEY_LAST_PENDING_WAKE_AT_EPOCH_MS, 0L),
     )
   }
 
@@ -221,29 +214,6 @@ internal object RavenCatCompanionWakeStore {
       .putBoolean(KEY_LAST_HEADLESS_TASK_START_ACCEPTED, false)
       .putString(KEY_LAST_HEADLESS_TASK_START_ERROR, error)
       .apply()
-  }
-
-  @Synchronized
-  fun recordPending(context: Context, event: RavenCatCompanionWakeEvent) {
-    val prefs = prefs(context)
-    // 按 delivery identity 去重：同一 projection 的重复 start failure 只保留最新一份，
-    // 避免填满队列挤掉其他 schedule。
-    val incomingId = event.deliveryId()
-    val queue = readPendingQueue(prefs)
-      .filter { raw -> deliveryIdOfRaw(raw) != incomingId }
-      .toMutableList()
-      .also { it.add(event.toJson().toString()) }
-    val bounded = queue.takeLast(MAX_PENDING_WAKE_EVENTS)
-    prefs
-      .edit()
-      .putLong(KEY_LAST_NATIVE_WAKE_AT_EPOCH_MS, event.createdAtEpochMs)
-      .putString(KEY_LAST_NATIVE_WAKE_REASON, event.wakeReason)
-      .putString(KEY_LAST_NATIVE_WAKE_SOURCE, event.source)
-      .putBoolean(KEY_LAST_NATIVE_WAKE_BRIDGE_CONNECTED, false)
-      .putInt(KEY_PENDING_NATIVE_WAKE_COUNT, bounded.size)
-      .putLong(KEY_LAST_PENDING_WAKE_AT_EPOCH_MS, event.createdAtEpochMs)
-      .putString(KEY_PENDING_QUEUE, JSONArray(bounded).toString())
-      .commit()
   }
 
   /**
@@ -355,30 +325,11 @@ internal object RavenCatCompanionWakeStore {
     )
   }
 
-  /** 恢复出厂：清空全部 wake 状态，防止 pending wake 在新 listener 连上后被消费。 */
+  /** 恢复出厂时清空原生诊断、执行回执和取消标记。 */
   @Synchronized
   fun clearAllForFactoryReset(context: Context) {
     check(prefs(context).edit().clear().commit()) {
       "无法清空 RavenCat wake store"
-    }
-  }
-
-  @Synchronized
-  fun consumeAllPending(context: Context): List<RavenCatCompanionWakeEvent> {
-    val prefs = prefs(context)
-    val queue = readPendingQueue(prefs)
-    if (queue.isEmpty()) return emptyList()
-    prefs
-      .edit()
-      .putInt(KEY_PENDING_NATIVE_WAKE_COUNT, 0)
-      .remove(KEY_PENDING_QUEUE)
-      .commit()
-    return queue.mapNotNull { raw ->
-      try {
-        decodeEvent(JSONObject(raw))
-      } catch (error: Exception) {
-        null
-      }
     }
   }
 
@@ -405,65 +356,12 @@ internal object RavenCatCompanionWakeStore {
       .forEach(editor::remove)
   }
 
-  private fun readPendingQueue(prefs: android.content.SharedPreferences): List<String> {
-    val raw = prefs.getString(KEY_PENDING_QUEUE, null) ?: return emptyList()
-    if (raw.isBlank()) return emptyList()
-    return try {
-      val array = JSONArray(raw)
-      (0 until array.length()).mapNotNull { index -> array.optString(index).takeIf { it.isNotBlank() } }
-    } catch (error: Exception) {
-      emptyList()
-    }
-  }
-
   private fun RavenCatCompanionWakeEvent.deliveryId(): String =
     deliveryEventId?.takeIf { it.isNotBlank() } ?: eventId
-
-  private fun deliveryIdOfRaw(raw: String): String? {
-    return try {
-      val json = JSONObject(raw)
-      json.optString("deliveryEventId").takeIf { it.isNotBlank() }
-        ?: json.optString("eventId").takeIf { it.isNotBlank() }
-    } catch (error: Exception) {
-      null
-    }
-  }
-
-  private fun RavenCatCompanionWakeEvent.toJson(): JSONObject {
-    return JSONObject()
-      .put("wakeReason", wakeReason)
-      .put("source", source)
-      .put("eventId", eventId)
-      .put("createdAtEpochMs", createdAtEpochMs)
-      .put("scheduleRevision", scheduleRevision)
-      .put("hostAIId", hostAIId ?: "")
-      .put("triggerKind", triggerKind ?: "")
-      .put("expectedRemindAtEpochMs", expectedRemindAtEpochMs ?: -1L)
-      .put("projectionToken", projectionToken ?: "")
-      .put("deliveryEventId", deliveryEventId ?: "")
-  }
-
-  private fun decodeEvent(json: JSONObject): RavenCatCompanionWakeEvent? {
-    val eventId = json.optString("eventId").takeIf { it.isNotBlank() }
-      ?: return null
-    return RavenCatCompanionWakeEvent(
-      wakeReason = json.optString("wakeReason").ifBlank { "system_timer" },
-      source = json.optString("source").ifBlank { "companion-service-pending" },
-      eventId = eventId,
-      createdAtEpochMs = json.optLong("createdAtEpochMs", System.currentTimeMillis()),
-      scheduleRevision = json.optLong("scheduleRevision", -1L),
-      hostAIId = json.optString("hostAIId").takeIf { it.isNotBlank() },
-      triggerKind = json.optString("triggerKind").takeIf { it.isNotBlank() },
-      expectedRemindAtEpochMs = json.optLong("expectedRemindAtEpochMs", -1L).takeIf { it >= 0L },
-      projectionToken = json.optString("projectionToken").takeIf { it.isNotBlank() },
-      deliveryEventId = json.optString("deliveryEventId").takeIf { it.isNotBlank() },
-    )
-  }
 
   private fun prefs(context: Context) =
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-  private const val MAX_PENDING_WAKE_EVENTS = 16
   private const val KEY_EXECUTION_CANCELLATION_PREFIX = "executionCancellation:"
   private const val CANCELLATION_MARKER_TTL_MS = 24 * 60 * 60 * 1000L
 }

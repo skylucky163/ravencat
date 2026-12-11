@@ -5,13 +5,14 @@ import type { ChatMessage } from '../../../messages/domain/ChatMessage';
 import { getMessageAttachments } from '../../../messages/domain/chatMessageMetadata';
 import { saveChatImagesToGallery } from '../../../messages/application/SaveChatImagesToGallery';
 
-export function useChatSaveImagesAction(message: ChatMessage | null, isActive: boolean): (() => void) | undefined {
+export function useChatSaveImagesAction(message: ChatMessage | null, isActive: boolean, turnMessages?: readonly ChatMessage[]): (() => void) | undefined {
   const request = useRef<AbortController | null>(null);
   useEffect(() => {
     if (!isActive) request.current?.abort();
     return () => request.current?.abort();
   }, [isActive]);
-  const images = getMessageAttachments(message).filter(attachment => attachment.type === 'image');
+  const images = (turnMessages ? turnMessages.flatMap(getMessageAttachments) : getMessageAttachments(message))
+    .filter(attachment => attachment.type === 'image');
   if (images.length === 0) return undefined;
   return () => {
     if (request.current) return;

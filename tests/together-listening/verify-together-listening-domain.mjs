@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
+import { bootstrapSqlite } from '../helpers/sqlite-bootstrap-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
@@ -141,17 +142,13 @@ function createCoordinator(sqlite) {
   return coordinator;
 }
 
-function createDatabase() {
+async function createDatabase() {
   const sqlite = new DatabaseSync(':memory:');
-  const schema = loadCompiled('src/platform/persistence/sqlite/togetherListeningSchema.ts');
-  sqlite.exec(schema.TOGETHER_LISTENING_ACTIVITIES_SCHEMA);
-  sqlite.exec(schema.TOGETHER_LISTENING_SINGLE_CURRENT_INDEX);
-  sqlite.exec(schema.TOGETHER_LISTENING_CHAT_CREATED_INDEX);
-  sqlite.exec(schema.TOGETHER_LISTENING_HOST_CREATED_INDEX);
+  await bootstrapSqlite(createExecutor(sqlite));
   return sqlite;
 }
 
-const sqlite = createDatabase();
+const sqlite = await createDatabase();
 const coordinator = createCoordinator(sqlite);
 globalThis.__togetherListeningCoordinator = coordinator;
 
@@ -228,6 +225,18 @@ function identityOf(activity) {
 try {
   assert.equal(domain.isTogetherListeningNonTerminalPhase('active'), true);
   assert.equal(domain.isTogetherListeningTerminalPhase('declined_by_ai'), true);
+  const now = new Date(nowEpochMs).toISOString();
+  sqlite.prepare(`INSERT INTO ai_assistants (id, agent_id, name, model, created_at, updated_at)
+    VALUES ('blocked-ai', 'blocked-agent', 'AI', 'test-model', ?, ?)`).run(now, now);
+  sqlite.prepare(`INSERT INTO sessions (id, ai_assistant_id, name, created_at, updated_at, blocked_by_user_at)
+    VALUES ('blocked-chat', 'blocked-ai', '会话', ?, ?, ?)`).run(now, now, now);
+  assert.deepEqual(await lifecycle.createAITogetherListeningInvitation({
+    hostAiId: 'blocked-ai', chatSessionId: 'blocked-chat',
+  }), { status: 'private_chat_blocked' });
+  assert.deepEqual(await lifecycle.createUserTogetherListeningInvitation({
+    hostAiId: 'blocked-ai', chatSessionId: 'blocked-chat',
+  }), { status: 'private_chat_blocked' });
+  assert.equal(countCurrent(), 0);
 
   const userInvitation = await lifecycle.createUserTogetherListeningInvitation({
     hostAiId: 'host-a',
@@ -387,7 +396,7 @@ try {
     { status: 'activity_not_found' },
   );
 
-  const directDatabase = createDatabase();
+  const directDatabase = await createDatabase();
   const insert = directDatabase.prepare(`
     INSERT INTO together_listening_activities (
       id, host_ai_id, chat_session_id, initiator, phase,

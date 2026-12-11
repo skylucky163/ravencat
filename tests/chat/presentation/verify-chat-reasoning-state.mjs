@@ -36,8 +36,13 @@ const { useRecyclingState } = load('node_modules/@shopify/flash-list/src/recycle
   react: React, './useLayoutState': { useLayoutState },
 });
 const flash = { useRecyclingState };
+let finishFocusRelease;
+const textSelection = { releaseTextSelectionFocus: () => finishFocusRelease ? new Promise((resolve) => {
+  finishFocusRelease.resolve = resolve;
+  if (finishFocusRelease.resolvers) finishFocusRelease.resolvers.push(resolve);
+}) : Promise.resolve() };
 const expansionState = load('src/features/chat/presentation/messages/components/reasoningExpansionState.ts', {
-  react: React, '@shopify/flash-list': flash,
+  react: React, '@shopify/flash-list': flash, '@platform/device': textSelection,
 });
 function create(element) {
   const expandedKeys = new Set();
@@ -61,18 +66,16 @@ const native = {
   StyleSheet: { create: (value) => value, hairlineWidth: 1 },
   Dimensions: { get: () => ({ height: 600 }) },
 };
-let finishFocusRelease;
-const textSelection = { releaseTextSelectionFocus: () => finishFocusRelease ? new Promise((resolve) => {
-  finishFocusRelease.resolve = resolve;
-  if (finishFocusRelease.resolvers) finishFocusRelease.resolvers.push(resolve);
-}) : Promise.resolve() };
 const processCard = { __esModule: true, default: (props) => React.createElement('ProcessCard', props, props.expanded ? props.children : null) };
 const styles = { createMessageBubbleStyles: () => ({}) };
+const renderUtils = load('src/features/chat/presentation/messages/components/chatMessageRenderUtils.ts', {
+  './chatActionGrouping': {},
+});
 const contents = {
   BubbleAttachmentList: 'Attachments', BubbleTextContent: 'Body', TranslationBlock: 'Translation',
   COMMON_PLAIN_TEXT_STYLE: {}, MOON_KIMI_AI_PARAGRAPH_SPACING: 1,
-  createMarkdownStylePreset: () => ({}), getBubbleVariant: () => 'reasoning',
-  shouldRenderMarkdownText: () => false, shouldUseWideMarkdownLayout: () => false,
+  createMarkdownStylePreset: () => ({}),
+  shouldRenderMarkdownText: renderUtils.shouldRenderMarkdownText, shouldUseWideMarkdownLayout: () => false,
 };
 const defaultStub = (name) => ({ __esModule: true, default: name });
 const Bubble = load('src/features/chat/presentation/messages/MessageBubble/index.tsx', {
@@ -80,7 +83,6 @@ const Bubble = load('src/features/chat/presentation/messages/MessageBubble/index
   '../../../appearance/presentation/BubbleSkinDrawing': {},
   '../../../appearance/presentation/BubbleDecorationLayer': {},
   '../components/reasoningExpansionState': expansionState,
-  '@platform/device': textSelection,
   react: React, 'react-native': native, '@shared/theme': themeApi, '@shopify/flash-list': flash,
   './styles': styles, './Avatar': { Avatar: 'Avatar' }, './ReplyQuote': { ReplyQuote: 'Quote' },
   './TokenInfo': { TokenInfo: 'TokenInfo' }, './ReasoningHeader': { ReasoningHeader: 'ReasoningHeader' },
@@ -90,9 +92,18 @@ const Bubble = load('src/features/chat/presentation/messages/MessageBubble/index
   '../../../messages/domain/ChatCodeBlock': load('src/features/chat/messages/domain/ChatCodeBlock.ts'),
   './OfficialReplicaProcessCard': processCard, './PaperNoteMessageFrame': defaultStub('PaperFrame'),
   './StickerMessageCard': defaultStub('Sticker'), './VoiceMessageCard': defaultStub('Voice'),
-  './layoutProbe': { isLayoutProbeEnabled: () => false }, './MessageBubbleContent': contents,
+  '../components/chatMessageRenderUtils': renderUtils, './MessageBubbleContent': contents,
 }).default;
-const bubbleProps = (id) => ({ messageId: id, text: `思考 ${id}`, isMe: false, senderType: 'reasoning', onPreviewFile: () => {}, reasoningSurface: theme.id === 'moon-kimi' ? 'official-replica' : 'default' });
+const bubbleProps = (id, text = `思考 ${id}`) => {
+  const message = { text, isMe: false, senderType: 'reasoning' };
+  return {
+    ...message,
+    messageId: id,
+    renderState: renderUtils.buildMessageBubbleRenderState({ ...message, attachments: [], isToolStatusMessage: false }),
+    onPreviewFile: () => {},
+    reasoningSurface: theme.id === 'moon-kimi' ? 'official-replica' : 'default',
+  };
+};
 function header(renderer) { return renderer.root.findByType(theme.id === 'moon-kimi' ? 'ProcessCard' : 'ReasoningHeader'); }
 function expanded(renderer) { const props = header(renderer).props; return props.expanded ?? props.isExpanded; }
 async function verifyRepeatedToggle(toggle, isExpanded) {
@@ -141,7 +152,7 @@ for (const id of ['default-light', 'paper-note', 'moon-kimi']) {
     });
     assert.equal(header(renderer).props.scrollable, true);
   }
-  act(() => renderer.update(React.createElement(Bubble, { ...bubbleProps(101), text: '同一条消息追加思考' })));
+  act(() => renderer.update(React.createElement(Bubble, bubbleProps(101, '同一条消息追加思考'))));
   assert.equal(expanded(renderer), true);
   if (id === 'moon-kimi') {
     assert.equal(header(renderer).props.scrollable, true, '同一消息更新正文时保留已测量尺寸');
@@ -187,53 +198,85 @@ console.log('同时挂载的不同气泡状态独立，没有直接共享展开�
 
 const ActionGroup = load('src/features/chat/presentation/messages/MessageBubble/ActionGroupProcessCard.tsx', {
   '../components/reasoningExpansionState': expansionState,
-  '@platform/device': textSelection,
   react: React, 'react-native': native, '@expo/vector-icons': { Ionicons: 'Icon' },
-  '@shopify/flash-list': { ...flash, useMappingHelper: () => ({ getMappingKey: (key) => key }) },
+  'lucide-react-native': { ChevronDown: 'ChevronDown', ChevronRight: 'ChevronRight' },
+  '@shopify/flash-list': { ...flash, useMappingHelper: () => ({ getMappingKey: (_key, index) => index }) },
   '@features/chat/messages/domain': {
     parseMessageMetadata: (message) => JSON.parse(message.metadataJson),
     isToolStatusMessageMetadata: (metadata) => metadata.type === 'toolStatus',
   },
   '@features/chat/messages/application/AgentTransientTimeline': { getAgentTimelineRenderKey: (message) => String(message.id) },
-  '@shared/theme': { ...themeApi, getChatInteractionProfile: (value) => ({ reasoningSurface: value.id === 'moon-kimi' ? 'official-replica' : 'default', toolStatusSurface: value.id === 'moon-kimi' ? 'official-replica' : 'default' }) },
+  '@shared/theme': themeApi,
   './styles': styles, './OfficialReplicaProcessCard': processCard, './MessageBubbleContent': contents,
+  './StickerMessageCard': defaultStub('StickerMessageCard'),
+  './VoiceMessageCard': defaultStub('VoiceMessageCard'),
+  './ReasoningHeader': load('src/features/chat/presentation/messages/MessageBubble/ReasoningHeader.tsx', {
+    react: React, 'react-native': native, '@shared/theme': themeApi, './styles': styles,
+    './CollapseArrow': { CollapseArrow: 'CollapseArrow' },
+  }),
 }).default;
-for (const id of ['default-light', 'paper-note', 'moon-kimi']) {
+for (const id of ['default-light', 'default-dark', 'liquid-glass', 'paper-note', 'moon-kimi']) {
   theme = { ...theme, id };
+  const isMoonKimi = id === 'moon-kimi';
   const children = ['已调用：打开朋友圈', '已调用：读取动态', '已调用：点赞'].map((displayText, index) => ({ id: index + 1, senderType: 'system', text: displayText, metadataJson: JSON.stringify({ type: 'toolStatus', status: 'completed', displayText }) }));
   const group = { key: 'tools-only', children, isRunning: false };
   let renderer;
   act(() => { renderer = create(React.createElement(ActionGroup, { group })); });
-  const actionHeader = () => renderer.root.findByType(id === 'moon-kimi' ? 'ProcessCard' : 'TouchableOpacity');
+  const actionHeader = () => isMoonKimi ? renderer.root.findByType('ProcessCard')
+    : renderer.root.findAllByType('TouchableOpacity').find((node) => node.props.accessibilityLabel === '行动步骤');
+  const toggleAction = () => actionHeader().props[isMoonKimi ? 'onToggle' : 'onPress']();
+  const reasoningHeaders = () => renderer.root.findAllByType('TouchableOpacity')
+    .filter((node) => node.props.accessibilityLabel === '思维链');
+  const toggleReasoning = (index) => reasoningHeaders()[index].props.onPress();
+  const bodyTexts = () => renderer.root.findAllByType('Body').map((node) => node.props.text);
   await verifyRepeatedToggle(
-    () => actionHeader().props[id === 'moon-kimi' ? 'onToggle' : 'onPress'](),
-    () => id === 'moon-kimi' ? actionHeader().props.expanded : renderer.root.findAllByType('Text').some((node) => String(node.props.children).startsWith('已调用：')),
+    toggleAction,
+    () => isMoonKimi ? actionHeader().props.expanded : actionHeader().props.accessibilityState.expanded,
   );
-  await act(async () => renderer.root.findByType(id === 'moon-kimi' ? 'ProcessCard' : 'TouchableOpacity').props[id === 'moon-kimi' ? 'onToggle' : 'onPress']());
-  assert.equal(renderer.root.findAllByType('Body').length, 0, '纯工具步骤不得生成思维链占位');
+  await act(async () => toggleAction());
+  assert.equal(reasoningHeaders().length, 0, '纯工具步骤不得生成思维链入口');
+  assert.deepEqual(bodyTexts(), [], '纯工具步骤不得生成思维链正文');
   const texts = renderer.root.findAllByType('Text').map((node) => node.props.children);
   assert.deepEqual(texts.filter((text) => String(text).startsWith('已调用：')), children.map((child) => child.text), '无思维链的模型仍应完整按顺序展示每个工具步骤');
   const reasoning = { id: 4, senderType: 'reasoning', text: '真实思考内容', metadataJson: '{}' };
   act(() => renderer.update(React.createElement(ActionGroup, { group: { ...group, children: [reasoning, ...children] } })));
-  assert.deepEqual(renderer.root.findAllByType('Body').map((node) => node.props.text), ['真实思考内容'], '修复纯工具步骤后，真实思维链仍须完整显示');
+  assert.deepEqual(bodyTexts(), isMoonKimi ? [reasoning.text] : [], '打开行动步骤时只有 Moon / Kimi 直接显示思考正文');
   const secondReasoning = { ...reasoning, id: 5, text: '**第二段**\n思考内容' };
   const activity = { id: 6, senderType: 'system', text: '等待 AI 响应…', metadataJson: JSON.stringify({ type: 'agentActivity', phase: 'started' }) };
-  act(() => renderer.update(React.createElement(ActionGroup, { group: { ...group, children: [activity, reasoning, ...children, secondReasoning] } })));
+  const emptyReasoning = { ...reasoning, id: 7, text: '  \n' };
+  const mixedChildren = [activity, reasoning, ...children, secondReasoning];
+  act(() => renderer.update(React.createElement(ActionGroup, { group: { ...group, children: isMoonKimi ? mixedChildren : [...mixedChildren, emptyReasoning] } })));
+  if (!isMoonKimi) {
+    const steps = renderer.root.findAllByType('Text').map((node) => node.props.children)
+      .filter((text) => text === '思维链' || String(text).startsWith('已调用：'));
+    assert.deepEqual(steps, ['思维链', ...children.map((child) => child.text), '思维链'], '思考入口和工具步骤保留原顺序，空白思考没有入口');
+    assert.deepEqual(reasoningHeaders().map((node) => node.props.accessibilityState.expanded), [false, false]);
+    await verifyRepeatedToggle(() => toggleReasoning(0), () => reasoningHeaders()[0].props.accessibilityState.expanded);
+    await act(async () => toggleReasoning(1));
+    assert.deepEqual(bodyTexts(), [activity.text, secondReasoning.text], '每段思维链独立展开');
+    const streamedReasoning = { ...secondReasoning, text: `${secondReasoning.text}追加` };
+    act(() => renderer.update(React.createElement(ActionGroup, { group: { ...group, children: [activity, reasoning, ...children, streamedReasoning] } })));
+    assert.deepEqual(bodyTexts(), [activity.text, streamedReasoning.text], '流式更新保留同一段思维链的展开状态');
+    act(() => renderer.update(React.createElement(ActionGroup, { group: { ...group, children: mixedChildren } })));
+    await act(async () => toggleReasoning(0));
+  }
   assert.deepEqual(renderer.root.findAllByType('Body').map((node) => node.props.selectable), [false, true, true], '行动步骤仅思考正文启用原生选择');
   finishFocusRelease = {};
   let collapse;
-  act(() => { collapse = renderer.root.findByType(id === 'moon-kimi' ? 'ProcessCard' : 'TouchableOpacity').props[id === 'moon-kimi' ? 'onToggle' : 'onPress'](); });
+  act(() => { collapse = toggleAction(); });
   assert.equal(renderer.root.findAllByType('Body').length, 3, '原生选区释放之前正文不能卸载');
   await act(async () => { finishFocusRelease.resolve(); await collapse; });
   assert.equal(renderer.root.findAllByType('Body').length, 0, '释放后折叠正文');
   finishFocusRelease = null;
-  await act(async () => renderer.root.findByType(id === 'moon-kimi' ? 'ProcessCard' : 'TouchableOpacity').props[id === 'moon-kimi' ? 'onToggle' : 'onPress']());
+  await act(async () => toggleAction());
+  assert.deepEqual(bodyTexts(), [activity.text, reasoning.text, secondReasoning.text], '重新打开行动卡保留思维链展开状态');
   finishFocusRelease = {};
-  act(() => { collapse = renderer.root.findByType(id === 'moon-kimi' ? 'ProcessCard' : 'TouchableOpacity').props[id === 'moon-kimi' ? 'onToggle' : 'onPress'](); });
-  act(() => renderer.update(React.createElement(ActionGroup, { group: { ...group, key: 'recycled-group', children: [activity, reasoning, ...children, secondReasoning] } })));
-  await act(async () => renderer.root.findByType(id === 'moon-kimi' ? 'ProcessCard' : 'TouchableOpacity').props[id === 'moon-kimi' ? 'onToggle' : 'onPress']());
+  act(() => { collapse = toggleAction(); });
+  const recycledChildren = mixedChildren.map((message) => ({ ...message, id: message.id + 10 }));
+  act(() => renderer.update(React.createElement(ActionGroup, { group: { ...group, key: 'recycled-group', children: recycledChildren } })));
+  await act(async () => toggleAction());
   await act(async () => { finishFocusRelease.resolve(); await collapse; });
-  assert.equal(renderer.root.findAllByType('Body').length, 3, '旧选区释放完成不能折叠回收后正在阅读的新行动步骤');
+  assert.deepEqual(bodyTexts(), isMoonKimi ? [activity.text, reasoning.text, secondReasoning.text] : [activity.text], '旧选区释放不能折叠新行动卡，新思维链也不继承其他步骤的状态');
   finishFocusRelease = null;
   act(() => renderer.update(React.createElement(ActionGroup, { group: { ...group, children: [reasoning] } })));
   assert.deepEqual(renderer.root.findAllByType('Body').map((node) => node.props.text), ['真实思考内容'], '回收回原行动步骤时恢复其展开意图');
@@ -265,6 +308,7 @@ const { BubbleTextContent } = load('src/features/chat/presentation/messages/Mess
   react: React, 'react-native': native, '@shared/theme': themeApi,
   'react-native-markdown-renderer': markdownLibrary,
   './selectableMarkdownRenderer': selectableMarkdown,
+  '../components/chatMessageRenderUtils': renderUtils,
   '@shopify/flash-list': { useMappingHelper: () => ({ getMappingKey: (key) => key }) },
   './AttachmentCard': defaultStub('Attachment'), './styles': styles,
 });
@@ -297,7 +341,6 @@ const { TouchableMessageBubble } = load('src/features/chat/presentation/messages
   react: React, 'react-native': { ...native, TouchableWithoutFeedback: 'TouchableWithoutFeedback' },
   'lucide-react-native': { Check: 'Check', Circle: 'Circle' },
   '../MessageBubble': defaultStub('MessageBubble'), '../MessageBubble/ActionGroupProcessCard': defaultStub('ActionGroup'),
-  '../MessageBubble/layoutProbe': { isLayoutProbeEnabled: () => false },
   './TogetherListeningActivityCard': defaultStub('TogetherListeningCard'), './ChatMessageInlineActions': defaultStub('InlineActions'),
   './RoleApplicationCard': { RoleApplicationCard: 'RoleApplicationCard' },
   '../../../messages/domain/RoleApplicationCard': load('src/features/chat/messages/domain/RoleApplicationCard.ts', { './chatMessageMetadata': messageMetadata }),

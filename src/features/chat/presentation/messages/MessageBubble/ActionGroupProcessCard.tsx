@@ -1,18 +1,21 @@
 /** 渲染一个按时间线连续分段得到的 Agent 行动步骤。 */
 
-import React, { memo, useCallback, useMemo, useRef } from 'react';
+import React, { memo, useCallback, useMemo } from 'react';
 import { useMappingHelper, useRecyclingState } from '@shopify/flash-list';
 import {
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
+  type GestureResponderEvent,
   type LayoutChangeEvent,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { releaseTextSelectionFocus } from '@platform/device';
+import { ChevronDown, ChevronRight } from 'lucide-react-native';
 
 import {
+  getMessageSticker,
+  getMessageVoice,
   isToolStatusMessageMetadata,
   parseMessageMetadata,
 } from '@features/chat/messages/domain';
@@ -26,6 +29,9 @@ import {
 } from '@shared/theme';
 import { createMessageBubbleStyles } from './styles';
 import OfficialReplicaProcessCard from './OfficialReplicaProcessCard';
+import { ReasoningHeader } from './ReasoningHeader';
+import StickerMessageCard from './StickerMessageCard';
+import VoiceMessageCard from './VoiceMessageCard';
 import {
   BubbleTextContent,
   COMMON_PLAIN_TEXT_STYLE,
@@ -36,6 +42,7 @@ import {
 
 interface ActionGroupProcessCardProps {
   group: ActionGroupPresentationItem;
+  onTurnLongPress?: (runId: string, position: { x: number; y: number }) => void;
   onNestedScrollActiveChange?: (isActive: boolean) => void;
 }
 
@@ -92,27 +99,82 @@ function createActionGroupStyles(theme: PresentationTheme) {
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: theme.colors.border.default,
     },
-    toolRow: {
+    blockedMessageHeader: {
+      minHeight: 44,
+      marginLeft: 0,
+      marginBottom: 0,
+    },
+    stepRow: {
       flexDirection: 'row',
       alignItems: 'center',
       minHeight: 24,
     },
-    toolIcon: {
+    reasoningRow: {
+      alignSelf: 'stretch',
+      minHeight: 44,
+      paddingRight: theme.spacing.sm,
+    },
+    stepIcon: {
       marginRight: theme.spacing.sm,
     },
-    toolText: {
+    stepText: {
       flex: 1,
       fontSize: theme.typography.bodySmall.fontSize,
       lineHeight: 20,
       color: theme.colors.text.secondary,
     },
+    reasoningChevron: {
+      marginLeft: theme.spacing.sm,
+    },
   });
+}
+
+function ActionGroupDisclosure({ stepKey, styles, iconColor, renderBody, blockedMessage }: {
+  stepKey: string;
+  styles: ReturnType<typeof createActionGroupStyles>;
+  iconColor: string;
+  renderBody: () => React.ReactElement;
+  blockedMessage?: boolean;
+}) {
+  const [isExpanded, handleToggle] = useReasoningExpansion(`action-reasoning:${stepKey}`);
+  const Chevron = isExpanded ? ChevronDown : ChevronRight;
+  return (
+    <>
+      {blockedMessage ? (
+        <ReasoningHeader
+          isExpanded={isExpanded}
+          onToggle={handleToggle}
+          style={styles.blockedMessageHeader}
+          label="屏蔽的消息"
+        />
+      ) : (
+        <TouchableOpacity
+          style={[styles.stepRow, styles.reasoningRow]}
+          accessibilityRole="button"
+          accessibilityLabel="思维链"
+          accessibilityState={{ expanded: isExpanded }}
+          onPress={handleToggle}
+          activeOpacity={0.7}
+        >
+          <Ionicons name="bulb-outline" size={16} color={iconColor} style={styles.stepIcon} />
+          <Text style={styles.stepText}>思维链</Text>
+          <Chevron size={16} color={iconColor} style={styles.reasoningChevron} />
+        </TouchableOpacity>
+      )}
+      {isExpanded ? renderBody() : null}
+    </>
+  );
 }
 
 function ActionGroupProcessCard({
   group,
+  onTurnLongPress,
   onNestedScrollActiveChange,
 }: ActionGroupProcessCardProps) {
+  const runId = !group.isRunning && group.runKey?.startsWith('run:') ? group.runKey.slice(4) : null;
+  const onHeaderLongPress = runId && onTurnLongPress
+    ? ({ nativeEvent }: GestureResponderEvent) => onTurnLongPress(runId, { x: nativeEvent.pageX, y: nativeEvent.pageY })
+    : undefined;
   const theme = useTheme();
   const interactionProfile = getChatInteractionProfile(theme);
   const styles = useMemo(() => createMessageBubbleStyles(theme), [theme]);
@@ -122,10 +184,7 @@ function ActionGroupProcessCard({
     [styles, theme]
   );
   const { getMappingKey } = useMappingHelper();
-  const [isExpanded, setIsExpanded] = useReasoningExpansion(group.key);
-  const currentGroupKey = useRef(group.key);
-  currentGroupKey.current = group.key;
-  const toggleRequest = useRef(0);
+  const [isExpanded, handleToggle] = useReasoningExpansion(group.key);
   const [bodyHeight, setBodyHeight] = useRecyclingState(0, [group.key]);
   const [contentHeight, setContentHeight] = useRecyclingState(0, [group.key]);
   const isScrollable = isExpanded && bodyHeight > 0 && contentHeight > bodyHeight + 8;
@@ -140,17 +199,6 @@ function ActionGroupProcessCard({
       : activity.responded ? 'AI 已响应，正在处理…' : '等待 AI 响应…'}`
     : group.isRunning ? '行动步骤 · 正在处理…' : '行动步骤';
 
-  const handleToggle = useCallback(async () => {
-    const request = ++toggleRequest.current;
-    if (isExpanded) {
-      // 原生焦点必须先释放，之后才能卸载选区；异步期间回收的旧卡片不再改变新组状态。
-      await releaseTextSelectionFocus();
-      if (currentGroupKey.current !== group.key || request !== toggleRequest.current) return;
-    }
-    // 连点表达当前标题的同一个目标；旧的异步收起不能反转或覆盖新点击。
-    setIsExpanded(!isExpanded);
-  }, [group.key, isExpanded, setIsExpanded]);
-
   const handleBodyLayout = useCallback((event: LayoutChangeEvent) => {
     setBodyHeight(event.nativeEvent.layout.height);
   }, [setBodyHeight]);
@@ -159,35 +207,60 @@ function ActionGroupProcessCard({
     setContentHeight(height);
   }, [setContentHeight]);
 
-  const childrenContent = isExpanded ? group.children.map((message, index) => {
+  const visibleChildren = isExpanded && !isOfficialReplica
+    ? group.children.filter((message) => message.senderType !== 'reasoning' || message.text.trim())
+    : group.children;
+  const childrenContent = isExpanded ? visibleChildren.map((message, index) => {
+    const renderKey = getAgentTimelineRenderKey(message);
     const metadata = parseMessageMetadata(message);
-    const isToolStatus = isToolStatusMessageMetadata(metadata);
+    const isReasoning = message.senderType === 'reasoning';
+    const blockedVoice = metadata?.blockedScheduleMessage && getMessageVoice(message);
+    const blockedSticker = metadata?.blockedScheduleMessage && getMessageSticker(message);
+    const renderBody = () => (
+      <BubbleTextContent
+        selectable={isReasoning}
+        hasTextContent={Boolean(message.text.trim())}
+        shouldUseMarkdown={shouldRenderMarkdownText(message.text)}
+        text={message.text}
+        markdownStyles={reasoningMarkdownStyles}
+        plainTextStyle={[styles.reasoningText, COMMON_PLAIN_TEXT_STYLE]}
+        paragraphSpacing={isOfficialReplica ? MOON_KIMI_AI_PARAGRAPH_SPACING : null}
+      />
+    );
     return (
       <View
-        key={getMappingKey(getAgentTimelineRenderKey(message), index)}
+        key={getMappingKey(renderKey, index)}
         style={index > 0 ? actionStyles.childWithDivider : actionStyles.child}
       >
-        {isToolStatus ? (
-          <View style={actionStyles.toolRow}>
+        {isToolStatusMessageMetadata(metadata) ? (
+          <View style={actionStyles.stepRow}>
             <Ionicons
               name={metadata.status === 'failed' ? 'alert-circle-outline' : 'construct-outline'}
               size={16}
               color={theme.colors.icon.secondary}
-              style={actionStyles.toolIcon}
+              style={actionStyles.stepIcon}
             />
-            <Text style={actionStyles.toolText}>{metadata.displayText}</Text>
+            <Text style={actionStyles.stepText}>{metadata.displayText}</Text>
           </View>
-        ) : (
-          <BubbleTextContent
-            selectable={message.senderType === 'reasoning'}
-            hasTextContent={Boolean(message.text.trim())}
-            shouldUseMarkdown={shouldRenderMarkdownText(message.text)}
-            text={message.text}
-            markdownStyles={reasoningMarkdownStyles}
-            plainTextStyle={[styles.reasoningText, COMMON_PLAIN_TEXT_STYLE]}
-            paragraphSpacing={isOfficialReplica ? MOON_KIMI_AI_PARAGRAPH_SPACING : null}
+        ) : metadata?.blockedScheduleMessage ? (
+          <ActionGroupDisclosure
+            stepKey={renderKey}
+            styles={actionStyles}
+            iconColor={theme.colors.icon.secondary}
+            blockedMessage
+            renderBody={() => blockedVoice ? (
+              <VoiceMessageCard playbackTarget={{ kind: 'message', id: message.id, isIncoming: false }}
+                voice={blockedVoice} transcript={message.text} isTranscriptExpanded isMe={false} />
+            ) : blockedSticker ? <StickerMessageCard sticker={blockedSticker} /> : renderBody()}
           />
-        )}
+        ) : isReasoning && !isOfficialReplica ? (
+          <ActionGroupDisclosure
+            stepKey={renderKey}
+            styles={actionStyles}
+            iconColor={theme.colors.icon.secondary}
+            renderBody={renderBody}
+          />
+        ) : renderBody()}
       </View>
     );
   }) : null;
@@ -204,6 +277,7 @@ function ActionGroupProcessCard({
             collapsible
             expanded={isExpanded}
             onToggle={handleToggle}
+              onHeaderLongPress={onHeaderLongPress}
             scrollable={isScrollable}
             showsVerticalScrollIndicator={isScrollable}
             onBodyLayout={handleBodyLayout}
@@ -226,6 +300,7 @@ function ActionGroupProcessCard({
           accessibilityLabel={title}
           accessibilityState={{ expanded: isExpanded }}
           onPress={handleToggle}
+          onLongPress={onHeaderLongPress}
           activeOpacity={0.7}
         >
           <Text style={actionStyles.defaultChevron}>{isExpanded ? '⌄' : '›'}</Text>

@@ -12,12 +12,13 @@ import {
   getTimeRangeKey,
   previousHistoryCursor,
 } from '../utils/timeUtils';
-import type { ViewType, TimeRange, SummaryData } from '../historyTypes';
+import type { LedgerRangeSummary } from '../../domain/LedgerRepository';
+import type { ViewType, TimeRange } from '../historyTypes';
 
 interface UseHistoryScreenOptions {
   initialView: ViewType;
   initialDate: Date;
-  onSelectTimeRange: (timeRange: TimeRange, summary: SummaryData) => void;
+  onSelectTimeRange: (timeRange: TimeRange) => void;
 }
 
 export function useHistoryScreen({
@@ -29,7 +30,7 @@ export function useHistoryScreen({
   const [timeRanges, setTimeRanges] = useState<TimeRange[]>(() =>
     buildHistoryRanges(initialView, initialDate)
   );
-  const [summaries, setSummaries] = useState<Map<string, SummaryData>>(new Map());
+  const [summaries, setSummaries] = useState<Map<string, LedgerRangeSummary>>(new Map());
   const [loading, setLoading] = useState(false);
 
   // 窗口游标、已展开范围、单飞标记和换代标记都要同步读取，不能等下一次渲染。
@@ -53,7 +54,7 @@ export function useHistoryScreen({
       const entries = await Promise.all(
         ranges.map(async (range) => {
           const summary = await getLedgerRangeSummary(range.startDate, range.endDate);
-          return [getTimeRangeKey(range), { timeRange: range, ...summary }] as const;
+          return [getTimeRangeKey(range), summary] as const;
         })
       );
       if (epoch !== epochRef.current) return false;
@@ -161,9 +162,8 @@ export function useHistoryScreen({
 
   const handleSelectCard = useCallback(
     (timeRange: TimeRange) => {
-      const summary = summaries.get(getTimeRangeKey(timeRange));
-      if (summary) {
-        onSelectTimeRange(timeRange, summary);
+      if (summaries.has(getTimeRangeKey(timeRange))) {
+        onSelectTimeRange(timeRange);
       }
     },
     [summaries, onSelectTimeRange]

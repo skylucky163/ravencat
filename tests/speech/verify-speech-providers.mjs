@@ -624,14 +624,14 @@ try {
     assert.match(missing.errorInfo.message, /未配置.*STT 模型/);
     assert.equal(missing.errorInfo.message, missing.rawError);
   }
-  const missingVoice = await voice.startVoiceMessageTranscription({});
+  const missingVoice = await voice.startVoiceMessageTranscription();
   assert.equal(missingVoice.code, 'VOICE_STT_NOT_CONFIGURED');
   assert.match(missingVoice.errorInfo.message, /辅助模型中心/);
   assert.equal(sockets.length, socketsBeforeMissingModel);
 
   const unavailableReason = '所选 STT 模型配置不可用，请检查配置或重新选择 STT 模型';
   resolver.configureSpeechModelResolver(async () => { throw new Error(unavailableReason); });
-  const unavailable = await voice.startVoiceMessageTranscription({});
+  const unavailable = await voice.startVoiceMessageTranscription();
   assert.equal(unavailable.code, 'VOICE_STT_CONFIGURATION_INVALID');
   assert.equal(unavailable.errorInfo.message, unavailableReason);
   assert.equal(sockets.length, socketsBeforeMissingModel);
@@ -646,7 +646,7 @@ try {
   assert.match(cloudFailure.errorInfo.message, /提前关闭/);
 
   const networkReason = '阿里百炼实时语音识别 WebSocket 网络失败：HTTP 429: STT concurrent limit';
-  const failedVoiceStart = voice.startVoiceMessageTranscription({});
+  const failedVoiceStart = voice.startVoiceMessageTranscription();
   await Promise.resolve(); await Promise.resolve();
   sockets.at(-1).onerror({ message: 'HTTP 429: STT concurrent limit' });
   const startFailure = await failedVoiceStart;
@@ -663,7 +663,7 @@ try {
   assert.deepEqual(sessionErrors, [networkReason], '会话错误不能被通用模型文案替换');
   failedSession.session.close();
 
-  const openingFailedVoice = voice.startVoiceMessageTranscription({});
+  const openingFailedVoice = voice.startVoiceMessageTranscription();
   await Promise.resolve(); await Promise.resolve();
   const failedVoiceSocket = sockets.at(-1);
   failedVoiceSocket.onopen(); failedVoiceSocket.message('task-started');
@@ -672,7 +672,7 @@ try {
   failedVoiceSocket.onerror({ message: 'HTTP 429: STT concurrent limit' });
   assert.equal((await finishingFailedVoice).errorInfo.message, networkReason, '结束录音后的失败结果仍保留具体原因');
 
-  const openingVoice = voice.startVoiceMessageTranscription({});
+  const openingVoice = voice.startVoiceMessageTranscription();
   await Promise.resolve(); await Promise.resolve();
   const voiceSocket = sockets.at(-1); voiceSocket.onopen(); voiceSocket.message('task-started');
   const voiceSession = await openingVoice;
@@ -849,7 +849,7 @@ try {
 
   for (const configuration of [volcConfig, stepConfig]) {
     resolver.configureSpeechModelResolver(async () => ({ ...configuration, modelConfigId: 'new-stt', modelConfigName: '新实时识别' }));
-    const opening = voice.startVoiceMessageTranscription({});
+    const opening = voice.startVoiceMessageTranscription();
     await new Promise(setImmediate);
     const socket = sockets.at(-1); socket.onopen();
     if (configuration === volcConfig) volcResponse(socket, {});

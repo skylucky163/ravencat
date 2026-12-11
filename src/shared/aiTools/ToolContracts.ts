@@ -1,5 +1,6 @@
 /** 定义 Feature 工具与应用级注册中心共享的稳定契约。 */
 import type { MemoryParticipationMode } from '../prompt/types';
+import type { ModelImageInput } from './VisionImageMetadata';
 export interface ToolExecuteResult {
   success: boolean;
   message?: string;
@@ -8,7 +9,7 @@ export interface ToolExecuteResult {
   errorCode?: string;
   data?: unknown;
   /** 已完成读取的视觉观察，沿用 Agent history 附图契约。 */
-  modelImages?: { url: string }[];
+  modelImages?: ModelImageInput[];
   suppressAssistantReply?: boolean;
 }
 

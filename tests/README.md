@@ -101,7 +101,7 @@ npm run verify:all -- --list  # 只查看本次执行计划，不执行或生成
 3. **提交前**：`npm run typecheck`，并对改动文件执行 `npx eslint`（全库 `npm run lint` 较慢）。
 4. **架构相关改动**：`npm run architecture:aliases` / `architecture:check` / `architecture:sqlite` / `architecture:styles` / `architecture:cycles` / `architecture:snapshot:check`。
 
-历史遗留失败与不稳定项记录在 `docs/verification/` 下，跑全量前先确认当前基线，避免把既有问题当成新回归。
+历史排查记录不是全量验收的前置依赖；当前改动是否引入回归，以同一工作树改动前后的失败集逐项对比为准。
 
 ## 新增测试的检查清单
 

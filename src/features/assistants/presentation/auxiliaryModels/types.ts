@@ -27,5 +27,6 @@ export interface AuxiliaryModelFormData {
   temperature: number | null;
   topP: number | null;
   maxTokens: number | null;
+  maxTokensField?: import('@platform/ai').MaxTokensField | null;
   metadataJson?: string | null;
 }

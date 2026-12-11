@@ -273,6 +273,11 @@ assert.deepEqual((await groups.listSpeechPlanTasks(plan.plan.id)).map(task => ta
 await groups.updateSpeechTaskStatus(hostTask.id, 'completed');
 const running = await groups.claimNextQueuedSpeechTask(plan.plan.id);
 assert.equal(running.aiAssistantId, 'member');
+db.prepare(`INSERT INTO sessions (id, ai_assistant_id, name, created_at, updated_at, blocked_by_user_at, blocked_by_assistant_at)
+  VALUES ('direct-member', 'member', '会话', ?, ?, ?, ?)`).run(stamp, stamp, stamp, stamp);
+assert.equal(await coordinator.transaction({ name: 'test.group-with-direct-block', feature: 'chat', priority: 'interactive' }, async tx =>
+  await groups.isSpeechTaskRunCurrentInTransaction(tx, running.id)
+    && await groups.isSpeechTaskCommitEligibleInTransaction(tx, plan.plan.id, running.id)), true);
 const { registerGroupSpeechAbort } = load('src/features/chat/group/application/GroupSpeechExecutionAbort.ts');
 const hostController = new AbortController(), memberController = new AbortController();
 const unregisterHost = registerGroupSpeechAbort(plan.plan.id, hostController, hostTask.id);
@@ -287,6 +292,20 @@ for (const [senderType, text] of [['user', 'Long history '.repeat(2000)], ['tool
     sessionId: 'g', text, isMe: senderType === 'user', senderType, status: 'sent', createdAt: stamp, updatedAt: stamp,
   } }));
 }
+const legacyToolMessage = { sessionId: 'g', text: 'PRIVATE_TOOL_STATUS', isMe: false, senderType: 'system', status: 'sent',
+  createdAt: stamp, updatedAt: stamp, metadataJson: JSON.stringify({
+    type: 'toolStatus', source: 'chatToolFlow', status: 'completed', toolNames: ['read_clipboard'], displayNames: ['剪贴板'],
+    displayText: 'PRIVATE_TOOL_STATUS', toolExecutions: [{ toolCallId: 'old', name: 'read_clipboard', arguments: '{}',
+      status: 'success', modelContent: 'PRIVATE_TOOL_RESULT' }],
+  }) };
+const legacyTool = await coordinator.transaction({ name: 'test.legacy-tool', feature: 'chat', priority: 'interactive' }, tx =>
+  messages.commitMessageInTransaction(tx, { message: legacyToolMessage }));
+const liveGroupBackground = await summaries.readBackgroundContexts('member', 'direct-member', { privateLimit: 0, groupLimit: 10 });
+assert.doesNotMatch(JSON.stringify(liveGroupBackground), /PRIVATE_TOOL_|TOOL_INTERNAL_TRACE/);
+const { messageRepository: lookup } = load('src/features/chat/messages/infrastructure/SQLiteMessageRepository.ts');
+assert.equal(await lookup.readMessageContextForAssistant('member', { messageId: legacyTool.id, before: 2, after: 2 }), null);
+assert.deepEqual(await lookup.searchMessagesForAssistant('member', { conversationId: 'g', keywords: ['PRIVATE_TOOL_STATUS'] }),
+  { entries: [], nextOffset: null });
 const beforeFailedChange = db.prepare('SELECT COUNT(*) AS n FROM messages').get().n;
 await assert.rejects(changeGroupMembers('g', 'remove', ['member', 'outside'], host), /已不在/);
 assert.equal(db.prepare("SELECT enabled FROM group_chat_members WHERE ai_assistant_id='member'").get().enabled, 1);
@@ -302,6 +321,13 @@ const [history] = await listHistoricalGroups('member');
 assert.equal(history.groupName, '新群名');
 assert.ok(history.context.timeline.some(item => item.content.includes('退出前原文')));
 assert.ok(history.context.contextSegments.some(item => item.content === '退出前的既有摘要'));
+assert.doesNotMatch(JSON.stringify(history.context), /PRIVATE_TOOL_|TOOL_INTERNAL_TRACE/);
+const { buildChatSystemEventModelText } = load('src/features/chat/messages/domain/chatMessageMetadata.ts');
+const legacyFrozenContext = { ...history.context, timeline: [...history.context.timeline, {
+  source: 'chat', kind: 'app_event', speaker: 'application', logicalIdentity: null, timestamp: stamp,
+  content: buildChatSystemEventModelText(legacyToolMessage),
+}] };
+db.prepare('UPDATE group_chat_history SET context_json = ? WHERE id = ?').run(JSON.stringify(legacyFrozenContext), history.id);
 await assert.rejects(summaries.readSecondaryForAssistant('member', 'g'), /无权/);
 await renameGroupChat('g', '后来改的群名', host);
 await summaries.create('g', 'summary-new', '退出后新摘要', new Date().toISOString(), 'Asia/Shanghai');
@@ -313,9 +339,12 @@ assert.equal(contexts[0].membership.status, 'left');
 assert.equal(contexts[0].membership.reason, undefined, '模型背景不重复提供移除原因');
 assert.ok(!JSON.stringify(contexts).includes('退出后新摘要'));
 assert.ok(!JSON.stringify(contexts).includes('被其他人修改的摘要'));
+assert.doesNotMatch(JSON.stringify(contexts), /PRIVATE_TOOL_|TOOL_INTERNAL_TRACE/);
 await setHistoricalGroupInjection('member', history.id, false);
 assert.deepEqual(await readBackground(), []);
+await summaries.clearToolHistory('member');
 await setHistoricalGroupInjection('member', history.id, true);
+assert.doesNotMatch(JSON.stringify(await readBackground()), /PRIVATE_TOOL_|TOOL_INTERNAL_TRACE/);
 assert.deepEqual(await summaries.readBackgroundContexts('member', 'direct-member', { privateLimit: 0, groupLimit: 0 }), []);
 const { convertExitedGroupHistoryToMemory } = load('src/host/application/ConvertExitedGroupHistoryToMemory.ts');
 const { ConvertExitedGroupHistoryTool } = load('src/features/memory/aiTools/MemoryAgentTools.ts');

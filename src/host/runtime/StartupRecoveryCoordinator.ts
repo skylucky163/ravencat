@@ -10,18 +10,15 @@
  * 同一时间只能运行一个启动恢复流程；冷启动和回到前台的语义要区分。
  */
 
-import type { DatabaseTaskMeta } from '@platform/persistence';
-
 /** 启动阶段标识。 */
-export type StartupStage =
-  | 'database'
+type StartupStage =
   | 'raven-cat-surface'
   | 'conversation-list'
   | 'runtime-recovery'
   | 'completed';
 
 /** 启动恢复依赖注入。 */
-export interface StartupRecoveryDeps {
+interface StartupRecoveryDeps {
   /** 根据独立用户意图对账 RavenCat 悬浮交互投影。 */
   restoreRavenCatSurface(): Promise<void>;
   /** 等待会话列表首屏加载完成。 */
@@ -30,18 +27,15 @@ export interface StartupRecoveryDeps {
   reconcileCompanionScheduleProjection(): Promise<void>;
   /** 恢复 RavenCat / Agent Runtime 必要运行态。 */
   recoverRequiredRuntimeState(): Promise<void>;
-  /** 可选：为整个启动恢复流程创建数据库任务元数据。 */
-  createStartupExecutor?(meta: DatabaseTaskMeta): unknown;
 }
 
 /** 启动恢复结果。 */
-export interface StartupRecoveryResult {
+interface StartupRecoveryResult {
   stage: StartupStage;
   error?: Error;
 }
 
 let runningPromise: Promise<StartupRecoveryResult> | null = null;
-let currentStage: StartupStage = 'database';
 let recoveryGeneration = 0;
 let cancelConversationListWait: (() => void) | null = null;
 
@@ -116,17 +110,11 @@ export function runStartupRecovery(
     ];
 
     for (const stage of stages) {
-      if (generation !== recoveryGeneration) {
-        return { stage: currentStage };
-      }
-
-      currentStage = stage.name;
-
       try {
         await stage.run();
       } catch (error) {
         if (generation !== recoveryGeneration) {
-          return { stage: currentStage };
+          return { stage: stage.name };
         }
 
         const err = error instanceof Error ? error : new Error(String(error));
@@ -135,11 +123,10 @@ export function runStartupRecovery(
       }
 
       if (generation !== recoveryGeneration) {
-        return { stage: currentStage };
+        return { stage: stage.name };
       }
     }
 
-    currentStage = 'completed';
     return { stage: 'completed' };
   })().finally(() => {
     runningPromise = null;
@@ -167,17 +154,5 @@ export async function cancelStartupRecoveryForReset(): Promise<void> {
   }
 
   runningPromise = null;
-  currentStage = 'database';
   cancelConversationListWait = null;
-}
-
-/** 获取当前启动阶段（用于 UI 或诊断）。 */
-export function getStartupStage(): StartupStage {
-  return currentStage;
-}
-
-/** 重置启动阶段（仅用于测试）。 */
-export function resetStartupStage(): void {
-  currentStage = 'database';
-  runningPromise = null;
 }

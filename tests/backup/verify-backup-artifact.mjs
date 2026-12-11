@@ -9,6 +9,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { importTypeScriptModule } from '../helpers/import-typescript-module.mjs';
+import { bootstrapSqlite, createSqliteExecutor } from '../helpers/sqlite-bootstrap-fixture.mjs';
 
 
 const { repairMcpAuthorizationForeignKeys } = await importTypeScriptModule(
@@ -54,12 +55,6 @@ const { repairMcpAuthorizationForeignKeys } = await importTypeScriptModule(
     db.close();
   }
 }
-const { repairConversationTurnForeignKeys } = await importTypeScriptModule(
-  path.join(
-    ROOT,
-    'src/platform/persistence/sqlite/conversationTurnIntegrityRepair.ts',
-  ),
-);
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ravencat-backup-artifact-'));
 const databases = [];
 function openDatabase(name) {
@@ -80,41 +75,25 @@ try {
     0,
   );
 
-  // 历史会话删除残留：修复只删除失去 conversation identity 的运行时事实。
+  // 当前库删除会话时应级联清理回合事实，备份的外键检查仍可通过。
   const conversationDb = openDatabase('conversation-turn.db');
-  conversationDb.exec(`
-      PRAGMA foreign_keys=OFF;
-      CREATE TABLE chat_conversations(id TEXT PRIMARY KEY);
-      CREATE TABLE conversation_turn_runs(
-        run_id TEXT PRIMARY KEY,
-        session_id TEXT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE
-      );
-      CREATE TABLE conversation_turn_state(
-        session_id TEXT PRIMARY KEY REFERENCES chat_conversations(id) ON DELETE CASCADE,
-        active_run_id TEXT REFERENCES conversation_turn_runs(run_id)
-      );
-      INSERT INTO chat_conversations VALUES('live-session');
-      INSERT INTO conversation_turn_runs VALUES('live-run', 'live-session');
-      INSERT INTO conversation_turn_state VALUES('live-session', 'live-run');
-      INSERT INTO conversation_turn_runs VALUES('orphan-run', 'deleted-session');
-      INSERT INTO conversation_turn_state VALUES('deleted-session', 'orphan-run');
-    `);
   conversationDb.exec('PRAGMA foreign_keys=ON;');
-  const sqliteAdapter = {
-    execAsync: async (sql) => {
-      conversationDb.exec(sql);
-    },
-    getAllAsync: async (sql) => {
-      return conversationDb.prepare(sql).all();
-    },
-  };
-  assert.notEqual(
-    conversationDb.prepare('PRAGMA foreign_key_check').all().length,
-    0,
+  await bootstrapSqlite(createSqliteExecutor(conversationDb));
+  conversationDb.exec(`
+    INSERT INTO chat_conversations(id, kind) VALUES ('live-session', 'direct'), ('deleted-session', 'direct');
+    INSERT INTO conversation_turn_runs
+      (run_id, session_id, kind, reply_cursor_at_claim, input_high_watermark, revision_at_claim, status, created_at)
+      VALUES ('live-run', 'live-session', 'user_reply', 0, 1, 0, 'active', '2026-10-10'),
+             ('deleted-run', 'deleted-session', 'user_reply', 0, 1, 0, 'active', '2026-10-10');
+    INSERT INTO conversation_turn_state(session_id, active_run_id, active_run_kind, updated_at)
+      VALUES ('live-session', 'live-run', 'user_reply', '2026-10-10'),
+             ('deleted-session', 'deleted-run', 'user_reply', '2026-10-10');
+    DELETE FROM chat_conversations WHERE id = 'deleted-session';
+  `);
+  assert.deepEqual(
+    conversationDb.prepare('PRAGMA foreign_key_check').all(),
+    [],
   );
-  await repairConversationTurnForeignKeys(sqliteAdapter);
-  await repairConversationTurnForeignKeys(sqliteAdapter);
-  assert.deepEqual(conversationDb.prepare('PRAGMA foreign_key_check').all(), []);
   assert.deepEqual(
     conversationDb.prepare('SELECT run_id FROM conversation_turn_runs').all().map(row => row.run_id),
     ['live-run'],

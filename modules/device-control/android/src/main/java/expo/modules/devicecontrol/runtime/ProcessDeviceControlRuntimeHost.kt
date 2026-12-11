@@ -31,6 +31,9 @@ object ProcessDeviceControlRuntimeHost {
 
   fun startRuntime(context: Context): DeviceControlRuntimeStartResult {
     val applicationContext = context.applicationContext
+    // 软锁消费窗口事实：runtime 启动时让当前 Provider 的事实流就位，
+    // 与 RN 页面是否加载无关。
+    expo.modules.deviceobserver.AccessibilityProviderRouter.ensureFacts(applicationContext)
     return host(applicationContext).startRuntime(
       AndroidDeviceControlServiceLauncher(applicationContext)::requestStart,
     )

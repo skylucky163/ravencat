@@ -10,12 +10,6 @@ import { getAssistantDisplayName,
   aiAssistantRepository,
   assistantToolPermissionRepository,
 } from '@features/assistants';
-import {
-  listMcpServersWithEnabledToolCounts,
-  setMcpServerEnabled,
-  type McpServerConfig,
-  type McpServerListItemWithEnabledToolCount,
-} from '@features/mcpTools';
 import { resolveOfficialToolsAPIBaseURL } from '@platform/ai';
 import { getAssistantChatSummaryGenerationState } from '@features/chat';
 import {
@@ -85,29 +79,5 @@ export function configurePromptingRuntime(): void {
         });
       },
     },
-    mcpServices: {
-      async list() {
-        return (await listMcpServersWithEnabledToolCounts()).map(toPromptMcpServiceSummary);
-      },
-      async setEnabled(id, enabled) {
-        await setMcpServerEnabled(id, enabled);
-        const server = (await listMcpServersWithEnabledToolCounts())
-          .find((candidate) => candidate.id === id)!;
-        return toPromptMcpServiceSummary(server);
-      },
-    },
   });
-}
-
-function toPromptMcpServiceSummary(
-  server: McpServerConfig & Pick<McpServerListItemWithEnabledToolCount, 'enabledToolCount'>,
-) {
-  return {
-    id: server.id,
-    name: server.name,
-    description: server.description,
-    enabled: server.enabled,
-    connectionStatus: server.connectionStatus,
-    enabledToolCount: server.enabledToolCount,
-  };
 }

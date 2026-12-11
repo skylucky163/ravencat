@@ -37,12 +37,23 @@ const diagnostics = {
     versionName: '2.1.6', versionCode: 123, deviceIdleMode: false, powerSaveMode: false, batteryOptimizationExempt: true },
   companionSchedulingEnabled: true,
   events: [event('first@v1', 'ALARM_RECEIVED', 10000, 1000), event('second@v1', 'ALARM_RECEIVED', 20000, 2000),
-    event('first@v1', 'WORKER_STARTED', 31000, 1000), event('first@v2', 'PROJECTION_ARMED', 40000, 50000)],
+    event('first@v1', 'WORKER_STARTED', 31000, 1000),
+    event('first@v1', 'HEADLESS_REJECTED', 31100),
+    { ...event('first@v1', 'HOST_FINISHED', 31200), outcome: 'START_REJECTED;foregroundRunning=false' },
+    event('second@v1', 'HEADLESS_ACCEPTED', 33000),
+    event('first@v2', 'PROJECTION_ARMED', 40000, 50000)],
 };
 const report = reportModule.buildCompanionDiagnosticsReport(health, diagnostics, new Date(50000));
 assert.equal((report.match(/投递：first@v1/g) ?? []).length, 1, '交错到达的同一投递必须分在一起');
 assert.match(report, /投递：first@v2/, '修改后的日程仍有独立身份');
 assert.match(report, /后台任务延迟：30 秒/);
+const deliveries = report.split('\n投递：');
+const rejected = deliveries.find(section => section.startsWith('first@v1\n'));
+const accepted = deliveries.find(section => section.startsWith('second@v1\n'));
+assert.match(rejected, /后台宿主未接收本次任务/);
+assert.match(rejected, /\[START_REJECTED;/);
+assert.match(accepted, /系统接受 JS 任务启动/);
+assert.doesNotMatch(accepted, /后台宿主未接收本次任务|START_REJECTED/);
 assert.match(report, /Doze=是/);
 assert.match(report, /悬浮窗前台服务：是（独立于日程执行）/);
 assert.match(reportModule.buildCompanionDiagnosticsReport(health, { ...diagnostics, events: [] }, new Date()), /尚无阶段记录/);

@@ -7,7 +7,6 @@ import { getPhoneToolPackageById } from '@features/phoneTools';
 import { ThemedSurface, useThemedStyles } from '@shared/theme';
 import type { PresentationTheme } from '@shared/theme';
 import NavigationHeader from '@shared/ui/NavigationHeader';
-import { buildToolPackageDisplayModel } from './ToolPackageDisplayModel';
 import { usePhoneToolSettings } from './usePhoneToolSettings';
 import { ToggleField } from '@shared/ui';
 
@@ -107,11 +106,9 @@ export default function ToolPackageScreen({ packageId, onBack }: ToolPackageScre
     );
   }
 
-  const displayModel = buildToolPackageDisplayModel(toolPackage);
-
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <NavigationHeader title={displayModel.title} onGoBack={onBack} />
+      <NavigationHeader title={toolPackage.title} onGoBack={onBack} />
       <ScrollView contentContainerStyle={styles.content}>
         {settings.notice && <Text style={styles.toolDescription}>{settings.notice}</Text>}
         {!settings.packageDisabled && !settings.isPackageEnabled(toolPackage.id) && <Text style={styles.toolDescription}>
@@ -119,7 +116,7 @@ export default function ToolPackageScreen({ packageId, onBack }: ToolPackageScre
         </Text>}
         <Text style={styles.sectionTitle}>工具</Text>
         <ThemedSurface nativeGlass variant="card" style={styles.card}>
-          {displayModel.tools.length === 0 ? (
+          {toolPackage.tools.length === 0 ? (
             <View style={styles.toolRow}>
               <Text style={styles.emptyTitle}>当前暂无可用工具</Text>
               <Text style={styles.emptyDescription}>
@@ -127,15 +124,17 @@ export default function ToolPackageScreen({ packageId, onBack }: ToolPackageScre
               </Text>
             </View>
           ) : (
-            displayModel.tools.map((tool, index) => {
+            toolPackage.tools.map((tool, index) => {
+              const available = tool.implementationStatus === 'available';
+              const statusLabel = available ? settings.statusLabel(tool.toolName) : '开发中';
               const title = <>
                 <Text style={styles.toolTitle}>{tool.title}</Text>
                 <View style={styles.status}>
                   <Text style={[
                     styles.statusText,
-                    tool.implementationStatus === 'available' && settings.statusLabel(tool.toolName) === '权限就绪' && styles.statusAvailable,
+                    statusLabel === '权限就绪' && styles.statusAvailable,
                   ]}>
-                    {tool.implementationStatus === 'available' ? settings.statusLabel(tool.toolName) : tool.statusLabel}
+                    {statusLabel}
                   </Text>
                 </View>
               </>;
@@ -144,10 +143,10 @@ export default function ToolPackageScreen({ packageId, onBack }: ToolPackageScre
                   key={tool.id}
                   style={[
                     styles.toolRow,
-                    index < displayModel.tools.length - 1 && styles.toolDivider,
+                    index < toolPackage.tools.length - 1 && styles.toolDivider,
                   ]}
                 >
-                  {tool.implementationStatus === 'available' ? <ToggleField layout="inline" rowStyle={styles.titleRow} label={tool.title}
+                  {available ? <ToggleField layout="inline" rowStyle={styles.titleRow} label={tool.title}
                     accessibilityLabel={`允许调用${tool.title}`}
                     disabled={settings.disabled}
                     value={settings.isEnabled(tool.toolName)}

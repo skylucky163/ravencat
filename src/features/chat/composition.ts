@@ -101,13 +101,6 @@ export function listGroupAvatarMediaAssetMigrationCandidates(): Promise<
   return groupChatRepository.listAvatarMediaAssetMigrationCandidates();
 }
 
-/** Host-only M3b maintenance：读取提交前的当前头像状态，供 CAS 形成 expected state。 */
-export function getGroupAvatarMediaAssetMigrationCandidate(
-  ownerId: string,
-): Promise<GroupAvatarMediaAssetMigrationCandidate | null> {
-  return groupChatRepository.getAvatarMediaAssetMigrationCandidate(ownerId);
-}
-
 /** Host-only M3b maintenance：与 MediaAsset 行在同一事务内提交 owner 引用。 */
 export function commitGroupAvatarMediaAssetReferenceInTransaction(
   transaction: DatabaseTransactionExecutor,
@@ -242,6 +235,8 @@ export type {
   UserReplyTurnOutcome,
 } from './reply/application/ExecuteUserReplyTurn';
 export { isChatReplyRunCancellationError } from './reply/application/ChatReplyAbort';
+export { runMailChatTurn } from './reply/application/RunMailChatTurn';
+export { executeOptionalApplicationChatTurn } from './reply/application/ExecuteOptionalApplicationChatTurn';
 
 // Host 生命周期与执行宿主使用的内部 Chat 信号，不属于普通 Feature facade。
 export {

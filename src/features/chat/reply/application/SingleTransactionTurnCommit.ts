@@ -13,7 +13,7 @@
 import { getChatMessageRuntimeDependencies } from '../../messages/application/ChatMessageRuntime';
 import type { ChatMessage } from '../../messages/domain/ChatMessage';
 import type { IMessageRepository } from '../../messages/domain/MessageRepository';
-import { buildSessionPreviewTextFromMessage } from '../../messages/domain';
+import { buildSessionPreviewTextFromMessage, parseMessageMetadata } from '../../messages/domain';
 import type {
   ConversationTurnCommitItem,
   ConversationTurnRun,
@@ -38,12 +38,14 @@ import { beginAssistantMessageArrival, finishAssistantMessageArrival } from '../
 import { releaseMediaAssetCandidates } from '@features/media';
 import { emitChatMessagesReloadRequested, emitChatTurnExecutionChanged } from '../../messages/events/ChatEvents';
 import type { ChatTurnPresentation } from './ChatTurnPresentationRuntime';
+import type { ConversationTurnExecutionLimit } from '../domain/ConversationTurnRepository';
 import { databaseCoordinator } from '@platform/persistence';
 
 export function createSingleTransactionTurnCommit(
   run: ConversationTurnRun,
   assistantId: string,
   presentation?: ChatTurnPresentation,
+  canCommit?: ConversationTurnExecutionLimit['canCommit'],
 ): AssistantTurnCommitPort {
   let settled = false;
   let outcome: AssistantTurnCommitOutcome | null = null;
@@ -95,7 +97,8 @@ export function createSingleTransactionTurnCommit(
       runtimeContext = {},
     } = params;
 
-    if (items.length === 0 || (run.kind === 'regenerate' && !items.some((item) => item.message.senderType === 'assistant'))) {
+    if (items.length === 0 || (run.kind === 'regenerate' && !items.some(({ message }) =>
+      message.senderType === 'assistant' || parseMessageMetadata(message)?.phase === 'replyDeclined'))) {
       settled = true;
       await discardPreparedItems(items);
       outcome = 'empty_items';
@@ -110,8 +113,8 @@ export function createSingleTransactionTurnCommit(
       await presentation?.flush();
       result = await getChatMessageRuntimeDependencies().turns.commitTurn(run, items, {
         assistantId, changes: params.toolPackageChanges ?? [],
-      }, runtimeContext.executionDeadlineAt === undefined ? undefined : {
-        deadlineAt: runtimeContext.executionDeadlineAt, signal: runtimeContext.abortSignal,
+      }, runtimeContext.executionDeadlineAt === undefined && !canCommit ? undefined : {
+        deadlineAt: runtimeContext.executionDeadlineAt, signal: runtimeContext.abortSignal, ...(canCommit ? { canCommit } : {}),
       });
     } catch (error) {
       await discardPreparedItems(items);
@@ -152,6 +155,7 @@ export function createSingleTransactionTurnCommit(
       return { outcome, messages: result.messages };
     }
     if (assistantSegments.length === 0) {
+      if (run.kind === 'regenerate') emitChatMessagesReloadRequested(sessionId);
       callbacks.notifyUI?.(sessionId);
       // tool/reasoning-only canonical turn 仍然完成一次 commit；完成信号不等于
       // assistant delivery，不能因没有 assistant segment 而丢失原有回调语义。
@@ -252,6 +256,7 @@ export function createSingleTransactionTurnCommit(
             if (!await getChatMessageRuntimeDependencies().turns.isRunCurrentInTransaction(transaction, run.runId)) {
               throw new ChatReplyRunCancelledError('superseded');
             }
+            if (canCommit && !await canCommit(transaction)) throw new ChatReplyRunCancelledError('superseded');
             presentation?.assertExecutionActive();
             return target.commitMessageInTransaction(transaction, input);
           });
@@ -279,7 +284,7 @@ export function createSingleTransactionTurnCommit(
       assertChatReplyNotAborted(runtimeContext);
       await presentation?.flush();
       const result = await getChatMessageRuntimeDependencies().turns.commitOutput(run, params.item, {
-        deadlineAt: runtimeContext.executionDeadlineAt, signal: runtimeContext.abortSignal,
+        deadlineAt: runtimeContext.executionDeadlineAt, signal: runtimeContext.abortSignal, ...(canCommit ? { canCommit } : {}),
       });
       if (result.outcome === 'fence_failed') return { outcome: 'fence_failed', messages: [] };
       const message = result.messages[0];

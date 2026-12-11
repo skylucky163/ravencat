@@ -98,6 +98,7 @@ export interface TogetherListeningDeclineFollowUpAIConfig {
   disableThinking?: boolean;
   reasoningEffort?: import('@platform/ai').ReasoningEffort;
   maxTokens?: number;
+  maxTokensField?: import('@platform/ai').MaxTokensField | null;
 }
 
 /** send_message 决策落地为普通 assistant 聊天消息时所需的最小输入。 */

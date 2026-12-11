@@ -1,14 +1,22 @@
 /** 将通用设备观察能力适配为 Device Control 应用层端口。 */
 
-import { deviceObserver, InstalledAppsQueryError } from '@platform/device';
+import {
+  addDeviceAssistantDownloadProgressListener,
+  deviceObserver,
+  discardDeviceAssistantDownload,
+  downloadDeviceAssistantApk,
+  getDeviceAccessibilityAssistantState,
+  installDownloadedDeviceAssistantApk,
+  InstalledAppsQueryError,
+  openDeviceAssistantUninstall,
+  setDeviceAccessibilityProvider,
+} from '@platform/device';
 import {
   DeviceObserverInstalledAppsQueryError,
   type DeviceObserverPort,
 } from '../application/DeviceObserverPort';
 
 export const deviceObserverAdapter: DeviceObserverPort = {
-  addConnectionStateListener: (listener) =>
-    deviceObserver.addConnectionStateListener(listener),
   getConnectionState: () => deviceObserver.getConnectionState(),
   getCurrentWindowState: () => deviceObserver.getCurrentWindowState(),
   getInstalledLaunchableApps: async () => {
@@ -27,4 +35,12 @@ export const deviceObserverAdapter: DeviceObserverPort = {
   recognizeScreenshotText: (uri) => deviceObserver.recognizeScreenshotText(uri),
   deleteScreenshot: (uri) => deviceObserver.deleteScreenshot(uri),
   openAccessibilitySettings: () => deviceObserver.openAccessibilitySettings(),
+  getAccessibilityAssistantState: () => getDeviceAccessibilityAssistantState(),
+  setAccessibilityProvider: (provider) => setDeviceAccessibilityProvider(provider),
+  downloadAssistantApk: () => downloadDeviceAssistantApk(),
+  installDownloadedAssistantApk: () => installDownloadedDeviceAssistantApk(),
+  openAssistantUninstall: () => openDeviceAssistantUninstall(),
+  discardAssistantDownload: () => discardDeviceAssistantDownload(),
+  addAssistantDownloadProgressListener: (listener) =>
+    addDeviceAssistantDownloadProgressListener(listener),
 };

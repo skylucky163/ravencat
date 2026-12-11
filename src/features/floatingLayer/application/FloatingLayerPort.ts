@@ -30,18 +30,6 @@ export interface TargetPreview {
   status?: TargetPreviewStatus;
 }
 
-export interface SendMessageEvent {
-  text: string;
-  correlationId: string;
-  source: 'floating-panel';
-}
-
-export interface CaptureScreenRequestEvent {
-  text: string;
-  correlationId: string;
-  source: 'floating-panel-shot';
-}
-
 /** Together Listening 已提交真值投到悬浮面板所需的最小事实。 */
 export interface FloatingTogetherListeningPresentation {
   activityId: string;
@@ -72,14 +60,8 @@ export interface EventSubscription {
 export interface FloatingLayerPort {
   addConversationRefreshListener(listener: () => void): EventSubscription;
   updateConversationPreview(preview: FloatingConversationPreview): Promise<void>;
-  addCaptureScreenRequestListener(
-    listener: (event: CaptureScreenRequestEvent) => void
-  ): EventSubscription;
   addConversationDisplayedListener(
     listener: (event: ConversationDisplayedEvent) => void
-  ): EventSubscription;
-  addSendMessageListener(
-    listener: (event: SendMessageEvent) => void
   ): EventSubscription;
   getBatteryOptimizationState(): Promise<BatteryOptimizationState>;
   isFloatingLayerRunning(): Promise<boolean>;
@@ -93,7 +75,6 @@ export interface FloatingLayerPort {
     succeeded: boolean;
     error?: string | null;
   }): Promise<void>;
-  restoreAfterScreenCapture(): Promise<void>;
   completeScreenCaptureVisibility(payload: {
     correlationId: string;
     succeeded: boolean;

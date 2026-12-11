@@ -23,7 +23,15 @@ import type {
   ConversationHostStartAttempt,
 } from './ConversationTurn';
 
+export interface ConversationTurnExecutionLimit {
+  deadlineAt?: number;
+  signal?: AbortSignal;
+  /** 应用事件独有的提交资格，与实际输出共用事务快照。 */
+  canCommit?: (transaction: DatabaseTransactionExecutor) => Promise<boolean>;
+}
+
 export interface IConversationTurnRepository {
+  suspendDirectReplyForBlockInTransaction(transaction: DatabaseTransactionExecutor, sessionId: string): Promise<void>;
   setReplyRequestedInTransaction(transaction: DatabaseTransactionExecutor, sessionId: string, requested: boolean): Promise<void>;
   /** 显式召唤授权累积输入或空输入陪伴回合，不伪造用户消息；再次点击是新的用户意图。 */
   requestUserReply(sessionId: string): Promise<boolean>;
@@ -102,14 +110,14 @@ export interface IConversationTurnRepository {
     run: ConversationTurnRun,
     items: ConversationTurnCommitItem[],
     toolPackages: ConversationToolPackageCommit,
-    execution?: { deadlineAt: number; signal?: AbortSignal },
+    execution?: ConversationTurnExecutionLimit,
   ): Promise<ConversationTurnCommitResult>;
 
   /** 在同一 run fence 内提交并发布工具输出，不推进输入游标或结束执行；T3 复用其消息身份。 */
   commitOutput(
     run: ConversationTurnRun,
     item: ConversationTurnCommitItem,
-    execution?: { deadlineAt?: number; signal?: AbortSignal },
+    execution?: ConversationTurnExecutionLimit,
   ): Promise<ConversationTurnCommitResult>;
 
   /** 当前会话与 AI 尚未过期的包；权限仍由 Host policy 冻结。 */

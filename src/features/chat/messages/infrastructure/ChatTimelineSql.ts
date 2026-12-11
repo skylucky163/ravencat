@@ -6,6 +6,14 @@ export interface TimelineOrderRow {
   id: number;
 }
 
+export const CHAT_NON_TOOL_MESSAGE_SQL = `m.sender_type <> 'tool'
+  AND COALESCE(CASE WHEN json_valid(m.metadata_json) THEN json_extract(m.metadata_json, '$.type') END, '') <> 'toolStatus'`;
+
+/** 采用旧回复版本会沿用当前气泡的显示时间，工具历史仍以原始调用时间为准。 */
+export function toolHistoryCreatedAtSql(metadata: string, createdAt: string): string {
+  return `COALESCE(json_extract(${metadata}, '$.toolHistoryCreatedAt'), ${createdAt})`;
+}
+
 /**
  * SQLite 中的聊天时间线排序键与 ChatTimelineOrdering 的组合规则保持一致：
  * 同一 run 以 turn_item_index=1 的首项作为锚点，再按 turn_item_index 排列；

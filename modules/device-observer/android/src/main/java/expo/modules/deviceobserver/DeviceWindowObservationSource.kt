@@ -1,7 +1,7 @@
 package expo.modules.deviceobserver
 
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicReference
 import java.util.logging.Level
 import java.util.logging.Logger
 
@@ -17,6 +17,16 @@ data class DeviceObserverConnectionState(
 )
 
 /**
+ * 事实来源：内置无障碍服务（进程内）或独立助手（跨进程）。
+ * Provider 路由通过 [DeviceWindowObservationSource.setActiveOrigin] 门控，
+ * 非选中来源迟到的发布一律丢弃，不允许旧服务覆盖新服务的事实。
+ */
+enum class DeviceWindowFactOrigin {
+  LOCAL,
+  REMOTE,
+}
+
+/**
  * Device Observer 原生多订阅者事件源。
  *
  * AccessibilityService 只向这里 publish 窗口与连接事实；Expo bridge、
@@ -28,7 +38,24 @@ object DeviceWindowObservationSource {
   private val windowSubscribers = CopyOnWriteArrayList<(DeviceWindowState) -> Unit>()
   private val connectionSubscribers =
     CopyOnWriteArrayList<(DeviceObserverConnectionState) -> Unit>()
-  private val snapshotProvider = AtomicReference<(() -> DeviceWindowState?)?>(null)
+  private val snapshotProviders =
+    ConcurrentHashMap<DeviceWindowFactOrigin, () -> DeviceWindowState?>()
+
+  @Volatile
+  private var activeOrigin: DeviceWindowFactOrigin? = DeviceWindowFactOrigin.LOCAL
+
+  /** 由 Provider 路由在切换时调整；不在路由之外的任何地方修改。 */
+  @Synchronized
+  internal fun setActiveOrigin(origin: DeviceWindowFactOrigin) {
+    activeOrigin = origin
+  }
+
+  @Synchronized
+  internal fun suspendOrigin() {
+    if (activeOrigin == null) return
+    activeOrigin = null
+    notifyConnection(DeviceObserverConnectionState(false, System.currentTimeMillis()))
+  }
 
   /** 订阅窗口事实；订阅方需自行配合 [currentWindowState] 读取初始快照。 */
   fun subscribeWindow(
@@ -50,17 +77,30 @@ object DeviceWindowObservationSource {
     }
   }
 
-  /** 读取当前窗口快照；服务未连接时返回 unknown，不产生事件、不写诊断。 */
+  /** 读取当前选中来源的窗口快照；来源未连接时返回 unknown，不产生事件、不写诊断。 */
   fun currentWindowState(): DeviceWindowState {
-    return snapshotProvider.get()?.invoke() ?: DeviceWindowState.unknown()
+    val origin = activeOrigin ?: return DeviceWindowState.unknown()
+    return snapshotProviders[origin]?.invoke() ?: DeviceWindowState.unknown()
   }
 
-  /** 由 AccessibilityService 在连接/断开时注册或清空快照读取入口。 */
-  internal fun registerSnapshotProvider(provider: (() -> DeviceWindowState?)?) {
-    snapshotProvider.set(provider)
+  /** 各来源分别注册自己的快照读取入口；读取永远走当前选中来源。 */
+  internal fun registerSnapshotProvider(
+    origin: DeviceWindowFactOrigin,
+    provider: (() -> DeviceWindowState?)?,
+  ) {
+    if (provider == null) {
+      snapshotProviders.remove(origin)
+    } else {
+      snapshotProviders[origin] = provider
+    }
   }
 
-  internal fun publishWindowState(state: DeviceWindowState) {
+  /** 只分发当前选中来源的事实；旧来源迟到的发布直接丢弃。 */
+  @Synchronized
+  internal fun publishWindowState(origin: DeviceWindowFactOrigin, state: DeviceWindowState) {
+    if (origin != activeOrigin) {
+      return
+    }
     windowSubscribers.forEach { listener ->
       try {
         listener(state)
@@ -70,7 +110,18 @@ object DeviceWindowObservationSource {
     }
   }
 
-  internal fun publishConnectionState(state: DeviceObserverConnectionState) {
+  @Synchronized
+  internal fun publishConnectionState(
+    origin: DeviceWindowFactOrigin,
+    state: DeviceObserverConnectionState,
+  ) {
+    if (origin != activeOrigin) {
+      return
+    }
+    notifyConnection(state)
+  }
+
+  private fun notifyConnection(state: DeviceObserverConnectionState) {
     connectionSubscribers.forEach { listener ->
       try {
         listener(state)

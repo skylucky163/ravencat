@@ -1,8 +1,6 @@
 /** 独立记忆正文及可解释的字面检索契约。 */
 
 export const MEMORY_SUMMARY_MAX_CHARACTERS = 50;
-export const DEFAULT_PASSIVE_RECALL_LIMIT = 5;
-export const DEFAULT_ACTIVE_RECALL_PAGE_SIZE = 10;
 export const PASSIVE_RECALL_LIMIT_OPTIONS = [0, 3, 5, 10, 20] as const;
 export const ACTIVE_RECALL_PAGE_SIZE_OPTIONS = [5, 10, 20, 50] as const;
 export const MEMORY_EMBEDDING_MAX_ATTEMPTS = 3;

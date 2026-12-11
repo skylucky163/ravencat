@@ -1,11 +1,10 @@
 /** 提供消息列表项、可触摸气泡及加载控件等列表子组件。 */
 
 import { buildAssistantRecycleLifecycleText, getMessageSharedMoment, getMessageSharedRecord, parseMessageMetadata } from '../../../messages/domain/chatMessageMetadata';
-import React, { memo, useCallback, useMemo } from 'react';
+import React, { memo, useCallback } from 'react';
 import {
   View,
   Text,
-  TouchableOpacity,
   TouchableWithoutFeedback,
   Keyboard,
   Pressable,
@@ -15,7 +14,6 @@ import {
 import { Check, Circle } from 'lucide-react-native';
 import MessageBubble from '../MessageBubble';
 import ActionGroupProcessCard from '../MessageBubble/ActionGroupProcessCard';
-import { createLayoutProbeHandler, isLayoutProbeEnabled } from '../MessageBubble/layoutProbe';
 import TogetherListeningActivityCard from './TogetherListeningActivityCard';
 import { RoleApplicationCard } from './RoleApplicationCard';
 import { readRoleApplicationCard } from '../../../messages/domain/RoleApplicationCard';
@@ -61,6 +59,7 @@ interface MessageListItemProps {
   isVoiceTranscriptExpanded?: boolean;
   onOpenAssistantProfile?: (aiId: string) => void;
   onMessageLongPress?: (message: ChatMessage, position: { x: number; y: number }) => void;
+  onTurnLongPress?: (runId: string, position: { x: number; y: number }) => void;
   onShareMessage?: (messageId: number) => void;
   onRetryMessage?: (messageId: number) => void;
   onHideTranslation?: (messageId: number) => void;
@@ -102,6 +101,7 @@ export const MessageListItem = memo(function MessageListItem({
   onToggleSelection,
   isVoiceTranscriptExpanded,
   onMessageLongPress,
+  onTurnLongPress,
   onShareMessage,
   onOpenAssistantProfile,
   onRetryMessage,
@@ -132,25 +132,7 @@ export const MessageListItem = memo(function MessageListItem({
     processCard,
     togetherListeningCard,
     isAssistantOutputTail,
-    presentationRunKey,
   } = item;
-
-  // 开发态布局探针：默认关闭，关闭时不生成 handler，也不产生额外渲染开销。
-  // 这一层是 FlashList 之外的列表项根节点，用来判断"空白是否已经落在列表项内部"。
-  const layoutProbeHandler = useMemo(() => {
-    if (!isLayoutProbeEnabled()) {
-      return undefined;
-    }
-    return createLayoutProbeHandler({
-      messageId: msg.id,
-      senderType: msg.senderType,
-      isMe: msg.isMe,
-      themeId: theme.id,
-      presentationRunKey: presentationRunKey ?? null,
-      // wide 标记只有 MessageBubble 内部算得出；外层不猜，交给同 messageId 的上下文合并。
-      isWideMarkdown: null,
-    }, 'messageListItem');
-  }, [msg.id, msg.isMe, msg.senderType, presentationRunKey, theme.id]);
 
   const roleApplication = readRoleApplicationCard(msg);
   const content = (
@@ -158,6 +140,7 @@ export const MessageListItem = memo(function MessageListItem({
       {actionGroup ? (
         <ActionGroupProcessCard
           group={actionGroup}
+          onTurnLongPress={selectionMode ? undefined : onTurnLongPress}
           onNestedScrollActiveChange={onNestedScrollActiveChange}
         />
       ) : roleApplication ? (
@@ -201,7 +184,6 @@ export const MessageListItem = memo(function MessageListItem({
           processCard={processCard}
           isAssistantOutputTail={isAssistantOutputTail}
           hideInlineActions={selectionMode}
-          presentationRunKey={presentationRunKey}
           userAvatar={userAvatar as string | null}
           userName={userName}
           showAssistantName={showAssistantName}
@@ -220,7 +202,7 @@ export const MessageListItem = memo(function MessageListItem({
   );
 
   return (
-    <View onLayout={layoutProbeHandler} style={showSpeakerSeparator && isMoonKimi ? styles.moonKimiSpeakerSpacing : undefined}>
+    <View style={showSpeakerSeparator && isMoonKimi ? styles.moonKimiSpeakerSpacing : undefined}>
       {showSpeakerSeparator && isPaperNoteTheme(theme) ? (
         <View
           pointerEvents="none"
@@ -279,7 +261,6 @@ interface TouchableMessageBubbleProps {
   processCard?: RenderedMessageItem['processCard'];
   isAssistantOutputTail: boolean;
   hideInlineActions?: boolean;
-  presentationRunKey?: string | null;
   userAvatar?: unknown;
   userName?: string;
   showAssistantName?: boolean;
@@ -326,7 +307,6 @@ export const TouchableMessageBubble = memo(function TouchableMessageBubble({
   processCard,
   isAssistantOutputTail,
   hideInlineActions,
-  presentationRunKey,
   userAvatar,
   userName,
   showAssistantName,
@@ -349,21 +329,6 @@ export const TouchableMessageBubble = memo(function TouchableMessageBubble({
     ? buildAssistantRecycleLifecycleText(metadata, { audience: 'user', assistantName: metadata.assistantDisplayName ?? resolvedAIIdentity.name ?? 'AI' })
     : null;
 
-  // 开发态布局探针：`TouchableWithoutFeedback` 不落原生节点，所以内容包装 View 就是
-  // 本组件能测到的最外层，也是"列表项根 → 气泡"之间的最后一层。
-  const layoutProbeHandler = useMemo(() => {
-    if (!isLayoutProbeEnabled()) {
-      return undefined;
-    }
-    return createLayoutProbeHandler({
-      messageId: msg.id,
-      senderType: msg.senderType,
-      isMe: msg.isMe,
-      themeId: theme.id,
-      presentationRunKey: presentationRunKey ?? null,
-      isWideMarkdown: null,
-    }, 'touchWrapper');
-  }, [msg.id, msg.isMe, msg.senderType, presentationRunKey, theme.id]);
   const isAssistantMessage = msg.senderType === 'assistant' && !msg.isMe;
   const shouldHandleLongPress = interactionProfile.enableMessageLongPressMenu && Boolean(onMessageLongPress);
   // 语音气泡不经过外层 Touchable 的长按：其内部播放 Pressable 会吞掉 Android 长按
@@ -428,7 +393,7 @@ export const TouchableMessageBubble = memo(function TouchableMessageBubble({
   }, [msg.id, onHideTranslation]);
 
   const content = (
-    <View onLayout={layoutProbeHandler}>
+    <View>
       <MessageBubble
         sharedRecord={getMessageSharedRecord(msg)}
         sharedMoment={getMessageSharedMoment(msg)}
@@ -453,6 +418,7 @@ export const TouchableMessageBubble = memo(function TouchableMessageBubble({
         showAssistantName={showAssistantName}
         userName={userName}
         messageStatus={msg.status}
+        onRetry={onRetryMessage ? handleRetry : undefined}
         attachments={attachments}
         sticker={sticker}
         voice={voice}
@@ -460,7 +426,6 @@ export const TouchableMessageBubble = memo(function TouchableMessageBubble({
         renderState={bubbleRenderState}
         translation={translation}
         processCard={processCard}
-        presentationRunKey={presentationRunKey}
         reasoningSurface={interactionProfile.reasoningSurface}
         processCardSurface={interactionProfile.toolStatusSurface === 'official-replica' ? 'official-replica' : 'none'}
         onNestedScrollActiveChange={onNestedScrollActiveChange}
@@ -472,12 +437,6 @@ export const TouchableMessageBubble = memo(function TouchableMessageBubble({
         onVoiceLongPress={handleVoiceLongPress}
         onAttachmentLongPress={shouldHandleLongPress ? handleAttachmentLongPress : undefined}
       />
-
-      {msg.isMe && msg.status === 'failed' ? (
-        <TouchableOpacity style={styles.retryButton} onPress={handleRetry}>
-          <Text style={styles.retryText}>!</Text>
-        </TouchableOpacity>
-      ) : null}
 
       {msg.isMe && msg.status === 'pending' ? (
         <View style={styles.sendingIndicator}>
@@ -548,12 +507,12 @@ function areMessageListItemEqual(
     prevProps.item.processCard?.title === nextProps.item.processCard?.title &&
     prevProps.item.processCard?.status === nextProps.item.processCard?.status &&
     prevProps.item.isAssistantOutputTail === nextProps.item.isAssistantOutputTail &&
-    prevProps.item.isRunTail === nextProps.item.isRunTail &&
     prevProps.userAvatar === nextProps.userAvatar &&
     prevProps.userName === nextProps.userName &&
     prevProps.showAssistantName === nextProps.showAssistantName &&
     prevProps.onOpenAssistantProfile === nextProps.onOpenAssistantProfile &&
     prevProps.onMessageLongPress === nextProps.onMessageLongPress &&
+    prevProps.onTurnLongPress === nextProps.onTurnLongPress &&
     prevProps.onShareMessage === nextProps.onShareMessage &&
     prevProps.onRetryMessage === nextProps.onRetryMessage &&
     prevProps.onHideTranslation === nextProps.onHideTranslation &&

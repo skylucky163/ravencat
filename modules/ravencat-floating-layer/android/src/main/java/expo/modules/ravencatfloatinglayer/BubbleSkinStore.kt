@@ -43,11 +43,16 @@ internal data class BubbleSkin(
     "uri" to filePath?.let { Uri.fromFile(File(it)).toString() },
     "dockedUri" to dockedFilePath?.let { Uri.fromFile(File(it)).toString() },
     "dockedMimeType" to dockedMimeType,
-    "hasDockedAsset" to hasDockedAsset,
     "selected" to (id == selectedId),
     "sizeDp" to sizeDp,
   )
 }
+
+internal data class BubbleSkinSelection(
+  val skins: List<BubbleSkin>,
+  val selected: BubbleSkin,
+  val fallback: BubbleSkin,
+)
 
 /** 保存用户装扮并为脱离 React 生命周期的原生悬浮窗解析图片。 */
 internal class BubbleSkinStore(private val context: Context) {
@@ -73,17 +78,24 @@ internal class BubbleSkinStore(private val context: Context) {
     }
   }
 
-  fun list(): List<BubbleSkin> {
-    val sizes = readSizeSettings()
-    return (BUILTIN_SKINS + readCustomSkins()).map { withSize(it, sizes) }
+  fun list(): List<BubbleSkin> = list(preferences.all)
+
+  private fun list(values: Map<String, *>): List<BubbleSkin> {
+    val sizes = readSizeSettings(values[KEY_SKIN_SIZES] as String?)
+    return (BUILTIN_SKINS + readCustomSkins(values[KEY_CUSTOM_SKINS] as String?)).map { withSize(it, sizes) }
   }
 
-  fun selectedId(): String {
-    val persisted = preferences.getString(KEY_SELECTED_ID, DEFAULT_SKIN_ID) ?: DEFAULT_SKIN_ID
-    return persisted.takeIf { candidate -> list().any { it.id == candidate } } ?: DEFAULT_SKIN_ID
+  fun readSelection(): BubbleSkinSelection {
+    // 列表、大小与选中项来自同一次偏好读取，避免窗口读到跨提交的组合。
+    val values = preferences.all
+    val skins = list(values)
+    val fallback = skins.first { it.id == DEFAULT_SKIN_ID }
+    val selectedId = values[KEY_SELECTED_ID] as String?
+    val selected = skins.firstOrNull { it.id == selectedId } ?: fallback
+    return BubbleSkinSelection(skins, selected, fallback)
   }
 
-  fun selected(): BubbleSkin = list().first { it.id == selectedId() }
+  fun selected(): BubbleSkin = readSelection().selected
 
   fun setSizeDp(id: String, sizeDp: Int): BubbleSkin {
     require(sizeDp in MIN_SIZE_DP..MAX_SIZE_DP) { "悬浮球大小必须在 $MIN_SIZE_DP–$MAX_SIZE_DP dp 之间" }
@@ -93,7 +105,8 @@ internal class BubbleSkinStore(private val context: Context) {
     return skin.copy(sizeDp = sizeDp)
   }
 
-  private fun readSizeSettings(): JSONObject = JSONObject(preferences.getString(KEY_SKIN_SIZES, "{}") ?: "{}")
+  private fun readSizeSettings(encoded: String? = preferences.getString(KEY_SKIN_SIZES, null)): JSONObject =
+    JSONObject(encoded ?: "{}")
 
   private fun withSize(skin: BubbleSkin, sizes: JSONObject = readSizeSettings()): BubbleSkin =
     skin.copy(sizeDp = if (sizes.has(skin.id)) sizes.getInt(skin.id) else DEFAULT_SIZE_DP)
@@ -101,7 +114,7 @@ internal class BubbleSkinStore(private val context: Context) {
   /**
    * 备份专用严格导出。
    *
-   * 与日常 `list()` / `selectedId()` 的 UI 容错语义相反：这里直接读取 persisted metadata，
+   * 与日常 `readSelection()` 的 UI 容错语义相反：这里直接读取 persisted metadata，
    * malformed JSON、非法条目、指向不存在文件的条目、重复 id、无效 selectedId 一律抛出，
    * 不允许跳过损坏项，也不允许把无效 selectedId 静默降级成默认装扮。
    * 只有这样 backup 才不会生成"缩水后仍然成功"的备份。
@@ -387,9 +400,8 @@ internal class BubbleSkinStore(private val context: Context) {
     return BitmapDrawable(context.resources, bitmap)
   }
 
-  private fun readCustomSkins(): List<BubbleSkin> {
-    val encoded = preferences.getString(KEY_CUSTOM_SKINS, "[]") ?: "[]"
-    val json = JSONArray(encoded)
+  private fun readCustomSkins(encoded: String? = preferences.getString(KEY_CUSTOM_SKINS, null)): List<BubbleSkin> {
+    val json = JSONArray(encoded ?: "[]")
     return buildList {
       for (index in 0 until json.length()) {
         val item = json.getJSONObject(index)

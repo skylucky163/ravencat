@@ -18,9 +18,12 @@ import type {
 } from './AgentRunLoop';
 
 export class BaseAIClientAgentModelRequestError extends Error {
+  readonly parameterRejected: boolean;
+
   constructor(error: unknown) {
     super(error instanceof Error ? error.message : String(error));
     this.name = 'BaseAIClientAgentModelRequestError';
+    this.parameterRejected = error instanceof Error && 'parameterRejected' in error && error.parameterRejected === true;
   }
 }
 
@@ -133,7 +136,6 @@ export class BaseAIClientAgentModelGateway implements AgentRunModelGateway {
           initialMessages,
           request.history,
           request.toolBudget,
-          request.completionContinuationInstruction,
         ),
         // 完整前置 system 已在请求中，禁止 BaseAIClient 再注入配置里的旧版本。
         includeSystemPrompt: !resolvesToolPrompt,
@@ -195,7 +197,6 @@ export function buildAgentModelMessages(
   initialMessages: readonly ChatMessage[],
   history: readonly ModelHistoryItem[],
   toolBudget?: AgentModelTurnRequest['toolBudget'],
-  completionContinuationInstruction?: string,
 ): ChatMessage[] {
   const finalResponseMessage = buildFinalResponseMessage(toolBudget);
   const historyMessages: ChatMessage[] = [];
@@ -214,7 +215,8 @@ export function buildAgentModelMessages(
       historyMessages.push({ role: 'tool', tool_call_id: item.toolCallId, name: item.name, content: item.content });
       for (const image of item.images ?? []) {
         pendingImages.push({ type: 'text', text: `工具 ${item.name}，调用 ${item.toolCallId} 的图片：` },
-          { type: 'image_url', image_url: image });
+          { type: 'image_url', image_url: { url: image.url },
+            ...(image.sourceMetadata ? { sourceMetadata: image.sourceMetadata } : {}) });
       }
     } else {
       flushImages();
@@ -227,11 +229,7 @@ export function buildAgentModelMessages(
   return [
     ...initialMessages,
     ...historyMessages,
-    // 正常续轮只追加真实调用记录；受限补充或强制收口时才追加机器指令。
-    ...(completionContinuationInstruction ? [{
-      role: 'system' as const,
-      content: completionContinuationInstruction,
-    }] : []),
+    // 正常续轮只追加真实调用记录，只有强制收口才追加完成指令。
     ...(finalResponseMessage ? [finalResponseMessage] : []),
   ];
 }

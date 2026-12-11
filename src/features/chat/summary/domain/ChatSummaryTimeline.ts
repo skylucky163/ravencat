@@ -22,6 +22,11 @@ export interface ConversationContextItem {
   isVoiceMessage?: true;
 }
 
+/** 旧退出快照只保存已渲染的事件正文，通过提示语后 JSON 中的事件类型识别工具记录。 */
+export function isArchivedGroupToolEvent(item: ConversationContextItem): boolean {
+  return item.kind === 'app_event' && item.content.startsWith('{"event":"tool_status",', item.content.indexOf('\n') + 1);
+}
+
 export function buildConversationTimeline(raw: readonly ChatContextItem[], calls: readonly CallSummarySource[]): ConversationContextItem[] {
   const entries: { item: ConversationContextItem; orderAt: string; rank: number; identity: string }[] = [];
   for (const call of calls) {

@@ -1,49 +1,6 @@
 import assert from 'node:assert/strict';
 import { loadTypeScriptModule } from '../helpers/load-typescript-module.mjs';
 
-// MCP 服务状态是独立于选中 AI 的全局端口，UI 操作不得落到 per-AI 工具权限。
-const mcpServiceDependencies = {
-  mcpServices: {
-    list: async () => [{
-      id: 'server-1',
-      name: '记忆库',
-      description: '',
-      enabled: true,
-      connectionStatus: 'available',
-      enabledToolCount: 2,
-    }],
-    setEnabled: async (id, enabled) => ({
-      id,
-      name: '记忆库',
-      description: '',
-      enabled,
-      connectionStatus: 'available',
-      enabledToolCount: 2,
-    }),
-  },
-};
-const { getPromptCenterMcpServices, setPromptCenterMcpServiceEnabled } = loadTypeScriptModule(
-  'src/features/prompting/application/ManageMcpServices.ts',
-  {
-    './PromptingRuntimeDependencies': {
-      getPromptingRuntimeDependencies: () => mcpServiceDependencies,
-    },
-  },
-);
-assert.deepEqual(await getPromptCenterMcpServices(), await mcpServiceDependencies.mcpServices.list());
-assert.deepEqual(
-  await setPromptCenterMcpServiceEnabled('server-1', false),
-  {
-    id: 'server-1',
-    name: '记忆库',
-    description: '',
-    enabled: false,
-    connectionStatus: 'available',
-    enabledToolCount: 2,
-  },
-  'MCP 服务开关必须直接返回全局 server.enabled 状态',
-);
-
 let configuredPromptingDependencies;
 let editorAPIBaseURL = 'https://third-party.test/v1';
 const editorPermissionWrites = [];
@@ -54,14 +11,6 @@ const builtInToolDescriptors = [{
   mutating: false,
   callOnly: false,
 }];
-let server = {
-  id: 'server-1',
-  name: '记忆库',
-  description: '',
-  enabled: true,
-  connectionStatus: 'available',
-  enabledToolCount: 2,
-};
 const configuredPrompting = loadTypeScriptModule(
   'src/host/composition/configurePromptingRuntime.ts',
   {
@@ -77,14 +26,6 @@ const configuredPrompting = loadTypeScriptModule(
       assistantToolPermissionRepository: { set: async permission => editorPermissionWrites.push(permission) },
     },
     '@features/chat': { getAssistantChatSummaryGenerationState: async () => ({ primaryEnabled: true, secondaryEnabled: false }) },
-    '@features/mcpTools': {
-      listMcpServersWithEnabledToolCounts: async () => [server],
-      setMcpServerEnabled: async (id, enabled) => {
-        assert.equal(id, server.id);
-        server = { ...server, enabled };
-        return server;
-      },
-    },
     '../prompt': {
       getSystemPromptPreset: () => ({}),
       promptCatalog: {},
@@ -121,16 +62,6 @@ assert.match((await configuredPromptingDependencies.tools.list('ai-1')).find(too
 await editorManagement.setAssistantToolPermission('ai-1', 'deepseek_web_search', true);
 await editorManagement.setAssistantDirectToolExposure('ai-1', 'deepseek_web_search', true);
 assert.equal(editorPermissionWrites.length, 4);
-assert.deepEqual(
-  await configuredPromptingDependencies.mcpServices.list(),
-  [server],
-  'MCP 服务列表必须由全局服务配置提供',
-);
-assert.deepEqual(
-  await configuredPromptingDependencies.mcpServices.setEnabled('server-1', false),
-  { ...server, enabled: false },
-  'MCP 服务开关必须直写 server.enabled，不得经过 assistant_tool_permissions',
-);
 
 // 目录定义依赖真实内置正文，必须整体加载真实模块而不是占位正文。
 const promptBuiltInContent = loadTypeScriptModule('src/host/prompt/PromptBuiltInContent.ts', {});
@@ -172,7 +103,6 @@ const { resolveAssistantPromptConfiguration } = loadTypeScriptModule(
       getPromptingRuntimeDependencies: () => ({
         defaults: { read: async () => ({ overrides: {}, userPrompts: [], toolPermissions: {}, timeEnabled: true }) },
         assistantPrompts: {
-          getAssistantSettings: async () => ({ assistantId: 'a1', languageMode: 'zh-CN', createdAt: '', updatedAt: '' }),
           listDefinitionStates: async () => [],
           listDefinitionOverrides: async () => [],
           listAssistantUserPrompts: async () => [
@@ -285,7 +215,6 @@ const snapshotRuntime = {
     listOverrides: async () => [{ toolName: 'search_protocols', enabled: false }],
   },
   assistantPrompts: {
-    getAssistantSettings: async () => null,
     listDefinitionStates: async () => [],
     listDefinitionOverrides: async () => [],
     listAssistantUserPrompts: async () => [],
@@ -305,4 +234,4 @@ assert.equal(details.tools[0].enabled, false, 'AI 覆盖仍优先于全局默认
 await getAssistantToolPermissions('assistant-2');
 assert.equal(defaultsReads, 2, '未传快照的独立调用仍按原契约读取配置');
 
-console.log('提示词中心 MCP 服务端口、工具权限、条件匹配与受保护定义检查通过。');
+console.log('提示词中心工具目录、工具权限、条件匹配与受保护定义检查通过。');

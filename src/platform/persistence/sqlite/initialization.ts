@@ -43,15 +43,6 @@ export async function initDatabase(): Promise<void> {
 }
 
 /**
- * 初始化数据库（兼容旧版本，不再执行 V3→V4 迁移）
- * 供 App 启动时调用
- */
-export async function initDatabaseWithMigration(): Promise<void> {
-  await initDatabase();
-  console.log('🐦‍⬛ Database initialized');
-}
-
-/**
  * 恢复启动门专用：bootstrap 已结束后关闭当前 generation，允许原生层安全换回旧数据库。
  * 该能力不暴露底层连接，也不能作为 Feature 的普通连接生命周期入口。
  */

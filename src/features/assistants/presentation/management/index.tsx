@@ -1,5 +1,3 @@
-// 添加新AI助手界面 - 简洁风格
-
 import React, { useCallback, useEffect } from 'react';
 import {
   ScrollView,
@@ -64,7 +62,6 @@ export default function AddAIScreen({ onBack, onAdded }: AddAIScreenProps) {
     testResult,
     currentStep,
 
-    // 处理方法
     handleApiBaseUrlChange,
     handleApiKeyChange,
     handleFetchModels,

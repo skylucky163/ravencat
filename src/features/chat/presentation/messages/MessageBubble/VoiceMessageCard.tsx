@@ -28,7 +28,7 @@ export default function VoiceMessageCard(props: VoiceMessageCardProps) {
   return <View style={styles.container}>
     <AudioPlaybackBar playbackKey={getVoicePlaybackKey(playbackTarget)} durationMs={voice.durationMs}
       coordinator={voiceMessagePlaybackCoordinator} onPress={toggle} foregroundColor={foregroundColor}
-      showUnplayedDot={playbackTarget.kind === 'message' && !props.isMe && !props.voicePlayedAt}
+      showUnplayedDot={playbackTarget.kind === 'message' && playbackTarget.isIncoming && !props.voicePlayedAt}
       onLongPress={props.canLongPress ? props.onLongPress : undefined} />
     {props.isTranscriptExpanded ? <Text style={[styles.transcript, { color: foregroundColor }]}>{props.transcript}</Text> : null}
   </View>;

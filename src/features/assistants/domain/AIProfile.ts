@@ -36,6 +36,7 @@ export interface AIProfile {
   temperature: number | null;
   topP: number | null;
   maxTokens: number | null;
+  maxTokensField: import('@platform/ai').MaxTokensField | null;
   /** 单聊上下文作为当前交互主场（单聊/通话/主动消息执行）时的可见条数。 */
   privateContextPrimaryLimit: number;
   /** 单聊上下文作为客体注入其他场景时的可见条数。 */
@@ -98,6 +99,7 @@ export interface AIConfig {
   systemPrompt?: string | null;
   temperature?: number | null;
   maxTokens?: number | null;
+  maxTokensField?: import('@platform/ai').MaxTokensField | null;
   enableTools?: boolean;
   disableThinking?: boolean;
   reasoningEffort?: import('@platform/ai').ReasoningEffort;
@@ -135,6 +137,7 @@ export function createAIProfile(
     temperature: data.temperature ?? null,
     topP: data.topP ?? null,
     maxTokens: data.maxTokens ?? null,
+    maxTokensField: data.maxTokensField ?? null,
     privateContextPrimaryLimit:
       data.privateContextPrimaryLimit ?? DEFAULT_PRIVATE_CONTEXT_PRIMARY_LIMIT,
     privateContextSecondaryLimit:

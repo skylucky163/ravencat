@@ -1,9 +1,19 @@
-/** 构造图片 OCR 内部模型任务使用的受保护 Prompt Blocks。 */
+/** 构造 Chat 回复任务使用的受保护 Prompt Blocks。 */
 
 import type {
   PromptPackBlock,
   PromptScenarioId,
 } from '@shared/prompt';
+import { PRIVATE_CHAT_SILENCE_INSTRUCTION } from './AutonomousReplyContract';
+
+export const CHAT_REPLY_DECLINE_OUTPUT_CONTRACT = [
+  '你可以根据人设和当前情况决定是否给用户发消息。',
+  PRIVATE_CHAT_SILENCE_INSTRUCTION,
+].join('\n');
+
+export function buildChatReplyDeclinePromptBlock(scenario: 'chat.private_reply' | 'ledger.reply' = 'chat.private_reply'): PromptPackBlock {
+  return block(scenario, 'output.chat_reply_decline', '选择不回复', CHAT_REPLY_DECLINE_OUTPUT_CONTRACT, 'output_contract', 'locked');
+}
 
 export const VISION_OCR_SYSTEM_PROMPT = [
   '你是图片 OCR 与视觉转述模型。',

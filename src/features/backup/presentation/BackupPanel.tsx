@@ -5,7 +5,6 @@ import { FolderOpen, HardDriveDownload, Trash2 } from 'lucide-react-native';
 
 import { ThemedSurface, useTheme, useWallpaper } from '@shared/theme';
 import NavigationHeaderHelp from '@shared/ui/NavigationHeaderHelp';
-import { BACKUP_TARGET_CATALOG } from '../application/BackupTargetCatalog';
 import type { BackupRuntime } from '../application/BackupRuntime';
 import type { BackupArtifactHandle, BackupArtifactSummary } from '../domain/BackupTarget';
 import { BackupRestoreModal } from './BackupRestoreModal';
@@ -30,14 +29,13 @@ function formatBytes(bytes: number): string {
 }
 
 type RestoreCandidate =
-  | { kind: 'local'; artifactId: string; fileName: string }
-  | { kind: 'external'; artifact: BackupArtifactHandle; fileName: string };
+  | { kind: 'local'; artifact: BackupArtifactSummary }
+  | { kind: 'external'; artifact: BackupArtifactHandle };
 
 export function BackupPanel({ runtime, disabled, onBusyChange }: BackupPanelProps) {
   const theme = useTheme();
   const { refreshWallpapers } = useWallpaper();
   const styles = useMemo(() => createBackupPanelStyles(theme), [theme]);
-  const localTarget = BACKUP_TARGET_CATALOG[0];
   const [isCreating, setIsCreating] = useState(false);
   const [backups, setBackups] = useState<BackupArtifactSummary[]>([]);
   const [restoreCandidate, setRestoreCandidate] = useState<RestoreCandidate | null>(null);
@@ -126,9 +124,7 @@ export function BackupPanel({ runtime, disabled, onBusyChange }: BackupPanelProp
     setIsSelecting(true);
     try {
       const artifact = await runtime.pickExternalBackup();
-      if (artifact) setRestoreCandidate({
-        kind: 'external', artifact, fileName: artifact.fileName,
-      });
+      if (artifact) setRestoreCandidate({ kind: 'external', artifact });
     } catch (error) {
       showAppDialog({ title: '无法打开备份', message: error instanceof Error ? error.message : '未知错误' });
     } finally {
@@ -141,7 +137,7 @@ export function BackupPanel({ runtime, disabled, onBusyChange }: BackupPanelProp
     setIsRestoring(true);
     try {
       if (restoreCandidate.kind === 'local') {
-        await runtime.restoreLocalBackup(restoreCandidate.artifactId);
+        await runtime.restoreLocalBackup(restoreCandidate.artifact.artifactId);
       } else {
         await runtime.restoreExternalBackup(restoreCandidate.artifact);
       }
@@ -161,9 +157,9 @@ export function BackupPanel({ runtime, disabled, onBusyChange }: BackupPanelProp
             </View>
             <View style={styles.targetTextBlock}>
               <View style={styles.targetTitleRow}>
-                <Text style={styles.targetTitle}>{localTarget.title}</Text>
+                <Text style={styles.targetTitle}>本地备份</Text>
               </View>
-              <Text style={styles.targetDescription}>{localTarget.description}</Text>
+              <Text style={styles.targetDescription}>备份固定保存在“下载 / RavenCat”</Text>
             </View>
           </View>
           <Pressable
@@ -198,9 +194,7 @@ export function BackupPanel({ runtime, disabled, onBusyChange }: BackupPanelProp
               <Pressable
                 style={styles.restoreButton}
                 disabled={isBusy}
-                onPress={() => setRestoreCandidate({
-                  kind: 'local', artifactId: backup.artifactId, fileName: backup.fileName,
-                })}
+                onPress={() => setRestoreCandidate({ kind: 'local', artifact: backup })}
               >
                 <Text style={styles.restoreButtonText}>恢复</Text>
               </Pressable>
@@ -242,8 +236,8 @@ export function BackupPanel({ runtime, disabled, onBusyChange }: BackupPanelProp
 
       </View>
       <BackupRestoreModal
-        key={restoreCandidate?.fileName ?? 'closed'}
-        fileName={restoreCandidate?.fileName ?? null}
+        key={restoreCandidate?.artifact.fileName ?? 'closed'}
+        fileName={restoreCandidate?.artifact.fileName ?? null}
         isRestoring={isRestoring}
         onCancel={() => setRestoreCandidate(null)}
         onRestore={() => void restoreBackup()}

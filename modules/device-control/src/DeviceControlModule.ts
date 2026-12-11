@@ -279,8 +279,8 @@ declare class DeviceControlNativeModule extends NativeModule {
   snoozeSystemAlarm(minutes: number | null): Promise<SystemAlarmResult>;
   getNextSystemAlarm(): Promise<{ status: 'available'; triggerAtEpochMs: number } | { status: 'not_scheduled' }>;
   setSystemAlarm(hour: number, minute: number, label: string | null, daysOfWeek: number[]): Promise<SystemAlarmResult>;
-  beginXiaohongshuNote(): string;
-  cancelXiaohongshuNote(id: string): void;
+  beginXiaohongshuNote(): Promise<string>;
+  cancelXiaohongshuNote(id: string): Promise<void>;
   executeXiaohongshuNote(id: string, actor: string, command: XiaohongshuNoteCommand): Promise<XiaohongshuNoteResult>;
   prepareSystemCalendar(): Promise<'ready' | 'permission_required' | 'no_writable_calendar'>;
   upsertSystemCalendarEvent(key: string, title: string, description: string, startAtEpochMs: number): Promise<void>;
@@ -314,11 +314,12 @@ export async function executeXiaohongshuNote(
   actor: string, command: XiaohongshuNoteCommand, signal?: AbortSignal,
 ): Promise<XiaohongshuNoteResult> {
   if (signal?.aborted) throw new Error('小红书操作已取消');
-  const id = DeviceControl.beginXiaohongshuNote();
-  const cancel = () => DeviceControl.cancelXiaohongshuNote(id);
+  // 预约经当前无障碍 Provider 路由；助手路径需要一次跨进程调用，因此是异步。
+  const id = await DeviceControl.beginXiaohongshuNote();
+  const cancel = () => void DeviceControl.cancelXiaohongshuNote(id).catch(() => undefined);
   signal?.addEventListener('abort', cancel, { once: true });
   try {
-    if (signal?.aborted) cancel();
+    if (signal?.aborted) throw new Error('小红书操作已取消');
     return await DeviceControl.executeXiaohongshuNote(id, actor, command);
   } finally {
     signal?.removeEventListener('abort', cancel);

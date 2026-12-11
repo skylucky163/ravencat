@@ -1,6 +1,7 @@
 /** 正式 Headless AI Schedule：以 SQLite due-time CAS claim 为幂等边界执行一次 autonomous run。 */
 
 import type { AgentRunResult } from '@platform/agentRuntime';
+import { getErrorDisplayInfo } from '@platform/ai';
 import { runAsCurrentHostAuthority } from '@features/assistants';
 import type {
   AISchedule,
@@ -151,8 +152,7 @@ async function runClaimedAISchedule(input: {
           consumedAt: new Date().toISOString(),
           completionDisposition,
           firstVisibleAt: evidence?.firstVisibleAt ?? null,
-          failureCode: result && result.terminalCode !== 'COMPLETED' ? result.terminalCode
-            : result?.steps.some(step => step.toolCalls.some(call => call.outcome.status === 'error')) ? 'tool_failed' : undefined,
+          failureCode: resolveScheduleFailureCode(result, input.signal),
         });
         if (outcome.status !== 'consumed' && outcome.code !== 'already_terminal') {
           throw new Error(
@@ -176,6 +176,16 @@ async function runClaimedAISchedule(input: {
 
   if (primaryError) throw primaryError;
   return result!;
+}
+
+function resolveScheduleFailureCode(result: AgentRunResult | undefined, signal?: AbortSignal): string | undefined {
+  if (!result) return signal?.aborted ? undefined : 'execution_failed';
+  if (result.terminalCode === 'MODEL_REQUEST_FAILED' && result.error) {
+    // 结果会进入历史与后续聊天上下文，只保存固定的错误分类。
+    return `MODEL_REQUEST_FAILED:${getErrorDisplayInfo(result.error).type}`;
+  }
+  if (result.terminalCode !== 'COMPLETED') return result.terminalCode;
+  if (result.steps.some(step => step.toolCalls.some(call => call.outcome.status === 'error'))) return 'tool_failed';
 }
 
 /** 诊断日志是纯 observer；摘要失败只降级为 error log，不改变 terminal result。 */

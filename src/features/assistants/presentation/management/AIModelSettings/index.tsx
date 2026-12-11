@@ -1,10 +1,10 @@
 import { getAssistantDisplayName } from '../../../AssistantNickname';
-// AI 模型设置 - 主组件（组装层）
 
 import React, { useCallback, useMemo, type ReactNode } from 'react';
 import { View, ScrollView } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { AIProfile } from '../../../domain/AIProfile';
+import { isThinkingAlwaysOn } from '@platform/ai';
 
 import { ThemedSurface, useTheme } from '@shared/theme';
 import NavigationHeader from '@shared/ui/NavigationHeader';
@@ -16,7 +16,7 @@ import { AutoSaveErrors } from '@shared/ui/AutoSaveErrors';
 
 import ModelSection from './ModelSection';
 import { AssistantVoiceModelPicker } from '../AssistantVoiceModelPicker';
-import MaxTokensSection from './MaxTokensSection';
+import MaxTokensSection, { MaxTokensFieldPicker } from './MaxTokensSection';
 import ReasoningEffortSection from './ReasoningEffortSection';
 
 import { createModelSettingsStyles } from './styles';
@@ -30,12 +30,6 @@ interface AIModelSettingsProps {
   auxiliaryModelSettings: ReactNode;
 }
 
-/**
- * AI 模型设置屏幕
- * @param aiAssistant - 当前 AI 助手数据
- * @param onBack - 返回回调
- * @param onUpdated - 更新成功回调
- */
 export default function AIModelSettings({
   aiAssistant,
   onBack,
@@ -45,7 +39,6 @@ export default function AIModelSettings({
   const theme = useTheme();
   const styles = useMemo(() => createModelSettingsStyles(theme), [theme]);
   const commonStyles = useMemo(() => createCommonStyles(theme), [theme]);
-  // 显示弹窗的回调
   const showAlert = useCallback((title: string, message: string, buttons?: AppDialogButton[], tone: AppDialogTone = 'info') => {
     showAppDialog({ title, message, buttons, tone });
   }, []);
@@ -55,6 +48,7 @@ export default function AIModelSettings({
     temperature,
     topP,
     maxTokens,
+    maxTokensField,
     tempInput,
     topPInput,
     selectedModel,
@@ -80,6 +74,7 @@ export default function AIModelSettings({
     setEnableTools,
     setDisableThinking,
     setReasoningEffort,
+    setMaxTokensField,
 
     // handlers
     handleTempChange,
@@ -94,6 +89,8 @@ export default function AIModelSettings({
     handleReset,
   } = useModelSettings({ aiAssistant, onUpdated, onShowAlert: showAlert });
 
+  const thinkingAlwaysOn = isThinkingAlwaysOn(apiBaseUrl, selectedModel);
+  const thinkingDisabled = disableThinking && !thinkingAlwaysOn;
   const feedback = useAutoSaveFeedback(errors);
   const { back } = useAutoSaveNavigation(flush, onBack, () => feedback.revealErrors(getSnapshot().errors));
   const blur = () => { void commit(); };
@@ -177,15 +174,17 @@ export default function AIModelSettings({
           <View style={[styles.section, styles.sectionLightBorder]}>
             <ToggleField
               label="启用思维链"
-              hint="开启后允许模型思考，强度设为自动时遵循服务商默认策略。关闭时请求直接回答；固定思考模型无法关闭。"
-              value={!disableThinking}
+              hint={thinkingAlwaysOn ? '当前模型始终开启思考，可以单独调节强度。'
+                : '开启后允许模型思考，并请求支持的接口返回思考文字。强度设为自动时沿用服务商默认策略。关闭时请求直接回答。'}
+              value={!thinkingDisabled}
+              disabled={thinkingAlwaysOn}
               onValueChange={(enabled) => setDisableThinking(!enabled)}
             />
           </View>
 
-          <ReasoningEffortSection key={`${apiBaseUrl}:${selectedModel}:${disableThinking}`}
+          <ReasoningEffortSection key={`${apiBaseUrl}:${selectedModel}:${thinkingDisabled}`}
             baseURL={apiBaseUrl} model={selectedModel} value={reasoningEffort}
-            disabled={disableThinking} onChange={setReasoningEffort} />
+            disabled={thinkingDisabled} onChange={setReasoningEffort} />
 
           {/* Temperature 控制 */}
           <View onLayout={feedback.fieldLayout(['tempInput'])}><SliderField
@@ -228,6 +227,7 @@ export default function AIModelSettings({
             value={maxTokens}
             onChangeText={handleMaxTokensChange}
           /></View>
+          <View style={styles.section}><MaxTokensFieldPicker value={maxTokensField} onChange={setMaxTokensField} /></View>
 
           {/* 重置按钮 */}
           <Button

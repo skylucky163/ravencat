@@ -3,8 +3,6 @@ import {
   AgentRuntime,
   type AgentRunModelGateway,
   type AgentRunResult,
-  type AgentRunTerminalResult,
-  type AgentRuntimeCancelRequest,
   type AgentRuntimeRequest,
 } from '@platform/agentRuntime';
 import {
@@ -118,13 +116,6 @@ async function executeHostRun(request: HostAgentRunRequest, signal: AbortSignal)
     // 连接释放仍在登记范围内，reset 不能在 dispose 尚未结束时开放清库。
     await mcpTools.dispose();
   }
-}
-
-export async function cancelHostAgentRun(request: AgentRuntimeCancelRequest): Promise<AgentRunTerminalResult> {
-  const active = activeHostAgentRuns.get(request.runId);
-  if (!active) throw new Error(`Host Agent run ${request.runId} is not active in this host`);
-  active.controller.abort('CANCELLED_BY_USER');
-  return active.completion;
 }
 
 /** 新 Host 完成数据库启动后开放新请求，清库期间不接纳旧调用方迟到的 run。 */

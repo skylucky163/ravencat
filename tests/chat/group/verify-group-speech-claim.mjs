@@ -584,12 +584,9 @@ async function verifyAdminRecentContext(prepareGroupSpeechPlan) {
   globalThis.__GROUP_ADMIN_PLANNING_STATE__ = state;
   globalThis.__GROUP_ADMIN_PLANNING_MESSAGE_DEPS__ = {
     messages: {
-      async getMessages(_groupId, params) {
+      async getRecentPreviewMessages(_groupId, limit) {
         state.historyReads += 1;
-        const selected = params.order === 'DESC'
-          ? allMessages.slice(-params.limit)
-          : allMessages.slice(0, params.limit);
-        return { messages: selected, hasMore: allMessages.length > params.limit, nextCursor: null };
+        return allMessages.slice(-limit);
       },
     },
   };
@@ -677,9 +674,9 @@ async function verifyAdminSelectionSemantics(prepareGroupSpeechPlan) {
   };
   globalThis.__GROUP_ADMIN_PLANNING_MESSAGE_DEPS__ = {
     messages: {
-      async getMessages() {
+      async getRecentPreviewMessages() {
         state.historyReads += 1;
-        return { messages: [], hasMore: false, nextCursor: null };
+        return [];
       },
     },
   };

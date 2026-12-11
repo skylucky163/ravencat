@@ -9,7 +9,7 @@ import React from 'react';
 import { act, create as render } from 'react-test-renderer';
 import * as jsxRuntime from 'react/jsx-runtime';
 import { createCoordinatedSqliteFixture } from '../helpers/coordinated-sqlite-fixture.mjs';
-import { bootstrapSqlite, createSqliteExecutor, restoreLegacyModelServicesFixture } from '../helpers/sqlite-bootstrap-fixture.mjs';
+import { bootstrapSqlite, createSqliteExecutor, restoreLegacyModelServicesFixture, SCHEMAS } from '../helpers/sqlite-bootstrap-fixture.mjs';
 
 const db = new DatabaseSync(':memory:');
 const raw = createSqliteExecutor(db);
@@ -63,7 +63,8 @@ function load(relative) {
 }
 
 const schema = load('src/platform/persistence/sqlite/momentsSchema.ts');
-db.exec('PRAGMA foreign_keys=ON; CREATE TABLE ai_assistants(agent_id TEXT PRIMARY KEY, deleted_at TEXT); CREATE TABLE media_assets(id TEXT PRIMARY KEY,mime_type TEXT NOT NULL);');
+db.exec('PRAGMA foreign_keys=ON; CREATE TABLE ai_assistants(agent_id TEXT PRIMARY KEY, id TEXT UNIQUE, deleted_at TEXT); CREATE TABLE media_assets(id TEXT PRIMARY KEY,mime_type TEXT NOT NULL);');
+db.exec(SCHEMAS.sessions);
 for (const name of ['MOMENTS_SCHEMA', 'MOMENT_AUDIENCE_AI_SCHEMA', 'MOMENT_COMMENTS_SCHEMA', 'MOMENT_LIKES_SCHEMA', 'MOMENT_MEDIA_SCHEMA', 'MOMENT_SOCIAL_INBOX_DELIVERIES_SCHEMA']) db.exec(schema[name]);
 for (const item of assistants) db.prepare('INSERT INTO ai_assistants(agent_id) VALUES (?)').run(item.agentId);
 for (const id of ['img-a', 'img-b', 'img-c']) db.prepare('INSERT INTO media_assets VALUES (?,?)').run(id, 'image/jpeg');

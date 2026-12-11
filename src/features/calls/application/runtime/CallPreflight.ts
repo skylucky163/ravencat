@@ -1,11 +1,19 @@
 /** 执行通话占用、拉黑、模型配置和 Android 权限预检。 */
 
-import { requestNotificationPermission } from '@platform/device';
+import { getIncomingCallUnavailableReason, requestNotificationPermission } from '@platform/device';
 import type { ICallRepository } from '../../domain/CallRepository';
 import type { CallAIConfig } from '../../domain/CallAIConfig';
 import type { CallDirection } from '../../domain/CallSession';
 import type { CallPreflightOptions, CallPreflightResult } from './CallRuntimeTypes';
 import { getCallRuntimeDependencies } from './CallRuntimeDependencies';
+
+export async function readPrivateCallBlockReason(assistantId: string, direction: CallDirection): Promise<string | null> {
+  const { userAt, assistantAt } = await getCallRuntimeDependencies().getPrivateContactBlock(assistantId);
+  if (userAt !== null && assistantAt !== null) return '双方已互相拉黑，无法通话';
+  if (userAt !== null) return direction === 'incoming' ? '用户已拉黑你，无法发起来电' : '你已拉黑该 AI，无法通话';
+  if (assistantAt !== null) return direction === 'incoming' ? '你已拉黑用户，无法发起来电' : '该 AI 已拉黑你，无法通话';
+  return null;
+}
 
 export async function runCallPreflight(
   callRepository: ICallRepository,
@@ -13,12 +21,27 @@ export async function runCallPreflight(
   direction: CallDirection,
   options: CallPreflightOptions
 ): Promise<CallPreflightResult> {
-  if (await callRepository.getActiveSession()) {
-    return { ok: false, errorMessage: '当前已有通话正在进行', endReason: 'busy' };
+  const blockReason = aiConfig.isBlocked ? '该 AI 当前不可接通' : await readPrivateCallBlockReason(aiConfig.id, direction);
+  if (blockReason !== null) {
+    return { ok: false, errorMessage: blockReason, endReason: 'blocked' };
   }
 
-  if (aiConfig.isBlocked) {
-    return { ok: false, errorMessage: '该 AI 当前不可接通', endReason: 'blocked' };
+  if (options.requiresActiveDevice) {
+    const deviceUnavailableReason = await getIncomingCallUnavailableReason();
+    if (deviceUnavailableReason) {
+      return {
+        ok: false,
+        errorMessage: deviceUnavailableReason === 'deviceLocked'
+          ? '手机当前处于锁屏状态，本次未发起来电。'
+          : '手机当前熄屏或处于休眠状态，本次未发起来电。',
+        endReason: null,
+        deviceUnavailableReason,
+      };
+    }
+  }
+
+  if (await callRepository.getActiveSession()) {
+    return { ok: false, errorMessage: '当前已有通话正在进行', endReason: 'busy' };
   }
 
   if (!aiConfig.apiBaseUrl || !aiConfig.apiKey || !aiConfig.model) {

@@ -21,10 +21,10 @@ runId 由发起任务的产品 owner 创建并传入，Runtime 不生成或替�
 
 - complete 与 stream 共享同一 loop；流式只改变事件传输形式。
 - complete 网关透传 Runtime 禁止 reasoning 截断自动重试的请求契约；模型只返回思考并耗尽输出额度时，保留本次截断结果，不在客户端重新生成并隐藏第一次请求。
-- 已返回的思考本身也是可保存内容，不要求模型额外返回正文。输出额度耗尽时，普通 Chat 经原有 T3 保存已收到的思考和部分正文，不替换成协议错误；该次截断不触发完成后的补充决策或续请求。
+- 已返回的思考本身也是可保存内容，不要求模型额外返回正文。输出额度耗尽时，普通 Chat 经原有 T3 保存已收到的思考和部分正文，该次截断按现有输出正常收口。
 - 工具结果始终记录为 observation；需要续轮时进入下一次模型请求，续轮不重新编译业务 Prompt。
 - 模型决定 observation 是否足够，Runtime 不根据内容相似度或同名同参调用推断任务完成。
-- 语音与表情包发送工具要求模型通过 `on_success: finish | continue` 声明成功后意图，成功结果通过 `metadata.completionIntent` 转交 Runtime。整批成功且最后一个工具选择 `finish` 时，直接进入既有正常完成入口（含 `beforeComplete`），不追加模型回合；批次任一失败、参数非法或最后工具未选择结束时，继续回灌 observation。结束意图不截断同批后续工具，不代替业务 owner 的 canonical commit，也不丢弃模型已经输出的正文。
+- 语音与表情包发送工具要求模型通过 `on_success: finish | continue` 声明成功后意图，成功结果通过 `metadata.completionIntent` 转交 Runtime。整批成功且最后一个工具选择 `finish` 时，带着模型已输出的正文结束本次 run。批次任一失败、参数非法或最后工具未选择结束时，继续回灌 observation。同批工具按顺序执行，canonical commit 仍由业务 owner 负责。
 - 工具结果、未知结果和最终输出保持原来的业务含义；Runtime 不替 Feature 写消息、更新 preview 或发通知。
 
 Calls 的 `ProcessCallAIReply.ts` 通过 Host 复用同一 AgentRunLoop、授权工具包与 MCP 装配。Calls 只投影各模型回合的正文到逐句 TTS，并持有通话取消与 aiSpeechText 提交；工具 observation 和思考不朗读。通话不暴露再次来电、普通消息发送及依赖 Chat 媒体 intent 的工具。
@@ -37,6 +37,8 @@ complete / stream 使用同一组装路径；附图只属于本次模型观察�
 ## 3. 工具契约与权限
 
 群成员回复使用同一 Registry、Executor、RunLoop 与 ChatAgent timeline。群任务将自身 ID 作为 run ID，群 owner 在每条正文／媒体物化事务内检查任务与 plan 的持久资格，取消后保留已提交事实、丢弃未提交意图。工具错误消息也使用装饰后的群提交 Repository，不能绕过 fence。模型调用与语音／图片准备均在事务外；Runtime 不拥有群进度或消息提交。
+
+群工具 observation 的可见范围是当前成员的本次 run。Chat 的群模型历史只读取共享对话和业务事件，用户界面的行动步骤仍按批次保留。模型历史与共享摘要边界见[Chat 群聊契约](architecture/chat-module.md#13-group-chat)。
 
 群场景逐项启用已授权语音、表情、图片及既有业务工具，保留主理与 owner 限制；`request_video_call` 明确禁止。Together Listening 主理工具沿用既有运行快照、Activity、授权与目标会话投影，无群专属隐私授权或后台唤醒机制。
 

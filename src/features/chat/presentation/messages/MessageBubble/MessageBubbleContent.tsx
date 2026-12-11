@@ -2,18 +2,19 @@
 
 import React, { memo, useMemo } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import Markdown, { MarkdownIt, hasParents } from 'react-native-markdown-renderer';
+import Markdown, { MarkdownIt } from 'react-native-markdown-renderer';
 import { useMappingHelper } from '@shopify/flash-list';
 
 import type { ChatAttachment } from '@features/chat/messages/domain';
-import type { SenderType } from '@features/chat/messages/domain/ChatMessage';
 import { isMoonKimiTheme, isPaperNoteTheme } from '@shared/theme';
 import type { PresentationTheme } from '@shared/theme';
 import AttachmentCard from './AttachmentCard';
 import { createMessageBubbleStyles } from './styles';
 import { createSelectableMarkdownRenderer } from './selectableMarkdownRenderer';
+import type { BubbleVariant } from '../components/chatMessageRenderUtils';
 
-export type BubbleVariant = 'me' | 'ai' | 'reasoning' | 'system';
+export { shouldRenderMarkdownText } from '../components/chatMessageRenderUtils';
+
 export type BubbleStyles = ReturnType<typeof createMessageBubbleStyles>;
 export type BubbleTranslation = {
   text: string;
@@ -25,7 +26,6 @@ export type PreviewFileHandler = (params: {
   mimeType?: string | null;
 }) => void;
 
-const MARKDOWN_SYNTAX_PATTERN = /(^#{1,6}\s)|(^\s*[-*+]\s)|(^\s*\d+\.\s)|(```)|(`[^`]+`)|(\*\*[^*]+\*\*)|(__[^_]+__)|(~~[^~]+~~)|(\[[^\]]+\]\([^\)]+\))|(^>\s)|(https?:\/\/\S+)/m;
 const MARKDOWN_TABLE_PATTERN = /^\s*\|?.+\|.+\|?\s*\r?\n\s*\|?\s*:?-{3,}/m;
 const WIDE_MARKDOWN_BLOCK_PATTERN = /(^\s*[-*+]\s)|(^\s*\d+\.\s)/m;
 const SHARED_MARKDOWN_IT = MarkdownIt({ typographer: true, linkify: true });
@@ -36,29 +36,6 @@ const COMMON_PLAIN_TEXT_STYLE = {
 
 /** Moon Kimi 主题下 AI 正文的段落间距，Markdown 与纯文本两条渲染路径共用。 */
 export const MOON_KIMI_AI_PARAGRAPH_SPACING = 24;
-
-export function getBubbleVariant(isMe: boolean, senderType: SenderType): BubbleVariant {
-  if (isMe) {
-    return 'me';
-  }
-
-  if (senderType === 'reasoning') {
-    return 'reasoning';
-  }
-
-  if (senderType === 'system') {
-    return 'system';
-  }
-
-  return 'ai';
-}
-
-export function shouldRenderMarkdownText(text: string | null | undefined): boolean {
-  const rawText = String(text || '');
-  return Boolean(rawText.trim()) && (
-    MARKDOWN_SYNTAX_PATTERN.test(rawText) || MARKDOWN_TABLE_PATTERN.test(rawText)
-  );
-}
 
 export function shouldUseWideMarkdownLayout(text: string | null | undefined): boolean {
   const rawText = String(text || '');
@@ -300,15 +277,12 @@ const PlainTextBubbleText = memo(function PlainTextBubbleText({
   text,
   textStyle,
   paragraphSpacing,
-  onTextLayout,
   selectable,
 }: {
   text: string;
   textStyle: TextStyleProp;
   paragraphSpacing?: number | null;
   selectable: boolean;
-  /** 开发态布局探针：纯文本行数/文本高度。是 prop 而不是包装层，不改变布局。 */
-  onTextLayout?: (event: import('react-native').NativeSyntheticEvent<import('react-native').TextLayoutEventData>) => void;
 }) {
   // 纯文本路径没有 Markdown 段落概念，moonKimi 下按连续换行手动分段以获得相同的段落间距。
   // 段间距由父容器 rowGap 统一承担，最后一个段落自然没有尾部间距，也不需要“最后一段不加 margin”的特例。
@@ -319,7 +293,7 @@ const PlainTextBubbleText = memo(function PlainTextBubbleText({
       return (
         <View style={{ rowGap: paragraphSpacing }}>
           {paragraphs.map((paragraph, index) => (
-            <Text key={index} selectable={selectable} style={textStyle} onTextLayout={index === 0 ? onTextLayout : undefined}>
+            <Text key={index} selectable={selectable} style={textStyle}>
               {paragraph}
             </Text>
           ))}
@@ -328,113 +302,22 @@ const PlainTextBubbleText = memo(function PlainTextBubbleText({
     }
   }
 
-  return <Text selectable={selectable} style={textStyle} onTextLayout={onTextLayout}>{text}</Text>;
+  return <Text selectable={selectable} style={textStyle}>{text}</Text>;
 }, (previous, next) => (
   previous.text === next.text
   && previous.textStyle === next.textStyle
   && previous.paragraphSpacing === next.paragraphSpacing
-  && previous.onTextLayout === next.onTextLayout
   && previous.selectable === next.selectable
 ));
-
-/**
- * 开发态布局探针的 Markdown 测量点；探针关闭时整体为 undefined。
- *
- * 只保留列表节点（通过复刻 renderRules 注入 onLayout，不新增节点、不改样式）。
- * **刻意没有 `root`**：Markdown 根节点由渲染库内部创建，要测它就必须在库外再包一层 View，
- * 而包装层会改变 fit-content 宽度与收缩行为，测到的不是真实布局。所以 markdown 根层
- * 不参与 B（消息间空白）的判断——判断气泡内部是否闭合看 `bubble` 层即可。
- */
-export interface MarkdownProbeHandlers {
-  /** 纯文本路径的文本布局观测（行数/文本高度）；Markdown 路径没有这个观测点。 */
-  plainTextLines?: (event: import('react-native').NativeSyntheticEvent<import('react-native').TextLayoutEventData>) => void;
-  listOuter?: (event: import('react-native').LayoutChangeEvent) => void;
-  listItemContent?: (event: import('react-native').LayoutChangeEvent) => void;
-}
-
-/** renderRules 的最小节点投影；只取探针用到的字段，避免依赖库内部类型。 */
-interface MarkdownRenderNode {
-  key: string | number;
-  index?: number;
-  markup?: string;
-}
-
-/** renderRules 的 styles 投影；与库 lib/styles.js 的 list 相关键对齐。 */
-interface MarkdownRenderStyles extends Record<string, unknown> {
-  list?: import('react-native').StyleProp<import('react-native').ViewStyle>;
-  listUnordered?: import('react-native').StyleProp<import('react-native').ViewStyle>;
-  listOrdered?: import('react-native').StyleProp<import('react-native').ViewStyle>;
-  listItem?: import('react-native').StyleProp<import('react-native').ViewStyle>;
-  listUnorderedItem?: import('react-native').StyleProp<import('react-native').ViewStyle>;
-  listOrderedItem?: import('react-native').StyleProp<import('react-native').ViewStyle>;
-  listUnorderedItemIcon?: import('react-native').StyleProp<import('react-native').TextStyle>;
-  listOrderedItemIcon?: import('react-native').StyleProp<import('react-native').TextStyle>;
-}
-
-/**
- * 仅 `__DEV__` 且探针开启时使用的 Markdown list 渲染规则覆盖。
- *
- * 结构复刻 `react-native-markdown-renderer` v3 的 renderRules（bullet_list /
- * ordered_list / list_item），仅注入 onLayout，不改变任何样式与节点结构。
- * 复刻而非包装的原因：包装 View 会参与父级 stretch，测不到目标节点自身的宽度。
- * 若升级 renderer，需同步核对 renderRules.js 的 list 相关实现。
- */
-function buildMarkdownListProbeRules(
-  onListOuter: NonNullable<MarkdownProbeHandlers['listOuter']>,
-  onListItemContent: NonNullable<MarkdownProbeHandlers['listItemContent']>
-) {
-  return {
-    bullet_list: (node: MarkdownRenderNode, children: React.ReactNode[], parent: { type: string }[], styles: MarkdownRenderStyles) => (
-      <View key={node.key} style={[styles.list, styles.listUnordered]} onLayout={onListOuter}>
-        {children}
-      </View>
-    ),
-    ordered_list: (node: MarkdownRenderNode, children: React.ReactNode[], parent: { type: string }[], styles: MarkdownRenderStyles) => (
-      <View key={node.key} style={[styles.list, styles.listOrdered]} onLayout={onListOuter}>
-        {children}
-      </View>
-    ),
-    list_item: (node: MarkdownRenderNode, children: React.ReactNode[], parent: { type: string }[], styles: MarkdownRenderStyles) => {
-      if (hasParents(parent, 'bullet_list')) {
-        return (
-          <View key={node.key} style={styles.listUnorderedItem}>
-            <Text style={styles.listUnorderedItemIcon}>{'\u00B7'}</Text>
-            <View style={[styles.listItem]} onLayout={onListItemContent}>
-              {children}
-            </View>
-          </View>
-        );
-      }
-      if (hasParents(parent, 'ordered_list')) {
-        return (
-          <View key={node.key} style={styles.listOrderedItem}>
-            <Text style={styles.listOrderedItemIcon}>{node.index + 1}{node.markup}</Text>
-            <View style={[styles.listItem]} onLayout={onListItemContent}>
-              {children}
-            </View>
-          </View>
-        );
-      }
-      return (
-        <View key={node.key} style={[styles.listItem]} onLayout={onListItemContent}>
-          {children}
-        </View>
-      );
-    },
-  };
-}
 
 const MarkdownBubbleText = memo(function MarkdownBubbleText({
   text,
   markdownStyle,
-  probeHandlers,
   selectable,
 }: {
   text: string;
   markdownStyle: MarkdownStylePreset;
   selectable: boolean;
-  /** 开发态布局探针 handlers；关闭时为 undefined。 */
-  probeHandlers?: MarkdownProbeHandlers;
 }) {
   const selectableRenderer = useMemo(
     () => selectable ? createSelectableMarkdownRenderer(markdownStyle) : undefined,
@@ -443,15 +326,10 @@ const MarkdownBubbleText = memo(function MarkdownBubbleText({
   if (selectableRenderer) {
     return <Markdown markdownit={SHARED_MARKDOWN_IT} renderer={selectableRenderer}>{text}</Markdown>;
   }
-  const debugRules = probeHandlers?.listOuter && probeHandlers.listItemContent
-    ? buildMarkdownListProbeRules(probeHandlers.listOuter, probeHandlers.listItemContent)
-    : undefined;
-  // 探针只通过 rules 注入 onLayout：渲染树与生产完全一致，不为测量新增任何包装节点。
   return (
     <Markdown
       style={markdownStyle}
       markdownit={SHARED_MARKDOWN_IT}
-      rules={debugRules as never}
     >
       {text}
     </Markdown>
@@ -459,7 +337,6 @@ const MarkdownBubbleText = memo(function MarkdownBubbleText({
 }, (previous, next) => (
   previous.text === next.text
   && previous.markdownStyle === next.markdownStyle
-  && previous.probeHandlers === next.probeHandlers
   && previous.selectable === next.selectable
 ));
 
@@ -470,7 +347,6 @@ export const BubbleTextContent = memo(function BubbleTextContent({
   markdownStyles,
   plainTextStyle,
   paragraphSpacing,
-  probeHandlers,
   selectable = false,
 }: {
   hasTextContent: boolean;
@@ -481,8 +357,6 @@ export const BubbleTextContent = memo(function BubbleTextContent({
   paragraphSpacing?: number | null;
   /** 思维链让 Android 原生文本选择拥有长按与复制菜单。 */
   selectable?: boolean;
-  /** 开发态布局探针 handlers；关闭时为 undefined。 */
-  probeHandlers?: MarkdownProbeHandlers;
 }) {
   if (!hasTextContent) {
     return null;
@@ -492,7 +366,6 @@ export const BubbleTextContent = memo(function BubbleTextContent({
     <MarkdownBubbleText
       text={text}
       markdownStyle={markdownStyles}
-      probeHandlers={probeHandlers}
       selectable={selectable}
     />
   ) : (
@@ -500,7 +373,6 @@ export const BubbleTextContent = memo(function BubbleTextContent({
       text={text}
       textStyle={plainTextStyle}
       paragraphSpacing={paragraphSpacing}
-      onTextLayout={probeHandlers?.plainTextLines}
       selectable={selectable}
     />
   );
@@ -511,7 +383,6 @@ export const BubbleTextContent = memo(function BubbleTextContent({
   && previous.markdownStyles === next.markdownStyles
   && previous.plainTextStyle === next.plainTextStyle
   && previous.paragraphSpacing === next.paragraphSpacing
-  && previous.probeHandlers === next.probeHandlers
   && previous.selectable === next.selectable
 ));
 

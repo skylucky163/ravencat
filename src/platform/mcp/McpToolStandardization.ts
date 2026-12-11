@@ -160,13 +160,6 @@ export function summarizeMcpToolAnnotations(value: unknown): McpToolAnnotationsS
   return summary;
 }
 
-export function findMcpNamespaceConflict(
-  standardizedTools: readonly StandardizedMcpTool[],
-  existingLocalNames: ReadonlySet<string>
-): StandardizedMcpTool | null {
-  return standardizedTools.find((tool) => existingLocalNames.has(tool.localName)) ?? null;
-}
-
 /** 确定性 JSON 序列化：key 按代码点排序，数组保序，拒绝非 JSON 值。 */
 function stableSerialize(value: unknown): string {
   if (value === null) {

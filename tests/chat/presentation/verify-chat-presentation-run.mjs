@@ -8,7 +8,7 @@ import { repoRoot } from '../../helpers/repo-root.mjs';
 /**
  * Run-level presentation 验证：
  * - A：连续的 reasoning / tool status 按 run 投影为稳定 ActionGroup；
- * - E：isAssistantOutputTail（用户可见输出尾部）与 isRunTail（run 展示尾部）
+ * - E：回合内最后一个用户可见的助手输出
  *      是两个概念，assistant inline actions 只挂前者；
  * - D：VoiceMessageCard 前景必须使用 chat.userText / chat.aiText 语义 token，
  *      Paper Note 的 userText 不得退化为 brand.onPrimary（气泡背景）。
@@ -102,6 +102,15 @@ const actionGrouping = loadModule(
   const sharedSilent = actionGrouping.segmentContiguousAgentActions([records[0], activity(7, 'system', 'assistant')]);
   assert.equal(sharedSilent[0].isRunning, false, '已完成的静默选择不能永远显示正在处理');
   assert.equal(sharedSilent[0].activityLifecycle, null, '共享回合不制造独立的日程生命周期标题');
+  const declined = activity(8, 'system', 'replyDeclined');
+  const declinedTimeline = [records[1], declined];
+  const declinedWithSteps = actionGrouping.segmentContiguousAgentActions(declinedTimeline);
+  assert.equal(declinedWithSteps[0].kind, 'action-group');
+  assert.equal(declinedWithSteps[0].children[0], records[1]);
+  assert.equal(declinedWithSteps[1].message, declined, '普通单聊的沉默结果使用独立系统行');
+  const declinedWithStepsHidden = actionGrouping.filterActionStepsForPresentation(declinedTimeline, false);
+  assert.equal(declinedWithStepsHidden.length, 1);
+  assert.equal(declinedWithStepsHidden[0], declined, '关闭行动步骤后仍展示沉默结果');
   const sharedBody = actionGrouping.segmentContiguousAgentActions([records[0], voice]);
   assert.equal(sharedBody.length, 1, '只有正文的日程不生成空过程卡片');
   assert.equal(actionGrouping.renderedItemContainsMessageId({ msg: voice, actionGroup: null }, 1, records[0]), true);
@@ -473,7 +482,7 @@ assertGroup(failedThenReasoning[0], [1, 2], '有运行身份的失败工具与�
 
 
 // ---------------------------------------------------------------------------
-// E：run tail 归属
+// E：回合输出尾部归属
 // ---------------------------------------------------------------------------
 
 const {
@@ -483,11 +492,6 @@ const {
 
 assert.equal(computePresentationRunTailFlags([]).size, 0);
 
-function assertTailFlags(actual, expectedOutputTail, expectedRunTail, hint) {
-  assert.equal(actual.isAssistantOutputTail, expectedOutputTail, hint);
-  assert.equal(actual.isRunTail, expectedRunTail, hint);
-}
-
 // 同 run：reasoning → text → voice，只有 voice 是用户可见输出尾部。
 const runWithVoice = [
   reasoning(1),
@@ -495,35 +499,32 @@ const runWithVoice = [
   message({ id: 3, senderType: 'assistant', text: '', turnRunId: 'run-1', metadataJson: JSON.stringify({ type: 'voice' }) }),
 ];
 const voiceFlags = computePresentationRunTailFlags(runWithVoice);
-assertTailFlags(voiceFlags.get(runWithVoice[0]), false, false);
-assertTailFlags(voiceFlags.get(runWithVoice[1]), false, false);
-assertTailFlags(
-  voiceFlags.get(runWithVoice[2]),
+assert.equal(voiceFlags.get(runWithVoice[0]).isAssistantOutputTail, false);
+assert.equal(voiceFlags.get(runWithVoice[1]).isAssistantOutputTail, false);
+assert.equal(
+  voiceFlags.get(runWithVoice[2]).isAssistantOutputTail,
   true,
-  true,
-  '最后一个用户可见 assistant 输出（含 voice）必须同时是 run tail',
+  '语音可以作为最后一个用户可见的助手输出',
 );
 
-// 工具状态尾随不抢 footer：assistant 仍是 output tail，但不是 run tail。
+// 工具状态尾随时，footer 仍归最近一个用户可见的助手输出。
 const runWithToolTail = [
   reasoning(1),
   message({ id: 2, senderType: 'assistant', text: '回答', turnRunId: 'run-1' }),
   message({ id: 3, senderType: 'system', text: '工具运行中', turnRunId: 'run-1' }),
 ];
 const toolFlags = computePresentationRunTailFlags(runWithToolTail);
-assertTailFlags(
-  toolFlags.get(runWithToolTail[1]),
+assert.equal(
+  toolFlags.get(runWithToolTail[1]).isAssistantOutputTail,
   true,
-  false,
   '尾随工具状态不得抢走 assistant output tail 归属',
 );
-assertTailFlags(toolFlags.get(runWithToolTail[2]), false, true);
+assert.equal(toolFlags.get(runWithToolTail[2]).isAssistantOutputTail, false);
 
 // run 内只有 reasoning/tool（无可见输出）→ 没有任何 output tail。
 const noOutputFlags = computePresentationRunTailFlags(runWithToolTail.slice(0, 1).concat([runWithToolTail[2]]));
 assert.equal(noOutputFlags.get(runWithToolTail[0]).isAssistantOutputTail, false);
 assert.equal(noOutputFlags.get(runWithToolTail[2]).isAssistantOutputTail, false);
-assert.equal(noOutputFlags.get(runWithToolTail[2]).isRunTail, true);
 
 // 相邻 run 各自拥有自己的 tail。
 const adjacentRuns = [
@@ -533,8 +534,8 @@ const adjacentRuns = [
   message({ id: 3, senderType: 'assistant', turnRunId: 'run-2', text: '回答二' }),
 ];
 const adjacentFlags = computeRunTailFlagsForTimeline(adjacentRuns);
-assertTailFlags(adjacentFlags.get(adjacentRuns[1]), true, true);
-assertTailFlags(adjacentFlags.get(adjacentRuns[3]), true, true);
+assert.equal(adjacentFlags.get(adjacentRuns[1]).isAssistantOutputTail, true);
+assert.equal(adjacentFlags.get(adjacentRuns[3]).isAssistantOutputTail, true);
 
 // 同 runKey 被用户消息打断 → 连续段各自计算 tail。
 const splitRun = [
@@ -543,8 +544,8 @@ const splitRun = [
   message({ id: 3, senderType: 'assistant', turnRunId: 'run-1', text: '第二段' }),
 ];
 const splitFlags = computeRunTailFlagsForTimeline(splitRun);
-assertTailFlags(splitFlags.get(splitRun[0]), true, true);
-assertTailFlags(splitFlags.get(splitRun[2]), true, true);
+assert.equal(splitFlags.get(splitRun[0]).isAssistantOutputTail, true);
+assert.equal(splitFlags.get(splitRun[2]).isAssistantOutputTail, true);
 
 // 用户消息永远不是 assistant output。
 const userOnlyFlags = computeRunTailFlagsForTimeline([message({ isMe: true, senderType: 'user' })]);

@@ -14,5 +14,5 @@ export interface UpsertMcpToolGrantInput {
 export interface McpToolGrantRepository {
   listByServer(serverId: string): Promise<McpToolGrant[]>;
   listEnabledByServer(serverId: string): Promise<McpToolGrant[]>;
-  upsert(input: UpsertMcpToolGrantInput): Promise<McpToolGrant>;
+  upsert(input: UpsertMcpToolGrantInput): Promise<void>;
 }

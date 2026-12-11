@@ -1,6 +1,6 @@
 /** Calls 拥有背景选择 SQL；资产与选择由调用方在同一事务提交。 */
 import { databaseCoordinator, type DatabaseTransactionExecutor } from '@platform/persistence';
-import type { CallBackgroundRepository, CallBackgroundSelection } from '../domain/CallBackgroundRepository';
+import type { CallBackgroundRepository, CallBackgroundSelection } from '../domain/CallMediaSelectionRepositories';
 import { SettingChangeConflictError } from '@shared/errors/SettingChangeConflictError';
 
 export class SQLiteCallBackgroundRepository implements CallBackgroundRepository {

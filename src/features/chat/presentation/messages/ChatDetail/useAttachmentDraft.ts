@@ -1,6 +1,6 @@
 /** 管理聊天图片和文件附件的选择、持久化、解析与草稿状态。 */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ownChatAttachmentDraftFile, retainChatAttachmentDraftFiles } from './ChatAttachmentDraftFiles';
 
 import {
@@ -82,10 +82,12 @@ function buildInitialDraft(params: AttachmentDraftSource, id: string): Attachmen
 
 const MAX_CHAT_IMAGE_SELECTION = 9;
 
-export function useAttachmentDraft() {
-  const [draftAttachments, setDraftAttachments] = useState<AttachmentDraftItem[]>([]);
-  const operationIdRef = useRef(0);
+export function useAttachmentDraft(sessionId: string | undefined) {
   const draftRef = useRef<AttachmentDraftItem[]>([]);
+  const [draftAttachments, setDraftAttachments] = useState(draftRef.current);
+  const previousSessionId = useRef(sessionId);
+  const operationIdRef = useRef(0);
+  const pickerRequestIdRef = useRef(0);
   const draftLeases = useRef(new Map<string, () => void>());
 
   const releaseDraft = useCallback((draft: AttachmentDraftItem | null) => {
@@ -94,18 +96,22 @@ export function useAttachmentDraft() {
     draftLeases.current.delete(draft.localUri);
   }, []);
 
-  const clearAttachment = useCallback(() => {
+  const releaseSessionDraft = useCallback(() => {
+    pickerRequestIdRef.current += 1;
     operationIdRef.current += 1;
     draftRef.current.forEach(releaseDraft);
     draftRef.current = [];
-    setDraftAttachments(draftRef.current);
   }, [releaseDraft]);
 
-  useEffect(() => () => {
-    operationIdRef.current += 1;
-    draftRef.current.forEach(releaseDraft);
-    draftRef.current = [];
-  }, [releaseDraft]);
+  useLayoutEffect(() => {
+    if (previousSessionId.current === sessionId) return;
+    previousSessionId.current = sessionId;
+    releaseSessionDraft();
+    setDraftAttachments(draftRef.current);
+  }, [sessionId, releaseSessionDraft]);
+
+  // 路由失焦冻结会暂停布局 effect；草稿只在换会话或卸载时释放。
+  useEffect(() => releaseSessionDraft, [releaseSessionDraft]);
 
   const removeAttachment = useCallback((id: string) => {
     releaseDraft(draftRef.current.find((draft) => draft.id === id) ?? null);
@@ -237,13 +243,23 @@ export function useAttachmentDraft() {
     if (failure) throw failure.reason;
   }, [releaseDraft, removeAttachment, setDraftIfLatest]);
 
-  const selectImageAttachment = useCallback(async () => {
-    const images = await pickChatImagesFromDevice(MAX_CHAT_IMAGE_SELECTION);
-    if (!images) {
+  const pickAndPrepare = useCallback(async (pick: () => Promise<AttachmentDraftSource[] | null>) => {
+    // 打开新选择器只接管等待中的选择；取消时原草稿和已经开始的复制仍可完成。
+    const requestId = ++pickerRequestIdRef.current;
+    try {
+      const items = await pick();
+      if (requestId !== pickerRequestIdRef.current || !items) return false;
+      await prepareAttachments(items);
+      return requestId === pickerRequestIdRef.current;
+    } catch (error) {
+      if (requestId === pickerRequestIdRef.current) throw error;
       return false;
     }
+  }, [prepareAttachments]);
 
-    await prepareAttachments(images.map((image) => ({
+  const selectImageAttachment = useCallback(() => pickAndPrepare(async () => {
+    const images = await pickChatImagesFromDevice(MAX_CHAT_IMAGE_SELECTION);
+    return images?.map((image) => ({
       type: 'image',
       source: image.source,
       originalUri: image.uri,
@@ -252,17 +268,12 @@ export function useAttachmentDraft() {
       fileSize: image.fileSize,
       width: image.width,
       height: image.height,
-    })));
-    return true;
-  }, [prepareAttachments]);
+    })) ?? null;
+  }), [pickAndPrepare]);
 
-  const capturePhotoAttachment = useCallback(async () => {
+  const capturePhotoAttachment = useCallback(() => pickAndPrepare(async () => {
     const photo = await captureChatPhotoFromDevice();
-    if (!photo) {
-      return false;
-    }
-
-    await prepareAttachments([{
+    return photo && [{
       type: 'image',
       source: photo.source,
       originalUri: photo.uri,
@@ -271,26 +282,20 @@ export function useAttachmentDraft() {
       fileSize: photo.fileSize,
       width: photo.width,
       height: photo.height,
-    }]);
-    return true;
-  }, [prepareAttachments]);
+    }];
+  }), [pickAndPrepare]);
 
-  const selectDocumentAttachment = useCallback(async () => {
+  const selectDocumentAttachment = useCallback(() => pickAndPrepare(async () => {
     const document = await pickChatDocumentFromDevice();
-    if (!document) {
-      return false;
-    }
-
-    await prepareAttachments([{
+    return document && [{
       type: document.type,
       source: document.source,
       originalUri: document.uri,
       fileName: document.fileName,
       mimeType: document.mimeType,
       fileSize: document.fileSize,
-    }]);
-    return true;
-  }, [prepareAttachments]);
+    }];
+  }), [pickAndPrepare]);
 
   const attachPastedText = useCallback((text: string) => prepareAttachments([{
     type: 'file',
@@ -331,15 +336,12 @@ export function useAttachmentDraft() {
     draftAttachments,
     readyAttachments,
     withAttachmentSubmission,
-    hasAttachment: draftAttachments.length > 0,
-    hasFailedAttachment: draftAttachments.some((draft) => draft.status === 'failed'),
     isPreparingAttachment: draftAttachments.some((draft) =>
       draft.status === 'preparing' || draft.status === 'persisting' || draft.status === 'parsing'),
     selectImageAttachment,
     capturePhotoAttachment,
     selectDocumentAttachment,
     attachPastedText,
-    clearAttachment,
     removeAttachment,
   };
 }

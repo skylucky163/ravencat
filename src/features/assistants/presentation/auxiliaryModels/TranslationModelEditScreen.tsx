@@ -62,7 +62,8 @@ export default function TranslationModelEditScreen({ modelId, initialData, savin
   const validatedConfiguration = () => {
     if (!validateAll()) { setAdvanced(true); feedback.revealErrors(editor.getSnapshot().errors); return null; }
     const config = buildTranslationConfiguration(draft);
-    return { ...config, temperature: initialData?.temperature ?? null, topP: initialData?.topP ?? null, maxTokens: initialData?.maxTokens ?? null };
+    return { ...config, temperature: initialData?.temperature ?? null, topP: initialData?.topP ?? null,
+      maxTokens: initialData?.maxTokens ?? null, maxTokensField: initialData?.maxTokensField ?? null };
   };
   const loadModels = async () => {
     if (!draft.baseUrl.trim() || !draft.apiKey.trim()) { setRequestError('请先填写 API 地址和 API Key'); return; }

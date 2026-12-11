@@ -2,7 +2,6 @@
 
 import type { PromptScenarioId, PromptSlot } from '@shared/prompt';
 
-export type PromptLanguageMode = 'system' | 'zh-CN' | 'en-US';
 export type UserPromptCondition =
   | 'always'
   | 'private_chat'
@@ -12,13 +11,6 @@ export type UserPromptCondition =
   | 'moments'
   | 'image_present'
   | 'tools_enabled';
-
-export interface AssistantPromptSettings {
-  assistantId: string;
-  languageMode: PromptLanguageMode;
-  createdAt: string;
-  updatedAt: string;
-}
 
 export interface AssistantPromptDefinitionState {
   assistantId: string;
@@ -96,9 +88,4 @@ export interface PromptBinding {
   presetId: string;
   createdAt: string;
   updatedAt: string;
-}
-
-export interface PromptPresetWithItems {
-  preset: PromptPreset;
-  items: PromptPresetItem[];
 }

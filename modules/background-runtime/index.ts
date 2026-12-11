@@ -17,7 +17,7 @@ interface BackgroundRuntimeNativeModule {
   addListener(name: 'onExecutionRequests', listener: () => void): { remove(): void };
 }
 
-export type ApplicationExecutionKind = 'conversation' | 'relationship' | 'companion' | 'floating' | 'call' | 'call_action' | 'together_action';
+export type ApplicationExecutionKind = 'conversation' | 'relationship' | 'companion' | 'floating' | 'call' | 'call_action' | 'together_action' | 'together_decline' | 'mail';
 export interface ApplicationExecutionRequest {
   id: string;
   kind: ApplicationExecutionKind;

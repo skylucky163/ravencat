@@ -127,7 +127,33 @@ assert.equal(db.prepare('PRAGMA user_version').get().user_version,DATABASE_SCHEM
 for(const retired of ['memories','memory_entries','capability_bindings','raven_cat_self_wakes','raven_cat_contact_traces']) assert.ok(!tables(db).includes(retired));
 assert.ok(!tables(db).includes('call_background_legacy_migration'),'新库不创建旧文件迁移标记');
 seed(db);check(db);
-const before=data(db), schema=structure(db);
+const schema=structure(db);
+// 183 → 184：已有模型的上限保留，字段按自动模式开始。
+{
+ const upgrade = create();
+ const connection = createSqliteExecutor(upgrade);
+ await bootstrapSqlite(connection);
+ seed(upgrade);
+ upgrade.exec(`UPDATE ai_assistants SET max_tokens=2048 WHERE id='ai-proof';
+  INSERT INTO auxiliary_model_configs(id,capability_kind,name,base_url,model,max_tokens,created_at,updated_at)
+   VALUES ('aux-proof','ocr','视觉','https://example.invalid','vision',4096,'old','old');
+  INSERT INTO group_chat_admin_configs(group_id,name,model,max_tokens,created_at,updated_at)
+   VALUES ('group-proof','管理员','admin',512,'old','old');
+  ALTER TABLE ai_assistants DROP COLUMN max_tokens_field;
+  ALTER TABLE auxiliary_model_configs DROP COLUMN max_tokens_field;
+  ALTER TABLE group_chat_admin_configs DROP COLUMN max_tokens_field;
+  PRAGMA user_version=183;`);
+ await bootstrapSqlite(connection);
+ assert.equal(upgrade.prepare('PRAGMA user_version').get().user_version, DATABASE_SCHEMA_VERSION);
+ for (const [table, value] of [['ai_assistants', 2048], ['auxiliary_model_configs', 4096], ['group_chat_admin_configs', 512]]) {
+  const saved = upgrade.prepare(`SELECT max_tokens, max_tokens_field FROM ${table}`).get();
+  assert.equal(saved.max_tokens, value);
+  assert.equal(saved.max_tokens_field, null);
+  assert.throws(() => upgrade.exec(`UPDATE ${table} SET max_tokens_field='invalid'`), /CHECK/u);
+ }
+ check(upgrade);
+ upgrade.close();
+}
 // 179 → 180：旧表情包偏好退役，新的手动召唤默认开启，事务失败完整回滚。
 {
  const upgrade=create();await bootstrapSqlite(createSqliteExecutor(upgrade));seed(upgrade);
@@ -505,6 +531,47 @@ assert.equal(versionUpgrade.prepare('SELECT COUNT(*) n FROM chat_reply_versions'
 assert.deepEqual(data(versionUpgrade).filter(table=>!['chat_reply_versions','chat_reply_version_sets'].includes(table.name)),
  versionBefore.map(table=>table.name==='ai_assistants'?{...table,rows:table.rows.map(row=>Object.assign(Object.create(null),row,{show_action_steps:1,streaming_reply:null}))}:table));
 assert.deepEqual(structure(versionUpgrade),schema); check(versionUpgrade); versionUpgrade.close();
+
+// 108 与 116 已持久化这些事实。升级和重复启动应保留结构化 @、历史身份、置顶、回合、资料和日程。
+const archivedAt = '2026-10-10T12:00:00.000Z';
+const groupMentionMetadata = JSON.stringify({
+  groupChat: {
+    groupId: 'group-proof',
+    mentions: [{
+      actorType: 'assistant',
+      actorAssistantId: 'ai-proof',
+      target: { targetType: 'user', userProfileId: 'self', displayNameAtSend: '发送时的昵称' },
+    }],
+  },
+});
+db.prepare("UPDATE messages SET agent_id = 'actor-at-send', metadata_json = ? WHERE id = 42").run(groupMentionMetadata);
+db.exec(`
+ INSERT INTO group_chat_members(id,group_id,ai_assistant_id,agent_id,created_at,updated_at)
+ VALUES ('member-proof','group-proof','ai-proof','agent-proof','${archivedAt}','${archivedAt}');
+ INSERT INTO group_speech_plans(id,group_id,status,created_at,updated_at)
+ VALUES ('plan-proof','group-proof','completed','${archivedAt}','${archivedAt}');
+ INSERT INTO group_speech_tasks(id,plan_id,group_id,ai_assistant_id,agent_id,sequence_order,source,status,created_at,updated_at)
+ VALUES ('task-proof','plan-proof','group-proof','ai-proof','actor-at-send',0,'user_mention','completed','${archivedAt}','${archivedAt}');
+ UPDATE sessions SET is_pinned = 1, pinned_at = NULL WHERE id = 'direct-proof';
+ UPDATE group_chats SET is_pinned = 1, pinned_at = '${archivedAt}' WHERE id = 'group-proof';
+ INSERT INTO conversation_turn_runs(run_id,session_id,kind,reply_cursor_at_claim,input_high_watermark,revision_at_claim,status,created_at)
+ VALUES ('run-proof','group-proof','user_reply',0,42,0,'active','${archivedAt}');
+ INSERT INTO conversation_turn_state(session_id,active_run_id,active_run_kind,updated_at)
+ VALUES ('group-proof','run-proof','user_reply','${archivedAt}');
+ UPDATE user_profile SET age = 0, identity = '已保存的人设', signature = '签名' WHERE id = 'self';
+ UPDATE raven_cat_ai_schedules SET status = 'consumed', claimed_by_run_id = 'schedule-run-proof',
+   claimed_at = '${archivedAt}', consumed_at = '${archivedAt}', completion_disposition = 'agent_terminal'
+ WHERE schedule_id = 'schedule-proof';
+ INSERT INTO assistant_tool_permissions(assistant_id,tool_name,enabled,updated_at)
+ VALUES ('ai-proof','create_ai_schedule',0,'${archivedAt}');
+ INSERT INTO ai_assistants(id,agent_id,name,model,created_at,updated_at)
+ VALUES ('call-background-legacy-role','call-background-legacy-agent','待迁移背景的角色','test-model','${archivedAt}','${archivedAt}');
+ INSERT INTO media_assets(id,storage_backend,storage_key,hash_algorithm,content_hash,mime_type,byte_size,status,created_at,updated_at)
+ VALUES ('saved-call-background','persistent-image','call-backgrounds/test.jpg','sha256','${'b'.repeat(64)}','image/jpeg',12,'ready','${archivedAt}','${archivedAt}');
+ INSERT INTO call_background_selection(id,media_asset_id,revision)
+ VALUES ('ai-proof','saved-call-background',7);
+`);
+const before=data(db);
 const statements=[];
 await bootstrapSqlite(createSqliteExecutor(db,statements));
 assert.deepEqual(data(db),before);
@@ -512,13 +579,81 @@ assert.deepEqual(structure(db),schema);
 assert.ok(statements.every(sql=>!/(?:ALTER|DROP|CREATE)\s/i.test(sql)),'普通启动不重放 DDL');
 assert.equal(db.prepare("SELECT seq FROM sqlite_sequence WHERE name='messages'").get().seq,42);
 // 公开版最终结构以108保存；正常记录全部保留，115的孤立MCP授权仍被清理。
-removeNicknameSchema(db);installLegacyTriggers(db,108);db.exec('PRAGMA foreign_keys=OFF;');
+removeNicknameSchema(db);installLegacyTriggers(db,108);
+// 已保存的角色背景随数据库升级保留，待迁移的本机背景仍交给 Calls 接管。
+db.exec(`
+ CREATE TABLE call_background_legacy_migration (
+   assistant_id TEXT PRIMARY KEY NOT NULL REFERENCES ai_assistants(id) ON DELETE CASCADE
+ );
+ INSERT INTO call_background_legacy_migration VALUES ('call-background-legacy-role');
+`);
+// 旧 Self Wake 表的存在就足以拒绝升级。失败时原有记录和版本号应保留。
+db.exec("CREATE TABLE raven_cat_self_wakes AS SELECT 'old-wake' AS wake_id;");
+const unsupportedWakeData = data(db);
+await assert.rejects(bootstrapSqlite(createSqliteExecutor(db)), /仍包含旧开发结构/);
+assert.deepEqual(data(db), unsupportedWakeData);
+assert.equal(db.prepare('PRAGMA user_version').get().user_version, 108);
+db.exec('DROP TABLE raven_cat_self_wakes; PRAGMA foreign_keys=OFF;');
 db.exec("INSERT INTO mcp_server_assistants VALUES ('deleted-service','ai-proof')");
 db.exec('PRAGMA foreign_keys=ON;');
 await bootstrapSqlite(createSqliteExecutor(db));
+assert.deepEqual(
+  db.prepare('SELECT assistant_id FROM call_background_legacy_migration').all().map(row => row.assistant_id),
+  ['call-background-legacy-role'],
+  '升级保留待迁移角色',
+);
+db.exec('DROP TABLE call_background_legacy_migration;');
 assert.deepEqual(data(db),before);
 assert.deepEqual(structure(db),schema);
 assert.equal(db.prepare("SELECT seq FROM sqlite_sequence WHERE name='messages'").get().seq,42);check(db);
+
+// 108 公开库已把翻译配置保存为资产，现行升级保留选择与两种提供方的连接。
+{
+ const upgrade = create();
+ await bootstrapSqlite(createSqliteExecutor(upgrade));
+ removeNicknameSchema(upgrade);
+ installLegacyTriggers(upgrade, 108);
+ upgrade.exec('ALTER TABLE auxiliary_model_configs ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;');
+ const addAsset = upgrade.prepare(`INSERT INTO auxiliary_model_configs
+   (id, capability_kind, name, base_url, api_key, model, metadata_json, enabled, created_at, updated_at)
+   VALUES (?, 'translation', ?, ?, ?, ?, ?, ?, ?, ?)`);
+ const stamp = '2026-10-07T10:00:00.000Z';
+ addAsset.run('translation_legacy_ai', '旧 AI 翻译', 'https://translation.example.invalid/v1', 'test-ai-key',
+   'test-text-model', JSON.stringify({ provider: 'aiModel', source: 'auto', target: 'zh' }), 1, stamp, stamp);
+ addAsset.run('translation_legacy_tmt', '旧腾讯翻译', 'https://tmt.tencentcloudapi.com', 'test-tmt-key',
+   'TextTranslate', JSON.stringify({ provider: 'tencentCloudTmt', source: 'auto', target: 'en',
+     secretId: 'test-tmt-id', region: 'ap-shanghai', projectId: 7 }), 0, stamp, stamp);
+ upgrade.exec(`INSERT INTO auxiliary_model_initial_defaults (capability_kind, model_config_id, initialized)
+   VALUES ('translation', 'translation_legacy_ai', 1);
+   UPDATE translation_settings SET model_config_id = 'translation_legacy_tmt' WHERE id = 1;`);
+ const beforeUpgrade = data(upgrade);
+ const raw = createSqliteExecutor(upgrade);
+ const oldAssets = upgrade.prepare(`SELECT id, name, model, metadata_json, created_at, updated_at, base_url, api_key
+   FROM auxiliary_model_configs WHERE capability_kind = 'translation' ORDER BY id`).all();
+
+ await assert.rejects(bootstrapSqlite({ ...raw, execAsync: async sql => {
+   if (sql.includes('PRAGMA user_version =')) throw new Error('模拟升级版本提交失败');
+   await raw.execAsync(sql);
+ } }), /模拟升级版本提交失败/);
+ assert.equal(upgrade.prepare('PRAGMA user_version').get().user_version, 108);
+ assert.deepEqual(data(upgrade), beforeUpgrade);
+
+ await bootstrapSqlite(raw);
+ const upgradedAssets = upgrade.prepare(`SELECT a.id, a.name, a.model, a.metadata_json, a.created_at, a.updated_at,
+   COALESCE(g.base_url, a.base_url) AS base_url, COALESCE(k.api_key, a.api_key) AS api_key
+   FROM auxiliary_model_configs a
+   LEFT JOIN model_service_configs k ON k.id = a.service_config_id
+   LEFT JOIN model_service_groups g ON g.id = k.group_id
+   WHERE a.capability_kind = 'translation' ORDER BY a.id`).all();
+ assert.deepEqual(upgradedAssets, oldAssets);
+ assert.equal(upgrade.prepare('SELECT model_config_id FROM translation_settings WHERE id = 1').get().model_config_id,
+   'translation_legacy_tmt');
+ assert.equal(upgrade.prepare("SELECT model_config_id FROM auxiliary_model_initial_defaults WHERE capability_kind = 'translation'").get().model_config_id,
+   'translation_legacy_ai');
+ check(upgrade);
+ upgrade.close();
+}
+
 // 116 基线也通过同一组迁移进入新版，业务数据和开关保持一致。
 removeNicknameSchema(db);installLegacyTriggers(db,116);
 await bootstrapSqlite(createSqliteExecutor(db));
@@ -620,6 +755,10 @@ await bootstrapSqlite(upgradeRaw);check(db);
 const unsupported=create();removeServiceSchema(unsupported);unsupported.exec('CREATE TABLE development_only (id TEXT); PRAGMA user_version=108;');
 const original=structure(unsupported);
 await assert.rejects(bootstrapSqlite(createSqliteExecutor(unsupported)),/开发版本/);assert.deepEqual(structure(unsupported),original);
+unsupported.exec('PRAGMA user_version=105');
+await assert.rejects(bootstrapSqlite(createSqliteExecutor(unsupported)),/数据库版本 105 不受当前版本支持/);
+assert.deepEqual(structure(unsupported),original);
+assert.equal(unsupported.prepare('PRAGMA user_version').get().user_version,105);
 unsupported.exec(`PRAGMA user_version=${DATABASE_SCHEMA_VERSION+1}`);await assert.rejects(bootstrapSqlite(createSqliteExecutor(unsupported)),/不受当前版本支持/);
 // 恢复出厂保留schema/version并清空所有应用表，随后正常启动补回默认记录。
 failed.exec('PRAGMA foreign_keys=OFF;');for(const table of tables(failed))failed.exec(`DELETE FROM "${table}"`);failed.exec('PRAGMA foreign_keys=ON;');

@@ -2,7 +2,7 @@
 
 import type { Tool, ToolContext } from '@shared/aiTools';
 import {
-  getNetEasePlaybackSnapshot,
+  type getNetEasePlaybackSnapshot,
   NetEasePlaybackError,
 } from '../application/NetEasePlayback';
 import {
@@ -27,7 +27,7 @@ export const netEaseGetPlaybackStateDefinition = {
 export type GetNetEasePlaybackStateCapability = typeof getNetEasePlaybackSnapshot;
 
 export function createNetEaseGetPlaybackStateTool(
-  getPlaybackState: GetNetEasePlaybackStateCapability = getNetEasePlaybackSnapshot,
+  getPlaybackState: GetNetEasePlaybackStateCapability,
 ): Tool<NetEaseGetPlaybackStateArgs, ToolContext> {
   return {
     name: netEaseGetPlaybackStateDefinition.name,

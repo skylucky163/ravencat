@@ -67,7 +67,8 @@ export async function execute(
     return {
       success: true,
       message: observation,
-      modelImages: imageInput.parts.filter(part => part.type === 'image_url').map(part => part.image_url),
+      modelImages: imageInput.parts.filter(part => part.type === 'image_url').map(part => ({ url: part.image_url.url,
+        ...(part.sourceMetadata ? { sourceMetadata: part.sourceMetadata } : {}) })),
       data: { status: 'captured', attachmentId: attachment.id, eventId: snapshotResult.result.event.id },
     };
   } finally {

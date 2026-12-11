@@ -6,7 +6,7 @@ import { Search, Star, X } from 'lucide-react-native';
 import { useTheme, useThemedStyles, type PresentationTheme } from '@shared/theme';
 import { AppTextInput, KeyboardAvoidingContainer, NavigationHeader } from '@shared/ui';
 import { searchConversationMessages } from '../../messages/application/SearchChatMessages';
-import type { ChatSearchRecord, ChatMessageSearchPage } from '../../messages/domain/ChatMessageSearch';
+import type { ChatConversationSearchCursor, ChatConversationSearchPage, ChatSearchRecord } from '../../messages/domain/ChatMessageSearch';
 import { useSearchResultFavorites } from './components/useSearchResultFavorites';
 
 const createStyles = (theme: PresentationTheme) => StyleSheet.create({
@@ -47,7 +47,7 @@ export default function ChatMessageSearchScreen({ conversationId, sourceName, as
   const styles = useThemedStyles(createStyles);
   const [query, setQuery] = useState('');
   const [keyword, setKeyword] = useState('');
-  const [page, setPage] = useState<ChatMessageSearchPage | null>(null);
+  const [page, setPage] = useState<ChatConversationSearchPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { favorites, toggle } = useSearchResultFavorites(page?.entries ?? null, sourceName, assistantId);
@@ -65,19 +65,19 @@ export default function ChatMessageSearchScreen({ conversationId, sourceName, as
     setError(null);
   }
 
-  async function search(more = false) {
-    const term = more ? keyword : query.trim();
-    if (!term || request.pending || (more && page?.nextOffset == null)) return;
+  async function search(after?: ChatConversationSearchCursor) {
+    const term = after ? keyword : query.trim();
+    if (!term || request.pending) return;
     const revision = ++request.revision;
     request.pending = true;
     setKeyword(term);
     setLoading(true);
     setError(null);
-    if (!more) { setPage(null); Keyboard.dismiss(); }
+    if (!after) { setPage(null); Keyboard.dismiss(); }
     try {
-      const result = await searchConversationMessages({ conversationId, keywords: [term], offset: more ? page!.nextOffset! : 0 });
+      const result = await searchConversationMessages({ conversationId, keywords: [term], after });
       if (revision !== request.revision) return;
-      setPage(previous => ({ entries: more ? [...previous!.entries, ...result.entries] : result.entries, nextOffset: result.nextOffset }));
+      setPage(previous => after ? { ...result, entries: [...previous!.entries, ...result.entries] } : result);
     } catch (cause) {
       if (revision === request.revision) setError(cause instanceof Error ? cause.message : '搜索失败，请重试');
     } finally {
@@ -99,14 +99,16 @@ export default function ChatMessageSearchScreen({ conversationId, sourceName, as
     parts.push(text.slice(cursor));
     const authorName = item.author.role === 'user' ? '我' : item.author.name;
     const message = 'messageId' in item ? item : null;
-    const favorited = message !== null && favorites.has(message.messageId);
+    const favoriteId = message === null ? undefined : favorites.get(message.messageId);
+    const favorited = typeof favoriteId === 'string';
     const openResult = 'messageId' in item ? () => onOpenMessage(item.messageId) : () => onOpenCall?.(item.callId);
     return <TouchableOpacity style={styles.card} onPress={openResult} accessibilityRole="button" accessibilityLabel={message ? `查看${item.author.name}的消息上下文` : '查看通话记录'}>
       <View style={styles.meta}>
         <Text style={styles.author} numberOfLines={1}>{authorName}{message ? message.callId && ' · 通话状态' : ' · 通话内容'}</Text>
         {message?.canFavorite ? <TouchableOpacity hitSlop={10} accessibilityRole="button"
           accessibilityLabel={favorited ? `取消收藏${authorName}的这条消息` : `收藏${authorName}的这条消息`}
-          accessibilityState={{ selected: favorited }} onPress={() => void toggle(message)}>
+          accessibilityState={{ selected: favorited, disabled: favoriteId === undefined }}
+          disabled={favoriteId === undefined} onPress={() => void toggle(message)}>
           <Star size={18} color={favorited ? theme.colors.brand.primary : theme.colors.icon.secondary}
             fill={favorited ? theme.colors.brand.primary : 'none'} />
         </TouchableOpacity> : null}
@@ -128,12 +130,12 @@ export default function ChatMessageSearchScreen({ conversationId, sourceName, as
         <TouchableOpacity style={styles.button} onPress={() => void search()} disabled={!query.trim() || loading} accessibilityRole="button"><Text style={styles.action}>搜索</Text></TouchableOpacity>
       </View>
       <FlatList data={page?.entries ?? []} keyExtractor={item => 'messageId' in item ? String(item.messageId) : `call:${item.entryId}`} renderItem={renderRecord} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
-        ListHeaderComponent={page && page.entries.length > 0 ? <Text style={styles.status}>已找到 {page.entries.length} 条{page.nextOffset !== null ? '，可继续加载' : ''} · 点击查看上下文</Text> : null}
+        ListHeaderComponent={page && page.entries.length > 0 ? <Text style={styles.status}>已找到 {page.entries.length} 条{page.nextCursor !== null ? '，可继续加载' : ''} · 点击查看上下文</Text> : null}
         ListEmptyComponent={!loading && !error ? <Text style={styles.status}>{page ? '没有找到相关聊天记录' : '搜索当前会话的全部可见聊天记录'}</Text> : null}
         ListFooterComponent={<View>
           {loading && <ActivityIndicator color={theme.colors.brand.primary} />}
           {error && <Text style={styles.error}>{error}</Text>}
-          {!loading && (error || page?.nextOffset != null) && <TouchableOpacity style={styles.button} onPress={() => void search(page !== null)}><Text style={[styles.action, { textAlign: 'center' }]}>{error ? '重试' : '加载更多'}</Text></TouchableOpacity>}
+          {!loading && (error || page?.nextCursor != null) && <TouchableOpacity style={styles.button} onPress={() => void search(page?.nextCursor ?? undefined)}><Text style={[styles.action, { textAlign: 'center' }]}>{error ? '重试' : '加载更多'}</Text></TouchableOpacity>}
         </View>}
       />
     </KeyboardAvoidingContainer>

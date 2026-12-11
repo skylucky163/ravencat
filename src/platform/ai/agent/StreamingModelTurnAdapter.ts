@@ -1,11 +1,11 @@
 /** 把 Provider 流式增量转换为标准 ModelEvent，并在结束时补齐响应载荷。 */
-import type { ChatResponse, ChatStreamDelta, ToolCall } from '../types';
+import type { ChatStreamDelta, ToolCall } from '../types';
 import { ModelTurnCollector } from './ModelTurnCollector';
 import type {
   AgentModelRequest,
   AgentModelProvider,
 } from './AgentModelGateway';
-import { normalizeFinishReason } from './CompleteModelTurnAdapter';
+import { assertSuccessfulResponse, normalizeFinishReason } from './CompleteModelTurnAdapter';
 import type {
   ModelEventSink,
   ModelToolCall,
@@ -111,16 +111,6 @@ async function acceptStreamDelta(
     default:
       throw new Error('Unknown ChatStreamDelta');
   }
-}
-
-function assertSuccessfulResponse(response: ChatResponse): void {
-  if (response.success) {
-    return;
-  }
-  if (!response.error) {
-    throw new Error('Model provider returned an unsuccessful response without an error');
-  }
-  throw new Error(response.error);
 }
 
 function toModelToolCall(toolCall: ToolCall, index: number): ModelToolCall {

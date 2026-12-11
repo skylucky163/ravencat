@@ -2,8 +2,7 @@
  * Moments V2 M6：地点、audience selector、keyset Timeline 与 UI 契约验证。
  *
  * 验证范围（对应 M6 完成标准）：
- * - migration93 数据保留型增加 location_label 与 Timeline keyset 排序索引；
- * - 旧 V2 DB（无论是否已经跑过 migration90）都能升级到当前代码；
+ * - 生产建库的地点字段与 Timeline keyset 排序索引；
  * - location 归一化 / 写入 / 读取 / detail 输出语义；
  * - Timeline keyset 分页：同 timestamp 稳定排序、顶部插入不重复不跳过、cursor 行被删仍可翻页；
  * - AI ACL 与 cursor 同时作用在 SQL 上；
@@ -18,6 +17,7 @@
  */
 
 import { repoRoot as ROOT } from '../helpers/repo-root.mjs';
+import { bootstrapSqlite, createSqliteExecutor, SCHEMAS } from '../helpers/sqlite-bootstrap-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -151,6 +151,7 @@ const errorsModule = load('src/features/moments/domain/MomentErrors.ts');
 function installMomentSchema(db) {
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(`CREATE TABLE ai_assistants (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, deleted_at TEXT);`);
+  db.exec(SCHEMAS.sessions);
   // moment_media 的外键指向 media_assets：级联删除需要该表存在，因此一并建好。
   db.exec(mediaSchemaModule.MEDIA_ASSET_SCHEMA);
   db.exec(momentsSchemaModule.MOMENTS_SCHEMA);
@@ -172,7 +173,7 @@ function installMomentSchema(db) {
 // ── 1. fresh schema 必须自带 location_label 与 keyset 排序索引 ────────────
 
 const freshDb = new DatabaseSync(':memory:');
-installMomentSchema(freshDb);
+await bootstrapSqlite(createSqliteExecutor(freshDb));
 
 assert.deepEqual(
   freshDb.prepare(`PRAGMA table_info('moments')`).all().map((row) => row.name),
@@ -195,193 +196,7 @@ assert.match(
   'fresh schema 必须登记 (created_at DESC, id DESC) 复合索引',
 );
 
-// ── 2. migration93：数据保留 + 幂等 ─────────────────────────────────────
-
-/**
- * 造一个「已经跑过 migration90、但还没有 migration93」的真实旧库：
- * moments 表带 all_except 但没有 location_label，且已有完整业务事实。
- */
-function createLegacyV2Db() {
-  const db = new DatabaseSync(':memory:');
-  db.exec('PRAGMA foreign_keys = ON;');
-  db.exec(`CREATE TABLE ai_assistants (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, deleted_at TEXT);`);
-  db.exec(`INSERT INTO ai_assistants (id, agent_id, name) VALUES ('ai-b', 'agent-b', 'AI乙');`);
-  const legacySchema = momentsSchemaModule.MOMENTS_SCHEMA.replace('    location_label TEXT,\n', '');
-  assert.notEqual(
-    legacySchema,
-    momentsSchemaModule.MOMENTS_SCHEMA,
-    '本用例必须真的构造出没有 location_label 的旧 V2 表',
-  );
-  db.exec(legacySchema);
-  db.exec(momentsSchemaModule.MOMENT_AUDIENCE_AI_SCHEMA);
-  db.exec(momentsSchemaModule.MOMENT_COMMENTS_SCHEMA);
-  db.exec(momentsSchemaModule.MOMENT_LIKES_SCHEMA);
-  db.exec(`CREATE INDEX idx_moments_created_at ON moments(created_at DESC);`);
-  db.exec(`
-    INSERT INTO moments (id, author_type, author_id, author_name_snapshot, content, audience_mode, created_at)
-    VALUES
-      ('legacy-1', 'user', 'self', '用户甲', '历史正文 1', 'all', '2026-09-01T00:00:00.000Z'),
-      ('legacy-2', 'user', 'self', '用户甲', '历史正文 2', 'selected', '2026-09-01T00:00:01.000Z'),
-      ('legacy-3', 'user', 'self', '用户甲', '历史正文 3', 'all_except', '2026-09-01T00:00:02.000Z');
-    INSERT INTO moment_audience_ai (moment_id, viewer_agent_id) VALUES ('legacy-2', 'agent-b');
-    INSERT INTO moment_comments VALUES
-      ('legacy-comment', 'legacy-1', 'ai', 'agent-b', 'AI乙', NULL, '历史评论', '2026-09-01T00:00:03.000Z');
-    INSERT INTO moment_likes VALUES
-      ('legacy-1', 'ai', 'agent-b', 'AI乙', '2026-09-01T00:00:04.000Z');
-  `);
-  return db;
-}
-
-{
-  const db = createLegacyV2Db();
-  const before = {
-    moments: db.prepare('SELECT COUNT(*) AS count FROM moments').get().count,
-    audience: db.prepare('SELECT COUNT(*) AS count FROM moment_audience_ai').get().count,
-    comments: db.prepare('SELECT COUNT(*) AS count FROM moment_comments').get().count,
-    likes: db.prepare('SELECT COUNT(*) AS count FROM moment_likes').get().count,
-  };
-  const executor = createExecutor(db);
-  await momentsSchemaModule.migrateMomentLocationLabel(executor);
-
-  assert.deepEqual(
-    db.prepare(`PRAGMA table_info('moments')`).all().map((row) => row.name).sort(),
-    freshDb.prepare(`PRAGMA table_info('moments')`).all().map((row) => row.name).sort(),
-    'migration93 必须得到与 fresh schema 完全相同的列集合',
-  );
-  assert.ok(
-    db.prepare(`PRAGMA table_info('moments')`).all().some((row) => row.name === 'location_label'),
-    'migration93 必须补上 location_label',
-  );
-  // ALTER TABLE ADD COLUMN 只会在末尾追加列，因此升级库与 fresh 库的物理列顺序不同：
-  // 这是数据保留型迁移的必然结果，也正因如此所有读路径都必须显式列出列名。
-  assert.equal(
-    db.prepare(`PRAGMA table_info('moments')`).all().at(-1).name,
-    'location_label',
-    'ALTER 只在末尾追加 location_label',
-  );
-  assert.equal(
-    db.prepare(`SELECT COUNT(*) AS count FROM pragma_table_info('moments') WHERE name = 'location_label' AND "notnull" = 0`).get().count,
-    1,
-    'migration93 追加的 location_label 必须 nullable',
-  );
-  assert.deepEqual(
-    {
-      moments: db.prepare('SELECT COUNT(*) AS count FROM moments').get().count,
-      audience: db.prepare('SELECT COUNT(*) AS count FROM moment_audience_ai').get().count,
-      comments: db.prepare('SELECT COUNT(*) AS count FROM moment_comments').get().count,
-      likes: db.prepare('SELECT COUNT(*) AS count FROM moment_likes').get().count,
-    },
-    before,
-    'migration93 不得丢失任何历史 Moment / audience / comment / like',
-  );
-  assert.deepEqual(
-    db.prepare('SELECT id, content, location_label, audience_mode FROM moments ORDER BY id').all()
-      .map((row) => ({ ...row })),
-    [
-      { id: 'legacy-1', content: '历史正文 1', location_label: null, audience_mode: 'all' },
-      { id: 'legacy-2', content: '历史正文 2', location_label: null, audience_mode: 'selected' },
-      { id: 'legacy-3', content: '历史正文 3', location_label: null, audience_mode: 'all_except' },
-    ],
-    '历史 Moment 的 location_label 必须保持 NULL，不回填也不猜测',
-  );
-  assert.equal(
-    db.prepare(`SELECT COUNT(*) AS count FROM sqlite_master WHERE name = 'idx_moments_created_id'`).get().count,
-    1,
-    'migration93 必须创建 Timeline keyset 排序索引',
-  );
-  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
-
-  // 物理列顺序不是契约：仓储的两个读路径都必须显式列出列名，不得依赖 SELECT *。
-  const runtimeSource = read('src/features/moments/infrastructure/SQLiteMomentRepository.ts');
-  assert.doesNotMatch(
-    runtimeSource,
-    /SELECT \s+\*\s+FROM\s+moments/i,
-    'Moment 读路径不得使用 SELECT *：升级库的物理列顺序与 fresh 不同',
-  );
-
-  // 幂等：重复执行不得报错，也不得重复加列或改变结构。
-  const described = db.prepare(`PRAGMA table_info('moments')`).all().map((row) => row.name);
-  await momentsSchemaModule.migrateMomentLocationLabel(executor);
-  await momentsSchemaModule.migrateMomentLocationLabel(executor);
-  assert.deepEqual(
-    db.prepare(`PRAGMA table_info('moments')`).all().map((row) => row.name),
-    described,
-    'migration93 必须幂等：重复执行不改变 moments 结构',
-  );
-}
-
-// ── 3. 尚未执行 migration90 的旧 V2 DB：90 + 93 连跑仍可用 ──────────────
-
-{
-  const db = new DatabaseSync(':memory:');
-  db.exec('PRAGMA foreign_keys = ON;');
-  db.exec(`CREATE TABLE ai_assistants (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, deleted_at TEXT);`);
-  db.exec(`INSERT INTO ai_assistants (id, agent_id, name) VALUES ('ai-b', 'agent-b', 'AI乙');`);
-  // 旧 V2：CHECK 里没有 all_except，也没有 location_label。
-  db.exec(`
-    CREATE TABLE moments (
-      id TEXT PRIMARY KEY,
-      author_type TEXT NOT NULL CHECK (author_type IN ('user', 'ai')),
-      author_id TEXT NOT NULL,
-      author_name_snapshot TEXT NOT NULL,
-      content TEXT NOT NULL,
-      audience_mode TEXT NOT NULL DEFAULT 'all' CHECK (audience_mode IN ('all', 'selected')),
-      created_at TEXT NOT NULL
-    );
-  `);
-  db.exec(momentsSchemaModule.MOMENT_AUDIENCE_AI_SCHEMA);
-  db.exec(momentsSchemaModule.MOMENT_COMMENTS_SCHEMA);
-  db.exec(momentsSchemaModule.MOMENT_LIKES_SCHEMA);
-  // 该库代表「已经跑过 migration91/92、但还没跑 90 和 93」的旧 V2 用户。
-  db.exec(momentsSchemaModule.MOMENT_SOCIAL_INBOX_DELIVERIES_SCHEMA);
-  db.exec(momentsSchemaModule.MOMENT_MEDIA_SCHEMA);
-  db.exec(momentsSchemaModule.MOMENT_SETTINGS_SCHEMA);
-  db.exec(`
-    INSERT INTO moments VALUES ('old-1', 'user', 'self', '用户甲', '旧 V2 正文', 'all', '2026-09-02T00:00:00.000Z');
-    INSERT INTO moment_comments VALUES
-      ('old-comment', 'old-1', 'ai', 'agent-b', 'AI乙', NULL, '旧 V2 评论', '2026-09-02T00:00:01.000Z');
-  `);
-
-  const executor = createExecutor(db);
-  await momentsSchemaModule.migrateMomentsAudienceAllExcept(executor);
-  await momentsSchemaModule.migrateMomentLocationLabel(executor);
-
-  const allExceptColumn = db.prepare(
-    `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'moments'`,
-  ).get().sql;
-  assert.match(allExceptColumn, /'all_except'/, 'migration90 必须在 migration93 之前把 all_except 补进 CHECK');
-  assert.ok(
-    db.prepare(`PRAGMA table_info('moments')`).all().some((row) => row.name === 'location_label'),
-    'migration90 之后 migration93 必须补齐 location_label',
-  );
-  assert.deepEqual(
-    db.prepare('SELECT id, content, location_label FROM moments').all().map((row) => ({ ...row })),
-    [{ id: 'old-1', content: '旧 V2 正文', location_label: null }],
-    '旧 V2 → 当前代码：历史正文保留，地点为 NULL',
-  );
-  assert.equal(
-    db.prepare('SELECT COUNT(*) AS count FROM moment_comments').get().count,
-    1,
-    'migration90 + 93 必须保留历史评论',
-  );
-  assert.equal(
-    db.prepare(`SELECT COUNT(*) AS count FROM sqlite_master WHERE name = 'idx_moments_created_id'`).get().count,
-    1,
-    'migration93 必须在 migration90 重建后补上 keyset 排序索引',
-  );
-  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
-
-  // 升级后的库必须能被真实仓储读写。
-  currentExecutor = createExecutor(db);
-  const repository = new repositoryModule.SQLiteMomentRepository();
-  const created = await createMomentModule.createUserMoment(
-    repository,
-    { listAgentIds: async () => ['agent-b'] },
-    { content: '升级后新发布', locationLabel: '  升级后地点  ' },
-  );
-  assert.equal(created.locationLabel, '升级后地点');
-  assert.equal((await repository.getMomentForUser(created.id)).locationLabel, '升级后地点');
-}
+freshDb.close();
 
 // ── 4. 运行时库（真实仓储 + Application + Facade）──────────────────────
 

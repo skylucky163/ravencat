@@ -2,12 +2,7 @@
 
 import { type AppDialogButton, type AppDialogTone } from '@shared/ui';
 import { useState, useCallback } from 'react';
-import {
-  detectConnectionParamError,
-  getAIConnectionErrorInfo,
-} from '../../../application/AIModelService';
-import type { ParamErrorInfo, ErrorDisplayInfo } from '../../../application/modelTypes';
-import { runConnectionTestByConfig } from '../sharedModelConfig';
+import { getAIConnectionErrorInfo, runConnectionTestByConfig } from '../../../application/AIModelService';
 import type { ConnectionParams } from './modelSettingsHelpers';
 
 interface UseConnectionTestProps {
@@ -21,7 +16,6 @@ interface UseConnectionTestProps {
 interface UseConnectionTestReturn {
   isTesting: boolean;
   testResult: 'success' | 'error' | 'param_error' | null;
-  testErrorInfo: ParamErrorInfo | { message: string; type?: string } | null;
   resetTestState: () => void;
   handleTestConnection: () => Promise<void>;
 }
@@ -35,11 +29,9 @@ export default function useConnectionTest({
 }: UseConnectionTestProps): UseConnectionTestReturn {
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<'success' | 'error' | 'param_error' | null>(null);
-  const [testErrorInfo, setTestErrorInfo] = useState<ParamErrorInfo | { message: string; type?: string } | null>(null);
 
   const resetTestState = useCallback(() => {
     setTestResult(null);
-    setTestErrorInfo(null);
   }, []);
 
   const handleTestConnection = useCallback(async () => {
@@ -70,40 +62,33 @@ export default function useConnectionTest({
         return;
       }
 
-      const paramError = detectConnectionParamError(result.rawError as string);
-
-      if (paramError.isParamError) {
+      const { errorInfo } = result;
+      if (errorInfo?.isParamError) {
         setTestResult('param_error');
-        setTestErrorInfo({ ...paramError, message: result.errorInfo!.message });
 
         if (onShowAlert) {
-          const paramDisplayName = paramError.paramName === 'temperature'
+          const paramDisplayName = errorInfo.paramName === 'temperature'
             ? 'Temperature'
-            : paramError.paramName === 'topP'
+            : errorInfo.paramName === 'topP'
               ? 'Top P'
-              : paramError.paramName === 'reasoningEffort'
-                ? '思考强度或思维链开关'
-                : paramError.paramName === 'maxTokens' ? 'Max Tokens' : '模型参数';
-          const suggestion = paramError.allowedValue
-            ? `请将 ${paramDisplayName} 设置为 ${paramError.allowedValue} 后再测试。`
+              : errorInfo.paramName === 'maxTokens' ? 'Max Tokens' : '模型参数';
+          const suggestion = errorInfo.allowedValue
+            ? `请将 ${paramDisplayName} 设置为 ${errorInfo.allowedValue} 后再测试。`
             : `请调整 ${paramDisplayName} 后再测试。`;
 
           onShowAlert(
-            '参数设置错误',
-            `${result.errorInfo!.message}\n\n${suggestion}`,
+            errorInfo.title,
+            errorInfo.paramName === 'reasoningEffort' || errorInfo.paramName === 'maxTokens'
+              ? errorInfo.message : `${errorInfo.message}\n\n${suggestion}`,
             [{ text: '知道了', style: 'default' }], 'error'
           );
         }
       } else {
         setTestResult('error');
-        setTestErrorInfo({
-          message: (result.errorInfo as ErrorDisplayInfo | undefined)?.message || (result.rawError as string),
-          type: (result.errorInfo as ErrorDisplayInfo | undefined)?.type || 'connection',
-        });
 
         onShowAlert?.(
-          (result.errorInfo as ErrorDisplayInfo | undefined)?.title || '连接失败',
-          (result.errorInfo as ErrorDisplayInfo | undefined)?.message || (result.rawError as string) || '无法连接到模型，请检查 API Key 和 URL。',
+          errorInfo?.title || '连接失败',
+          errorInfo?.message || result.rawError || '无法连接到模型，请检查 API Key 和 URL。',
           [{ text: '知道了', style: 'default' }], 'error'
         );
       }
@@ -113,7 +98,6 @@ export default function useConnectionTest({
       const errorInfo = getAIConnectionErrorInfo(error as Error);
 
       setTestResult('error');
-      setTestErrorInfo({ message: errorInfo.message, type: errorInfo.type || 'connection' });
 
       onShowAlert?.(
         errorInfo.title || '连接错误',
@@ -137,7 +121,6 @@ export default function useConnectionTest({
   return {
     isTesting,
     testResult,
-    testErrorInfo,
     resetTestState,
     handleTestConnection,
   };

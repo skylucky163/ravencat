@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { agentToolSchemaDependencies } from '../helpers/agent-tool-schema-dependencies.mjs';
 import { loadTypeScriptModule } from '../helpers/load-typescript-module.mjs';
 
 const { resolveAIReplyPolicy } = loadTypeScriptModule(
@@ -251,20 +252,45 @@ await assert.rejects(
 );
 
 // 使用真实冻结解析器验证：生效对象同时约束 Prompt 摘要、候选工具和执行冻结。
+const mcpClientError = loadTypeScriptModule('src/platform/mcp/McpClientError.ts');
+const snapshotModule = loadTypeScriptModule('src/features/mcpTools/application/McpDiscoverySnapshot.ts', {
+  '@platform/mcp': {
+    ...mcpClientError,
+    ...loadTypeScriptModule('src/platform/mcp/McpProtocolTypes.ts'),
+    ...loadTypeScriptModule('src/platform/mcp/McpServerInfo.ts'),
+    ...loadTypeScriptModule('src/platform/mcp/McpToolStandardization.ts', {
+      './McpClientError': mcpClientError,
+      '@shared/aiTools': loadTypeScriptModule('src/shared/aiTools/AgentToolInputSchema.ts', agentToolSchemaDependencies),
+    }),
+  },
+  './McpConfigError': loadTypeScriptModule('src/features/mcpTools/application/McpConfigError.ts'),
+});
 const { resolveMcpFrozenToolDefinitions: resolveScopedFrozen } = loadTypeScriptModule(
   'src/host/composition/agent/registerMcpAgentTools.ts', {
-    '@features/mcpTools': { parseMcpDiscoverySnapshot: JSON.parse },
+    '@features/mcpTools': snapshotModule,
   },
 );
 const scopedServer = {
   id: 'server-1', name: '测试服务', description: '测试服务简介', url: 'https://mcp.example/mcp',
   credentialRef: null, enabled: true, connectionStatus: 'available', assistantIds: ['assistant-1'],
-  toolSnapshotJson: JSON.stringify({ protocolEra: 'legacy', protocolVersion: '2025-11-25',
+  toolSnapshotJson: JSON.stringify({ discoveredAt: '2026-08-01T00:00:00.000Z',
+    protocolEra: 'legacy', protocolVersion: '2025-11-25',
     tools: frozenTools.map((tool) => ({ remoteName: tool.remoteToolName, localName: tool.localToolName,
-      description: tool.description, inputSchema: tool.inputSchema, schemaFingerprint: tool.schemaFingerprint })) }),
+      description: tool.description, inputSchema: tool.inputSchema, schemaFingerprint: tool.schemaFingerprint,
+      annotations: null })) }),
 };
-exposedServers = [scopedServer];
 resolveFrozen = resolveScopedFrozen;
+const secondScopedServer = { ...scopedServer, id: 'server-2', name: '另一测试服务', url: 'https://other.example/mcp' };
+exposedServers = [scopedServer, secondScopedServer];
+const allowedAcrossServers = (await resolveMcpExposure('assistant-1')).allowedToolNames;
+assert.deepEqual(allowedAcrossServers, [
+  'mcp.server-1.lookup', 'mcp.server-1.write', 'mcp.server-2.lookup', 'mcp.server-2.write',
+], '从旧存档读到相同的内部名时，每个服务仍使用自身 ID');
+await registerMcpToolsForHostRun({
+  assistantId: 'assistant-1', registry: createRegistry(), allowedToolNames: allowedAcrossServers,
+});
+assert.deepEqual(registeredFrozen.map(({ localToolName }) => localToolName), allowedAcrossServers);
+exposedServers = [scopedServer];
 assert.deepEqual((await resolveMcpExposure('assistant-1')).services, [{ name: '测试服务', description: '测试服务简介' }]);
 assert.deepEqual(await resolveMcpExposure('assistant-2'), { services: [], allowedToolNames: [] }, '未勾选的 AI 不得看到摘要或工具');
 assert.deepEqual(await resolveMcpExposure('new-assistant'), { services: [], allowedToolNames: [] }, '后来添加的 AI 不继承 MCP 权限');
@@ -349,6 +375,7 @@ const { processAIReply } = loadTypeScriptModule(
     './ChatReplyUtils': {
       applyRuntimeModelInput: (messages) => messages,
     },
+    '../agent/ReplyToMessageIntent': loadTypeScriptModule('src/features/chat/reply/agent/ReplyToMessageIntent.ts'),
     './ChatReplyAbort': {
       assertChatReplyNotAborted() {},
       isChatReplyRunCancellationError: () => false,

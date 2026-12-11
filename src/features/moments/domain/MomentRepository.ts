@@ -113,6 +113,7 @@ export interface MomentDetailSnapshot {
   comments: MomentComment[];
   likes: MomentLike[];
   unreadCutoffSeq: number | null;
+  includeUserSocialDeliveries: boolean;
 }
 
 /** 用户时间线一页内的正文与社交事实，共享同一次数据库快照。 */
@@ -314,7 +315,8 @@ export interface IMomentRepository {
   markMomentSocialDeliveriesReadThrough(
     recipientAgentId: string,
     momentId: string,
-    cutoffSeq: number
+    cutoffSeq: number,
+    includeUserSocialDeliveries: boolean,
   ): Promise<void>;
 
 }

@@ -264,6 +264,8 @@ params = { aiId: 'primary' };
 await act(async () => { renderer = create(React.createElement(ConversationRoute)); });
 renderer.root.findByType('ChatConversationRouteScreen').props.onOpenAssistantProfile('helper/ai');
 assert.equal(pushed.at(-1), '/assistants/helper%2Fai', '消息传来的实际 AI 身份由 App 转成路由');
+renderer.root.findByType('ChatConversationRouteScreen').props.onOpenMemory('helper/ai');
+assert.deepEqual(pushed.at(-1), { pathname: '/memory', params: { assistantId: 'helper/ai', openPanel: '1' } }, '记忆快捷入口由 App 转成自动打开面板的路由');
 await act(async () => { renderer.unmount(); });
 
 const { default: MenuRoute } = load('src/app/chat/[aiId]/menu.tsx', {

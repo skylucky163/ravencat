@@ -45,7 +45,7 @@ export default function MeltingGlassTabBar(props: BottomTabBarVariantProps) {
           <Animated.View pointerEvents="none" accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
             style={[styles.ballContent, { left: 8 + itemWidth / 2 - RADIUS }, iconStyle]}>
-            <ActiveTabGlyph activeTab={props.activeTab} unreadCount={props.unreadCount ?? 0}
+            <ActiveTabGlyph activeTab={props.activeTab} badgeCounts={props.badgeCounts}
               color={theme.colors.brand.primary} />
           </Animated.View>
         </>

@@ -51,7 +51,7 @@ export async function attachCallSnapshot(
         id: eventId,
         kind: 'snapshotAttached',
         actorType: 'system',
-        text: buildSnapshotEventText(input.cameraFacing, input.reason),
+        text: buildSnapshotEventText(input.cameraFacing),
         visibleInChat: false,
         includeInAIContext: true,
         payloadJson: JSON.stringify({
@@ -88,8 +88,7 @@ function createCallSnapshotId(prefix: string): string {
 }
 
 function buildSnapshotEventText(
-  cameraFacing?: 'front' | 'back',
-  reason?: AttachCallSnapshotInput['reason']
+  cameraFacing?: 'front' | 'back'
 ): string {
   const facingText = cameraFacing === 'back' ? '后置摄像头' : '前置摄像头';
   return `AI 请求查看用户画面，系统已从${facingText}截取当前帧。`;

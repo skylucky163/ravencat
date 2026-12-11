@@ -513,7 +513,8 @@ class File {
 }
 const fileSystem = { File, Paths: { cache: 'file:///cache' } };
 const inspector = load('src/platform/device/InspectLocalImage.ts', {
-  'expo-file-system': fileSystem, 'react-native': { Image: { getSize: async () => ({ width: 1, height: 1 }) } },
+  'expo-file-system': fileSystem,
+  '../../../modules/vision-image': { nativeVisionImage: { validateImageFile: async () => {} } },
   './ImageAnimation': load('src/platform/device/ImageAnimation.ts', { 'expo-file-system': fileSystem }),
 });
 let generationCalls = 0;

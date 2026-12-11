@@ -2,6 +2,7 @@
 
 import { McpClientError } from '../McpClientError';
 import type { McpClientPort, McpToolCallOptions } from '../McpClientPort';
+import { JSON_RPC_ERROR_UNSUPPORTED_PROTOCOL_VERSION } from '../McpProtocolTypes';
 import type {
   McpConnectionInfo,
   McpJsonRpcRequest,
@@ -13,7 +14,6 @@ import type {
 import { normalizeMcpServerInfo } from '../McpServerInfo';
 import {
   JSON_RPC_ERROR_METHOD_NOT_FOUND,
-  JSON_RPC_ERROR_UNSUPPORTED_PROTOCOL_VERSION,
   mapMcpHandshakeHttpError,
   mapRpcErrorToProtocolError,
   McpHttpJsonRpcTransport,

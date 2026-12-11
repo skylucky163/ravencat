@@ -14,6 +14,9 @@ class TestModelGateway {
   }
 }
 const bootstrapModule = loadModule(bootstrapPath, {
+  './CompanionConversationTarget': loadModule('src/features/companion/application/CompanionConversationTarget.ts', {
+    './CompanionRuntimeDependencies': { getCompanionRuntimeDependencies: () => runtimeDependencies },
+  }),
   '@shared/aiTools': {
     applyHostModelRunToolExposure: (allowed, preparation) => [
       ...allowed.filter((name) => !preparation.managedToolNames.includes(name)),
@@ -33,12 +36,15 @@ const assistant = {
   apiKey: 'key', apiBaseUrl: 'https://example.test', systemPrompt: 'persona',
   temperature: 0.7, topP: 1, maxTokens: 2000, enableTools: true,
   allowMultipleBubbles: true, isHostAI: true, isBlocked: false,
+  privateContextPrimaryLimit: 12, privateContextSecondaryLimit: 4,
+  groupContextPrimaryLimit: 30, groupContextSecondaryLimit: 8,
 };
 let activeSession = { id: 'real-session', aiAssistantId: 'host-ai', name: '真实会话' };
 let transcriptVersion = 1;
 let capturedRunRequest;
 let capturedPromptParams;
 let preparationReads = 0;
+let privateChatBlockNotice = '';
 const createdToolContexts = [];
 
 runtimeDependencies = {
@@ -71,7 +77,7 @@ runtimeDependencies = {
       { role: 'system', text: 'timeline-only-system', createdAt: '2026-08-30T07:02:00Z' },
     ],
     runVisibleAgent: async (request) => {
-      const prepared = await request.prepare(new AbortController().signal);
+      const prepared = await request.prepare(new AbortController().signal, privateChatBlockNotice);
       capturedRunRequest = { ...request, ...prepared };
       return {
         runId: request.runId,
@@ -155,15 +161,19 @@ assert.deepEqual(
   },
 );
 assert.equal(preparationReads, 1, '一次 autonomous run 只能准备一份 Together Listening snapshot');
-assert.equal(capturedRunRequest.request.beforeComplete, undefined);
 assert.deepEqual(gatewayParams.initialMessages, [{ role: 'user', content: capturedPromptParams.currentInput }]);
 assert.equal(capturedPromptParams.sessionId, 'real-session');
 assert.equal(capturedPromptParams.currentInput, '');
 assert.equal(capturedPromptParams.runtimeContext.inputSource, 'application');
+assert.equal(capturedPromptParams.recentWindowLimit, assistant.privateContextPrimaryLimit);
+assert.equal(capturedPromptParams.aiConfig.groupContextSecondaryLimit, assistant.groupContextSecondaryLimit);
 assert.deepEqual(capturedPromptParams.additionalBlocks, [wakeBlock, { togetherListeningSnapshot: 'Song A' }]);
+const unblockedPrompt = capturedPromptParams;
+const unblockedTools = capturedRunRequest.request.task.allowedToolNames;
 
 activeSession = null;
 transcriptVersion = 2;
+privateChatBlockNotice = '你已拉黑用户。本轮的私聊正文不会投递。';
 await runHostAutonomousAgent({
   sessionId: 'ensured-session',
   runId: 'run-without-session', ownerAIId: 'host-ai', triggeredAt,
@@ -173,6 +183,11 @@ await runHostAutonomousAgent({
   taskGoal: 'goal', taskSource: 'raven_cat_ai_schedule', additionalPromptBlocks: [wakeBlock],
 });
 assert.equal(capturedRunRequest.request.task.sessionId, 'ensured-session');
+assert.equal(capturedPromptParams.runtimeContext.privateChatBlockNotice, privateChatBlockNotice);
+assert.deepEqual(capturedPromptParams.aiConfig, unblockedPrompt.aiConfig);
+assert.deepEqual(capturedPromptParams.additionalBlocks, unblockedPrompt.additionalBlocks);
+assert.deepEqual(capturedRunRequest.request.task.allowedToolNames, unblockedTools);
+privateChatBlockNotice = '';
 assert.equal(createdToolContexts.at(-1).sessionId, 'ensured-session');
 assert.deepEqual(gatewayParams.initialMessages, [{ role: 'user', content: capturedPromptParams.currentInput }]);
 

@@ -3,7 +3,7 @@
 import type { Tool, ToolContext } from '@shared/aiTools';
 import {
   NetEasePlayRequestError,
-  playNetEaseSongById,
+  type playNetEaseSongById,
 } from '../application/PlayNetEaseSongById';
 import {
   netEaseToolFailure,
@@ -17,7 +17,7 @@ export interface NetEasePlaySongArgs {
 
 export const netEasePlaySongDefinition = {
   name: 'netease_play_song',
-  description: '按精确网易云 song ID 向官方客户端派发播放请求；结果不代表最终播放状态。',
+  description: '按精确网易云 song ID 向官方客户端派发播放请求。',
   parameters: {
     type: 'object',
     properties: {
@@ -36,7 +36,7 @@ export const netEasePlaySongDefinition = {
 export type PlayNetEaseSongCapability = typeof playNetEaseSongById;
 
 export function createNetEasePlaySongTool(
-  playSong: PlayNetEaseSongCapability = playNetEaseSongById,
+  playSong: PlayNetEaseSongCapability,
 ): Tool<NetEasePlaySongArgs, ToolContext> {
   return {
     name: netEasePlaySongDefinition.name,

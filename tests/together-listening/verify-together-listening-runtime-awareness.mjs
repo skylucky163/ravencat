@@ -391,6 +391,7 @@ exports.renderHostPromptProviderBlock = async (id) => ({
   'context.agent_registry': block('agent_registry_summary', id, 'agents', 'user_rules', 'overridable'),
   'context.group_chat': block('group_chat_context', id, 'group', 'scenario'),
   'context.moments_social_inbox': block('moments_social_inbox', id, '', 'dynamic_context'),
+  'context.mail_social_inbox': block('mail_social_inbox', id, '', 'dynamic_context'),
   'context.passive_memory': block('passive_memory', id, '', 'dynamic_context'),
   'context.assistant_nickname': block('assistant_nickname', id, '', 'persona'),
   'context.host_cooldown': block('host_cooldown', id, '', 'dynamic_context'),

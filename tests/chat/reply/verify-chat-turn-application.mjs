@@ -1,5 +1,5 @@
 import { repoRoot as ROOT } from '../../helpers/repo-root.mjs';
-import { prepareConsumedTurnFixture } from '../../helpers/sqlite-bootstrap-fixture.mjs';
+import { prepareConsumedTurnFixture, SCHEMAS } from '../../helpers/sqlite-bootstrap-fixture.mjs';
 import { chatCodeBlockModuleUrl, chatCodePreviewRepositoryModuleUrl, chatReplyVersionModuleUrl, chatMutationModuleUrl, chatTimelineModuleUrl, installChatTimelineSchema } from '../../helpers/chat-timeline-fixture.mjs';
 import { arrivalModuleUrl, arrival } from '../../helpers/chat-message-arrival-fixture.mjs';
 /**
@@ -234,6 +234,7 @@ const { buildAssistantTurnItems } = await import(assistantTurnCommitModuleUrl);
 const singleTransactionTurnCommitSource = read('src/features/chat/reply/application/SingleTransactionTurnCommit.ts');
 const cleanupStubUrl = transpileToModuleUrl(`export async function releaseMediaAssetCandidates() {}
 export function emitChatMessagesReloadRequested() {}
+export function emitChatMessagesDeleted() {}
 export function emitChatTurnExecutionChanged() {}`);
 const stubbedSingleTransactionTurnCommitSource = singleTransactionTurnCommitSource
   .replace(/import\s*\{\s*databaseCoordinator\s*\}\s*from '@platform\/persistence';/, coordinatorStub)
@@ -265,6 +266,7 @@ const substantiveUserMessageModuleUrl = transpileToModuleUrl(read('src/features/
   .replace("from './chatMessageMetadata'", `from '${messageDomainModuleUrl}'`));
 const stubbedCommitCanonicalUserMessageSource = commitCanonicalUserMessageSource
   .replace("from '../domain/SubstantiveUserMessage'", `from '${substantiveUserMessageModuleUrl}'`)
+  .replace("from '../domain/chatMessageMetadata'", `from '${messageDomainModuleUrl}'`)
   .replace(
     /import\s*\{[\s\S]*?\}\s*from\s*['"]@platform\/persistence['"];/,
     coordinatorStub,
@@ -343,6 +345,7 @@ function createBaseDatabase() {
       last_time TEXT,
       is_active INTEGER DEFAULT 1,
       is_pinned INTEGER DEFAULT 0,
+      ${SCHEMAS.sessions.match(/blocked_by_(?:user|assistant)_at TEXT/g).join(', ')},
       visible_after_message_id INTEGER,
       visible_after_at TEXT,
       created_at TEXT NOT NULL,

@@ -28,7 +28,7 @@ import {
   interruptSessionTurnDisplays,
   applyAssistantMessageArrivalSnapshot,
 } from '@features/chat/composition';
-import { clearDB, getDBInfo } from '@platform/persistence';
+import { clearDB } from '@platform/persistence';
 import {
   PERSISTENT_MEDIA_CATEGORY,
   awaitTurnDisplayArrival,
@@ -49,7 +49,6 @@ import {
 import {
   buildToolsDescription,
   getRuntimeAllowedToolNamesForAI,
-  cancelHostAgentRun,
   runHostAgent,
   resolveMcpExposure,
   resolveAllowedToolNames,
@@ -171,14 +170,13 @@ export function configureChatRuntime(): void {
     },
     database: {
       clear: clearDB,
-      getInfo: getDBInfo,
     },
     media: {
       readVisionImage: async (input) => {
         const localUri = input.kind === 'media_asset'
           ? (await resolveMediaAsset(input.assetId)).localUri
           : input.uri;
-        return readVisionImageAsBase64(localUri);
+        return readVisionImageAsBase64(localUri, input.kind === 'legacy_uri' ? input.inspection : undefined);
       },
     },
     vision: {
@@ -186,7 +184,6 @@ export function configureChatRuntime(): void {
     },
     agent: {
       run: runHostAgent,
-      cancel: cancelHostAgentRun,
     },
     runPreparation: {
       prepare: prepareHostModelRun,

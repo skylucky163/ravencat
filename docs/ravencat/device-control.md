@@ -26,7 +26,7 @@ AI 锁必须有明确持续时间。同一 AI、同一目标的 active 锁由 Re
 
 业务 `active` 不等于窗口已经附着。`SoftLockExecutionTruth.ts` 将当前原生状态区分为 `blocking_now`、`waiting_for_target` 和带 issue 的 `activated_but_not_executing`。后台启动受限、观察不可用、窗口不可靠、权限缺失或同步失败不能包装为已经阻断，也不能反推业务锁已释放。
 
-App 不提供独立工程测试页或手动测试锁入口。`manual_test` 仅保留历史读取契约；升级迁移释放存量 active 测试锁，保留历史终态与 AI 锁。
+工程测试页和手动测试锁入口已退役。首个公开版 v2.0.0 已在启动迁移中释放仍生效的测试锁。`manual_test` 保留为历史记录的来源，正式创建入口只写入 `ai_tool`。
 
 ## 3. 窗口与前台事实
 

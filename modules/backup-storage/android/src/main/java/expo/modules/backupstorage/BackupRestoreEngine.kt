@@ -9,8 +9,6 @@ import java.util.UUID
 
 internal data class PreparedRestore(
   val restoreId: String,
-  val createdAt: String,
-  val appVersion: String,
   val stableSettingsJson: String,
   val bubbleSkinRootUri: String,
   val mediaRootUri: String,
@@ -28,14 +26,12 @@ internal object BackupRestoreEngine {
     staging.mkdirs()
 
     try {
-      val manifest = openArtifact(context, artifactLocator).use { input ->
+      openArtifact(context, artifactLocator).use { input ->
         BackupArchive.extract(input, staging, currentDatabaseContractVersion)
       }
       verifyDatabase(File(staging, "database/raven.db"))
       return PreparedRestore(
         restoreId = restoreId,
-        createdAt = manifest.getString("createdAt"),
-        appVersion = manifest.getString("appVersion"),
         stableSettingsJson = File(staging, "settings/stable-settings.json")
           .readText(Charsets.UTF_8),
         bubbleSkinRootUri = Uri.fromFile(File(staging, "files/ravencat/bubble-skins"))

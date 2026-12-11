@@ -73,9 +73,6 @@ export interface IGroupChatRepository {
    */
   setPinned(groupId: string, pinned: boolean): Promise<GroupChat | null>;
   listAvatarMediaAssetMigrationCandidates(): Promise<GroupAvatarMediaAssetMigrationCandidate[]>;
-  getAvatarMediaAssetMigrationCandidate(
-    ownerId: string,
-  ): Promise<GroupAvatarMediaAssetMigrationCandidate | null>;
   commitAvatarMediaAssetReferenceInTransaction(
     transaction: DatabaseTransactionExecutor,
     input: CommitGroupAvatarMediaAssetReferenceInput,
@@ -230,6 +227,7 @@ export interface IGroupChatRepository {
       expectedStatus?: GroupSpeechPlanStatus[];
     }
   ): Promise<boolean>;
+  markSpeechTaskDeclinedInTransaction(transaction: DatabaseTransactionExecutor, taskId: string): Promise<void>;
   updateSpeechTaskStatus(
     taskId: string,
     status: GroupSpeechTaskStatus,

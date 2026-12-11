@@ -14,13 +14,15 @@ export function isChatTextDocumentFileName(fileName: string): boolean {
   return /\.(txt|md)$/i.test(fileName);
 }
 
-export type ChatAttachmentSource =
-  | 'gallery'
-  | 'camera'
-  | 'document'
-  | 'clipboard'
-  | 'media_library'
-  | 'screen_capture';
+const CHAT_ATTACHMENT_SOURCES = [
+  'gallery', 'camera', 'document', 'clipboard', 'media_library', 'screen_capture',
+] as const;
+
+export type ChatAttachmentSource = typeof CHAT_ATTACHMENT_SOURCES[number];
+
+export function isChatAttachmentSource(value: unknown): value is ChatAttachmentSource {
+  return CHAT_ATTACHMENT_SOURCES.some(source => source === value);
+}
 
 export type AttachmentDraftStatus =
   | 'preparing'

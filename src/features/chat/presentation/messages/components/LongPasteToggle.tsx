@@ -2,8 +2,12 @@ import React, { useState } from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { showAppDialog, SliderField, ToggleField } from '@shared/ui';
 import { CHAT_TEXT_ATTACHMENT_MAX_LENGTH } from '../../../messages/domain/ChatAttachment';
-import { DEFAULT_CHAT_LONG_PASTE_THRESHOLD, isChatLongPasteThreshold } from './chatInputLimits';
-import { setLongPastePreference, useLongPastePreference } from './longPastePreference';
+import {
+  DEFAULT_CHAT_LONG_PASTE_THRESHOLD,
+  isChatLongPasteThreshold,
+  setLongPastePreference,
+  useLongPastePreference,
+} from './longPastePreference';
 
 const thresholdRange = `1～${CHAT_TEXT_ATTACHMENT_MAX_LENGTH.toLocaleString('zh-CN')}`;
 

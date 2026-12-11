@@ -81,7 +81,6 @@ function getErrorMessage(error: unknown): string {
       URL_FRAGMENT: 'URL 中禁止包含 fragment',
       SERVER_NOT_FOUND: 'MCP Server 不存在',
       CONNECTION_NOT_VERIFIED: '启用前必须先成功测试连接',
-      TOOL_NAMESPACE_CONFLICT: '发现工具与已有 MCP Server 命名冲突',
       TOOL_DISCOVERY_FAILED: '工具发现失败，Server 返回了非法协议响应',
       DISCOVERY_SNAPSHOT_INVALID: '本地工具快照损坏，请重新测试连接',
       TOOL_NOT_DISCOVERED: '该工具不在最近一次发现结果中',
@@ -192,9 +191,9 @@ export default function McpServerConfigScreen({
       setEnabled(saved.enabled);
       // 显示当前配置的授权，失败测试不会抹掉原成功链路的工具列表。
       await loadToolGrants(saved.id);
-      const result = await testMcpServerConnection(saved.id, protocolEra);
-      setSavedConnection(result.server);
-      setEnabled(result.server.enabled);
+      const testedServer = await testMcpServerConnection(saved.id, protocolEra);
+      setSavedConnection(testedServer);
+      setEnabled(testedServer.enabled);
       await loadToolGrants(saved.id);
       showAppDialog({ title: '连接成功' });
     } catch (testError) {
@@ -338,7 +337,7 @@ export default function McpServerConfigScreen({
               {toolGrantsExpanded && <>
                 <Text style={[styles.hint, styles.toolHint]}>新发现的工具默认允许 AI 使用，可按需关闭。</Text>
                 {toolGrants.map((grant, index) => (
-                  <ToggleDetailRow key={grant.localToolName} title={grant.remoteToolName}
+                  <ToggleDetailRow key={grant.remoteToolName} title={grant.remoteToolName}
                     detail={<>
                       {grant.description ? <Text style={styles.toolDescription} numberOfLines={2}>{grant.description}</Text> : null}
                       {grant.stale ? <Text style={styles.staleText}>

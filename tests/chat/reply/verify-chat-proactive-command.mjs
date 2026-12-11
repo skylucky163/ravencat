@@ -111,7 +111,13 @@ export async function processAIReply(sessionId, currentInput, aiConfig, userMess
 `);
 
 let source = read('src/features/chat/reply/application/RequestProactiveChatReply.ts');
+const declineContractUrl = transpileToModuleUrl(read('src/features/chat/reply/application/AutonomousReplyContract.ts'));
+const promptBlocksUrl = transpileToModuleUrl(read('src/features/chat/reply/application/ReplyTaskPromptBlocks.ts')
+  .replace("from './AutonomousReplyContract'", `from '${declineContractUrl}'`));
 source = source
+  .replace("from './ReplyTaskPromptBlocks'", `from '${promptBlocksUrl}'`)
+  .replace("from '../../conversation/application/DirectChatBlocking'", `from '${transpileToModuleUrl('export const getDirectChatBlock = async () => ({ userAt: null, assistantAt: null });')}'`)
+  .replace("from '../../conversation/domain/DirectChatBlock'", `from '${transpileToModuleUrl(read('src/features/chat/conversation/domain/DirectChatBlock.ts'))}'`)
   .replace(/from ['"]\.\.\/\.\.\/messages\/events\/ChatEvents['"]/, `from '${eventsModuleUrl}'`)
   .replace(/from ['"]\.\.\/\.\.\/messages\/application\/ChatMessageRuntime['"]/, `from '${runtimeModuleUrl}'`)
   .replace(/from ['"]\.\/AssistantTurnCommit['"]/, `from '${commitModuleUrl}'`)
@@ -163,6 +169,7 @@ assert.equal(processTrace.runtimeContext.deliveryTiming, 'immediate');
 assert.equal(processTrace.runtimeContext.deliveryTriggerSource, 'raven_cat_contact');
 assert.equal(processTrace.runtimeContext.notificationScope, 'raven-cat');
 assert.equal(processTrace.runtimeContext.deliveryKind, 'proactive');
+assert.ok(processTrace.runtimeContext.promptBlocks.some(block => block.content?.includes('[[NO_MESSAGE]]')));
 assert.deepEqual(
   trace.map((entry) => entry.kind),
   ['typing', 'legacy-persistence', 'process', 'ui', 'typing'],
@@ -172,6 +179,17 @@ const noCommitProcessModuleUrl = transpileToModuleUrl(`
 export async function processAIReply() {}
 `);
 const noCommitSource = source.replace(processModuleUrl, noCommitProcessModuleUrl);
+const silentSource = source.replace(processModuleUrl, transpileToModuleUrl(`
+  export async function processAIReply(_session, _input, _config, _userId, _repo, callbacks, runtime) {
+    if (runtime.triggerSource !== 'ledger' || !runtime.promptBlocks.some(block => block.scenario === 'ledger.reply')) {
+      throw new Error('缺少账本静默契约');
+    }
+    callbacks.onSilentReply();
+  }
+`));
+const { requestProactiveChatReply: requestSilence } = await import(transpileToModuleUrl(silentSource));
+assert.equal(await requestSilence({ sessionId: 'session-raven', currentInput: '账目已记下', aiConfig: processTrace.aiConfig,
+  triggerSource: 'ledger', triggerReason: 'new_records_batch' }), null);
 const { requestProactiveChatReply: requestWithoutCommit } = await import(
   transpileToModuleUrl(noCommitSource)
 );

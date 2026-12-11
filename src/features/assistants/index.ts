@@ -6,26 +6,20 @@ export * from './domain/AuxiliaryModel';
 export { default as ServiceConnectionPicker } from './presentation/auxiliaryModels/ServiceConnectionPicker';
 export { ApplicationSettingsAccessError } from './domain/ApplicationSettingsAccess';
 export type { AIAssistantSettingsUpdate, AIAssistantSummary, IAIAssistantRepository } from './domain/AssistantRepository';
+export { AssistantMultiSelect } from './presentation/AssistantMultiSelect';
 export type { HostAppointmentAvailability, IAIHostRepository } from './domain/HostRepository';
 export { ReleaseHostCooldownTool } from './aiTools/ReleaseHostCooldownTool';
 export { HostRelationshipError } from './domain/HostRepository';
-export { AIAssistantRepository, aiAssistantRepository } from './infrastructure/SQLiteAssistantRepository';
-export {
-  assistantToolPermissionRepository,
-  SQLiteAssistantToolPermissionRepository,
-} from './infrastructure/SQLiteAssistantToolPermissionRepository';
-export { AIHostRepository, aiHostRepository } from './infrastructure/SQLiteHostRepository';
-export { AuxiliaryModelRepository, auxiliaryModelRepository } from './infrastructure/SQLiteAuxiliaryModelRepository';
+export { aiAssistantRepository } from './infrastructure/SQLiteAssistantRepository';
+export { assistantToolPermissionRepository } from './infrastructure/SQLiteAssistantToolPermissionRepository';
+export { aiHostRepository } from './infrastructure/SQLiteHostRepository';
+export { auxiliaryModelRepository } from './infrastructure/SQLiteAuxiliaryModelRepository';
 export * from './ManageAuxiliaryModelConfigs';
 export * from './ResolveAuxiliaryModel';
 export * from './TestAuxiliaryModelConnection';
 export {
   appointHostAIAssistant,
-  createAIAssistant,
   deleteAIAssistant,
-  listRecycledAIAssistants,
-  restoreAIAssistant,
-  permanentlyDeleteAIAssistant,
   purgeExpiredAIAssistants,
   subscribeAssistantLifecycleChanged,
   getAIAssistantById,
@@ -40,10 +34,8 @@ export {
   revokeHostAIAssistant,
   runAsCurrentHostAuthority,
   runHostAuthorityMutation,
-  releaseHostAICooldown,
   updateAIModelSettings,
   updateAIAssistantSettings,
-  updateAIAssistantAvatarFromDraft,
   changeAssistantAvatarFromMediaAsset,
   changeAssistantSpaceCoverFromMediaAsset,
   getAssistantSpaceCoverImageSelection,
@@ -54,7 +46,7 @@ export {
 export type { RecycledAssistant } from './domain/AssistantRecycleBin';
 export type { AssistantRecycleLifecycleChange } from './domain/AssistantRecycleBin';
 export { default as AIRecycleBinScreen } from './presentation/management/AIRecycleBinScreen';
-export { AgentRegistryService, agentRegistryService } from './AgentRegistryService';
+export { agentRegistryService } from './AgentRegistryService';
 export { fetchModelsWithConfig, runConnectionTestByConfig } from './application/AIModelService';
 export type * from './application/modelTypes';
 export { default as AddAIScreen } from './presentation/management';
@@ -70,6 +62,7 @@ export { default as AssistantProfileScreen } from './presentation/profile/Assist
 export { default as AssistantSpaceCover, DEFAULT_ASSISTANT_SPACE_COVER_SOURCE } from './presentation/profile/AssistantSpaceCover';
 export { default as AssistantProfileEditScreen } from './presentation/profile/AssistantProfileEditScreen';
 export { default as AssistantModelSettingsScreen } from './presentation/profile/AssistantModelSettingsScreen';
+export { MaxTokensFieldPicker } from './presentation/management/AIModelSettings/MaxTokensSection';
 export type { AssistantProfileNavigationState } from './presentation/profile/AssistantProfileEditScreen';
 export { useAIAssistantProfile } from './presentation/profile/useAIAssistantProfile';
 export { createHostAIAppointmentDialog } from './presentation/HostAIAppointmentDialog';

@@ -32,10 +32,3 @@ export const RAVEN_CAT_SOFT_APP_LOCKS_AI_ACTIVE_TARGET_INDEX = `
     ON raven_cat_soft_app_locks(source_ai_id, target_package, expires_at, created_at, id)
     WHERE source = 'ai_tool' AND status = 'active';
 `;
-
-/** 测试入口退休后解除存量测试锁，避免无到期时间的旧锁失去解除入口；保留历史与 AI 锁。 */
-export const RAVEN_CAT_RELEASE_MANUAL_TEST_LOCKS = `
-  UPDATE raven_cat_soft_app_locks
-  SET status = 'released'
-  WHERE source = 'manual_test' AND status = 'active';
-`;

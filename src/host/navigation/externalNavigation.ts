@@ -18,7 +18,7 @@ export type ExternalNavigationTarget =
       aiId: string;
       sessionId: string;
       callId: string;
-      notificationAction: 'open' | 'accept' | 'reject';
+      notificationAction: 'open' | 'reject';
       notificationId?: string | null;
     }
   | {
@@ -70,7 +70,7 @@ export function createCallNavigationTarget(input: {
   aiId?: string | null;
   sessionId?: string | null;
   callId?: string | null;
-  notificationAction?: 'open' | 'accept' | 'reject';
+  notificationAction?: 'open' | 'reject';
   notificationId?: string | null;
 }): ExternalNavigationTarget | null {
   const aiId = normalizeRequiredId(input.aiId);
@@ -120,15 +120,14 @@ export function createTogetherListeningNavigationTarget(input: {
 }
 
 /**
- * 是否按一次性事件去重。message / call 通知是离散事件，重复投递只处理一次；
- * Together ongoing surface 的 notificationId 是稳定 identity 而非事件 ID，
- * 重复点击与后续新 Activity 都必须允许再次执行。
+ * 持续通知可以重新打开页面；拒接等一次性动作与消息通知按事件去重。
  */
 export function isOneShotExternalNavigationTarget(target: ExternalNavigationTarget): boolean {
   if (target.type === 'together-listening') {
     return false;
   }
-  return Boolean(target.notificationId) || target.type === 'ai-incoming-call';
+  if (target.type === 'ai-incoming-call') return target.notificationAction === 'reject';
+  return Boolean(target.notificationId);
 }
 
 export function getExternalNavigationKey(target: ExternalNavigationTarget): string {

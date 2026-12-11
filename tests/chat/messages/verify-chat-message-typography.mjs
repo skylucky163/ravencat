@@ -82,6 +82,8 @@ const bubbleContent = loadTypeScriptModule(
         return { createMessageBubbleStyles: () => ({}) };
       case './selectableMarkdownRenderer':
         return { createSelectableMarkdownRenderer: () => () => null };
+      case '../components/chatMessageRenderUtils':
+        return { shouldRenderMarkdownText: () => false };
       default:
         throw new Error(`未预期的运行时依赖: ${specifier}`);
     }

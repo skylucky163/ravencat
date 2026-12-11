@@ -14,16 +14,6 @@ export interface StickerEmbedding {
   updatedAt: string;
 }
 
-/** 向量索引有效数量的即时快照；逐张请求错误由处理进度查询单独提供。 */
-export interface StickerEmbeddingIndexStatus {
-  /** annotationStatus = ready 且可被 AI 消费的 Sticker 总数。 */
-  readyStickers: number;
-  /** 对当前模型 / revision / 指纹全部有效的向量数。 */
-  validEmbeddings: number;
-  /** ready 但尚无有效向量的数量，包含未配置模型时的全部 ready。 */
-  pendingEmbeddings: number;
-}
-
 /**
  * 语义文本是 embedding 输入的唯一 canonical 形状：只包含 name / description /
  * tags / emotion。分组、收藏、使用计数等浏览与 rerank 维度不属于图片本身语义，

@@ -9,11 +9,11 @@ import { KeyboardAvoidingContainer, Button, DropdownField, InputField, ModelPick
 import { IMAGE_GENERATION_PROVIDERS } from '@platform/ai/imageGenerationConfig';
 import { createCommonStyles } from '@shared/ui/commonStyles';
 import type { AuxiliaryModelConfig, UpdateAuxiliaryModelConfigInput } from '../../domain/AuxiliaryModel';
+import { fetchModelsWithConfig } from '../../application/AIModelService';
 import type { ModelInfo } from '../../application/modelTypes';
 import type { AuxiliaryModelFormData } from './types';
-import MaxTokensSection from '../management/AIModelSettings/MaxTokensSection';
+import MaxTokensSection, { MaxTokensFieldPicker } from '../management/AIModelSettings/MaxTokensSection';
 import ModelFormSection from './ModelFormSection';
-import { fetchModelsWithConfig } from '../management/sharedModelConfig';
 import { useAutoSaveDraft, useAutoSaveNavigation } from '@shared/ui/useAutoSaveDraft';
 import { useAutoSaveFeedback } from '@shared/ui/useAutoSaveFeedback';
 import { AutoSaveErrors } from '@shared/ui/AutoSaveErrors';
@@ -116,6 +116,7 @@ export default function AuxiliaryModelEditScreen({ capabilityKind, capabilityLab
       id: modelId || undefined, serviceConfigId: values.serviceConfigId, name: values.name, baseUrl: values.baseUrl, model: values.model,
       apiKey: values.apiKey ?? '', temperature: hasSamplingParams ? values.temperature ?? null : null,
       topP: hasSamplingParams ? values.topP ?? null : null, maxTokens: hasSamplingParams ? values.maxTokens ?? null : null, metadataJson: values.metadataJson,
+      maxTokensField: values.maxTokensField,
     };
   };
   const handleTestConnection = async () => {
@@ -267,6 +268,9 @@ export default function AuxiliaryModelEditScreen({ capabilityKind, capabilityLab
                 value={maxTokens}
                 onChangeText={handleMaxTokensChange}
               /></View>
+              {capabilityKind === 'ocr' || capabilityKind === 'summary' ? (
+                <MaxTokensFieldPicker value={draft.maxTokensField} onChange={(value) => setField('maxTokensField', value, true)} />
+              ) : null}
             </ModelFormSection>
           ) : null}
 

@@ -15,7 +15,7 @@ import { createCommonStyles } from '@shared/ui/commonStyles';
 import { ThemedSurface, useTheme } from '@shared/theme';
 import { AutoSaveErrors } from '@shared/ui/AutoSaveErrors';
 
-import { ModelSection, ServiceConnectionPicker } from '@features/assistants';
+import { MaxTokensFieldPicker, ModelSection, ServiceConnectionPicker } from '@features/assistants';
 import NumberInputPresetsSection from './NumberInputPresetsSection';
 import useGroupAdminSettings from './useGroupAdminSettings';
 
@@ -44,6 +44,7 @@ export default function GroupAdminSettings({
     topP,
     topPInput,
     maxTokens,
+    maxTokensField,
     contextMessageCount,
     availableModels,
     isLoadingModels,
@@ -54,6 +55,7 @@ export default function GroupAdminSettings({
     handleTempChange,
     handleTopPChange,
     handleMaxTokensChange,
+    setMaxTokensField,
     handleContextMessageCountChange,
     handleFetchModels,
     handleSelectModel,
@@ -167,6 +169,7 @@ export default function GroupAdminSettings({
             value={maxTokens}
             onChangeText={handleMaxTokensChange}
           /></View>
+          <MaxTokensFieldPicker value={maxTokensField} onChange={setMaxTokensField} />
 
           {/* 管理员上下文消息数量 */}
           <View onLayout={feedback.fieldLayout(['contextMessageCount'])}><NumberInputPresetsSection

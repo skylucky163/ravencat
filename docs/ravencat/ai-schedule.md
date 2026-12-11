@@ -1,12 +1,12 @@
 # RavenCat AI 日程
 
-> 当前状态：AI 日程已合并 Self Wake，成为唯一的定时自主行动入口（2026-10-10）。启停、上下文、Chat 记录与 Android 执行约束以[主动伴随架构](./proactive-companion.md)为准。
+AI 日程是主理 AI 定时自主行动的唯一入口。启停、上下文、Chat 记录与 Android 执行约束见[主动伴随架构](./proactive-companion.md)。
 
 ## 1. 产品行为
 
 AI 可以根据近期交流自主安排未来醒来，也可以响应用户的提醒要求。到点后系统追加自动唤醒输入，进入正常主理 AI 单聊执行；AI 基于最新上下文决定行动，可以不发消息。
 
-日程本身不是手机系统日历事件，也不预存一条必须发送的消息。当前不实现周期日程或系统内置每日任务。
+日程可以是一次性安排，也支持按天、周、月固定重复。每期由应用内日程触发 AI 执行，关联的系统日历事件独立提醒用户。
 
 主动伴随关闭时暂停并保留既有计划；创建、修改与新的执行 claim 被拒绝，查询和取消仍可用。开启只恢复未来日程，错过的显示未执行，不补跑。已 claim 的 run 由既有有界宿主收口。
 
@@ -38,15 +38,16 @@ scheduled 到点后不能更新或取消；历史不可改回未来。consumed �
 
 ## 3. 创建、查询与修改
 
-唯一正常工具族：
+主理 AI 可使用以下日程工具。
 
-- `create_ai_schedule`：未来时间、summary、details，可选真实消息来源。
+- `create_ai_schedule`：创建未来日程，可附真实消息来源和 `recurrence` 重复规则。默认同步系统日历，仅在应用内提醒时传 `system_calendar=false`。
 - `list_ai_schedules`：时间范围、可选状态和稳定分页；返回轻量列表。
 - `get_ai_schedule`：按 ID 返回完整详情。
-- `update_ai_schedule`：同一未来计划调整时间或正文，保留 identity 与来源。
-- `cancel_ai_schedule`：取消未来 scheduled，保留历史事实。
+- `update_ai_schedule`：修改同一未来日程的时间、正文、重复规则或系统日历关联，保留日程 ID 与来源。
+- `cancel_ai_schedule`：取消未来日程，保留历史事实。取消重复系列的下一期会停止后续重复。
+- `remove_ai_schedule_calendar_events`：关闭所选期次、系列或当前主理 AI 全部日程的系统日历关联，并尝试移除对应系统事件。应用内日程保留。
 
-同一安排只创建一次；调整使用 update，不创建平行的 Self Wake。后续确有新行动机会时才创建新 identity，不能为后台调度迟到重排原事件。
+调整既有安排使用 `update_ai_schedule`。重复系列由日程在领取、过期或归并本期时推进下一期。日历权限、重复规则与未回复续轮见[主动伴随架构](./proactive-companion.md#3-日程与工具)。
 
 内容边界：summary 1～160 字、details 1～4000 字、sourceExcerpt 最长 2000 字、sourceMessageIds 最多 12 条。模型不能自造来源原文；Chat 的来源解析端口验证会话归属、消息身份和顺序并生成快照，Repository 信任这份 contract。
 
@@ -83,8 +84,8 @@ Alarm 只投递同一 keyed Worker。两个系统调度来源共用一个 gate�
 
 ## 6. 升级与验证
 
-迁移114 搬运旧 Self Wake 计划及历史：wakeId 保留为 scheduleId，owner、claim runId 与时间保留；superseded 转为 cancelled。旧工具授权迁入创建日程工具，已有新授权优先。旧 Chat 原文不改写，历史显示名仍可识别。
+当前升级入口校验 108 公开版库的结构，再按需补齐 AI 日程字段。若公开版基线检查发现旧 Self Wake 表，会在写入前拒绝升级。旧开发版的迁移 114 已退出当前升级链。系统日历字段升级后，既有日程默认仅在应用内生效。重复与续轮字段升级后，既有计划保持一次性，续轮默认关闭。
 
-原生旧单值 Alarm／Work／偏好投影清理一次；旧工具、Repository、执行入口与调度实现退休。之后不同时维护两套语义。
+原生升级仍会清理一次旧 Self Wake 的 Alarm、Work 和偏好镜像。旧 Chat 记录沿用历史触发类型与工具显示名。
 
-行为验证覆盖事务开关、状态机、旧计划迁移与回滚、暂停保留、重新开启不补跑、重复投递、取消和正常单聊复用。原生模块单测可验证 gate 与 Alarm identity；真实 Doze／OEM 回收／进程被杀及通知仍属于设备验收。
+行为验证覆盖事务开关、状态机、受支持旧库升级与失败回滚、固定重复、暂停恢复、重复投递、取消和正常单聊复用。原生单测覆盖投递门与 Alarm 标识。Doze、OEM 回收、进程被杀及通知需在设备上验证。

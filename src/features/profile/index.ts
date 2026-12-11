@@ -16,7 +16,7 @@ export {
 } from './composition';
 export { userProfileRepository } from './infrastructure/SQLiteUserProfileRepository';
 export { SELF_USER_PROFILE_ID, DEFAULT_USER_PROFILE } from './domain/UserProfile';
-export type { UpdateUserProfileInput, UserProfile } from './domain/UserProfile';
+export type { UserProfile } from './domain/UserProfile';
 export type { IUserProfileRepository } from './domain/UserProfileRepository';
 
 export { clearLegacyCachedWallpapers, loadWallpaperState, setGlobalWallpaper, setConversationWallpaper, removeConversationWallpaperInTransaction } from './application/WallpaperSettings';

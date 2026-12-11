@@ -67,6 +67,7 @@ export async function requestOutgoingCallDecision(params: {
     disableThinking: aiConfig.disableThinking,
     reasoningEffort: aiConfig.reasoningEffort,
     maxTokens: aiConfig.maxTokens,
+    maxTokensField: aiConfig.maxTokensField,
     systemPrompt: promptPack.systemPrompt,
   });
   const messages: ChatMessage[] = promptPack.modelMessages;

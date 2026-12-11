@@ -29,7 +29,7 @@ export interface McpExposureBundle {
 }
 
 const createNegotiatingMcpClient: McpClientFactory = async (url, knownProtocol, credentialRef) =>
-  new NegotiatingMcpClient({ url, knownProtocol, bearerToken: await resolveMcpBearerToken(credentialRef) });
+  new NegotiatingMcpClient({ url, knownProtocol, credentialRef, bearerToken: await resolveMcpBearerToken(credentialRef) });
 
 export interface HostRunMcpTools {
   /** task allowlist 中请求的全部具体 MCP 名称；Host 将这些名称从模型 task 中消费掉。 */

@@ -1,4 +1,4 @@
-import { Asset } from 'expo-asset';
+import { resolveBundledImageUri } from '@platform/device';
 import { getCurrentUserProfile } from '@features/profile';
 import { listAIAssistantSummaries, getAuxiliaryModelConfigById, listAuxiliaryModelConfigs, subscribeAuxiliaryModelsChanged } from '@features/assistants';
 import { resolveChatImageModelInput } from '@features/chat/composition';
@@ -39,8 +39,7 @@ export function configureAIImageTools(): void {
       if (owner.avatarMediaAssetId) return { status: 'found', mediaAssetId: owner.avatarMediaAssetId, label };
       if (owner.avatar) return { status: 'found', imageUri: owner.avatar, label };
       const asset = target === 'user_avatar' ? getDefaultUserAvatarAsset() : getDefaultAIAvatarAsset();
-      const bundled = await Asset.fromModule(asset).downloadAsync();
-      return { status: 'found', imageUri: bundled.localUri!, label };
+      return { status: 'found', imageUri: await resolveBundledImageUri(asset), label };
     },
     async view(input) {
       return resolveChatImageModelInput(input);

@@ -7,6 +7,7 @@ export interface AuxiliaryModelDraft {
   serviceConfigId: string;
   name: string; baseUrl: string; apiKey: string; model: string;
   tempInput: string; topPInput: string; maxTokens: string;
+  maxTokensField: AuxiliaryModelConfig['maxTokensField'];
   imageProvider: string;
 }
 export function getAuxiliaryModelDraft(data: AuxiliaryModelConfig | null): AuxiliaryModelDraft {
@@ -19,6 +20,7 @@ export function getAuxiliaryModelDraft(data: AuxiliaryModelConfig | null): Auxil
     apiKey: data?.apiKey ?? '', model: data?.model ?? '',
     tempInput: data?.temperature == null ? '' : String(data.temperature),
     topPInput: data?.topP == null ? '' : String(data.topP), maxTokens: data?.maxTokens == null ? '' : String(data.maxTokens),
+    maxTokensField: data?.maxTokensField ?? null,
   };
 }
 export function parseAuxiliaryModelDraft(kind: CapabilityKind, draft: AuxiliaryModelDraft, changed: (keyof AuxiliaryModelDraft)[]): DraftCommit<AuxiliaryModelDraft, UpdateAuxiliaryModelConfigInput> {
@@ -49,6 +51,9 @@ export function parseAuxiliaryModelDraft(kind: CapabilityKind, draft: AuxiliaryM
       const parsed = readDraftNumber(draft[key], key === 'tempInput' ? 'Temperature' : 'Top P', 0, key === 'tempInput' ? 2 : 1, true);
       if (parsed.error) { errors[key] = parsed.error; continue; }
       patch[key === 'tempInput' ? 'temperature' : 'topP'] = parsed.value;
+    } else if (key === 'maxTokensField') {
+      if (kind !== 'ocr' && kind !== 'summary') continue;
+      patch.maxTokensField = draft.maxTokensField;
     } else if (key === 'maxTokens') {
       if (kind === 'embedding') continue;
       if (kind === 'image_generation') { patch.maxTokens = null; accepted.push(key); continue; }

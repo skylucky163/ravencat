@@ -47,7 +47,7 @@ export async function resolveMcpFrozenToolDefinitions(
     if (!server.enabled || server.connectionStatus !== 'available' || !server.assistantIds.includes(input.assistantId)) {
       continue;
     }
-    const snapshot = parseMcpDiscoverySnapshot(server.toolSnapshotJson);
+    const snapshot = parseMcpDiscoverySnapshot(server);
     if (!snapshot) {
       continue;
     }

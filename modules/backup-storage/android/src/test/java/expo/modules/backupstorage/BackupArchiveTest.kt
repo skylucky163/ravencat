@@ -1,6 +1,7 @@
 package expo.modules.backupstorage
 
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
@@ -25,6 +26,7 @@ class BackupArchiveTest {
     sources: List<BackupArchiveSource> = paths.zip(contents).map { (path, bytes) ->
       BackupArchiveSource(path, null, bytes, bytes.size.toLong())
     },
+    omittedManifestField: String? = null,
   ): ByteArray {
     val entries = JSONArray()
     declaredPaths.zip(declaredSizes).forEach { (path, size) ->
@@ -34,11 +36,12 @@ class BackupArchiveTest {
       .put("backupFormatVersion", version).put("databaseContractVersion", contract)
       .put("sourcePlatform", "android").put("sourceAndroidApi", 33)
       .put("createdAt", "2026-10-06T00:00:00Z").put("appVersion", "2.0.0")
-      .put("entries", entries).toString().toByteArray()
+      .put("entries", entries)
+    if (omittedManifestField != null) manifest.remove(omittedManifestField)
     val header = JSONObject().put("formatVersion", version).put("cipher", "none")
       .toString().toByteArray()
     val output = temporary.newFile()
-    BackupArchive.write(output, header, manifest, sources)
+    BackupArchive.write(output, header, manifest.toString().toByteArray(), sources)
     return output.readBytes()
   }
 
@@ -64,6 +67,18 @@ class BackupArchiveTest {
     assertThrows(IllegalArgumentException::class.java) { extract(artifact(version = 1)) }
     assertThrows(IllegalArgumentException::class.java) { extract(artifact(contract = 0)) }
     assertThrows(IllegalArgumentException::class.java) { extract(artifact(contract = 2)) }
+  }
+
+  @Test fun rejectsMissingCreationMetadataBeforeExtractingFiles() {
+    for (field in listOf("createdAt", "appVersion")) {
+      val bytes = artifact(omittedManifestField = field)
+      val staging = temporary.newFolder()
+      val error = assertThrows(JSONException::class.java) {
+        BackupArchive.extract(bytes.inputStream(), staging, 1)
+      }
+      assertTrue(error.message.orEmpty().contains(field))
+      assertArrayEquals(emptyArray<String>(), staging.list())
+    }
   }
 
   @Test fun roundTripPreservesLargeDiagnosticsInStableSettings() {

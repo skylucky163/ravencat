@@ -6,22 +6,18 @@ import android.content.Intent
 
 /**
  * 通知 response 记录的唯一入口：构造 response、先落 durable pending 队列、再尝试内存交付。
- * 由 NotificationActionReceiver（广播路径）与 IncomingCallActivity（直接 Activity 路径）共用，
- * 避免来电壳复制第二份 response 构造/入队逻辑。
+ * 由通知打开入口、无界面动作与前台来电通知共用。
  *
  * 核心原则：native action 不得只依赖一次内存事件交付；前台 observer 在线时交付成功才出队，
  * 否则 pending 队列保留到 Host 下次启动/恢复消费。
  */
 internal object NotificationResponseDispatcher {
   /** 从携带通知 payload 的 Intent 构造 response；缺少 type/notificationId 时返回 null。 */
-  fun buildResponse(intent: Intent, notificationActionOverride: String? = null): Map<String, Any?>? {
+  fun buildResponse(intent: Intent): Map<String, Any?>? {
     val type = intent.getStringExtra("type")?.trim().orEmpty()
     val notificationId = intent.getStringExtra("notificationId")?.trim().orEmpty()
     if (type.isEmpty() || notificationId.isEmpty()) return null
-    // 渲染来电壳的 intent action 是 open；壳内按钮必须显式覆盖为自己的 action，
-    // 否则 Host 会把接听/拒绝误当作 open（不执行 acceptCall/rejectCall）。
-    val notificationAction = notificationActionOverride
-      ?: intent.getStringExtra("notificationAction") ?: "open"
+    val notificationAction = intent.getStringExtra("notificationAction") ?: "open"
 
     val response = mutableMapOf<String, Any?>(
       "type" to type,
@@ -53,7 +49,7 @@ internal object NotificationResponseDispatcher {
   }
 
   /**
-   * open/accept：先落 pending 队列保证冷启动可消费，JS observer 已在线则同步交付并出队。
+   * 打开动作先落 pending 队列保证冷启动可消费，JS observer 已在线则同步交付并出队。
    * 是否把用户带回 App 由调用方决定（Receiver 的 trampoline 已由直接 Activity PendingIntent 取代）。
    */
   fun recordForApp(context: Context, response: Map<String, Any?>) {

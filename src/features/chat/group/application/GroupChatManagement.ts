@@ -28,6 +28,7 @@ export interface CreateGroupChatParams {
     temperature?: number | null;
     topP?: number | null;
     maxTokens?: number | null;
+    maxTokensField?: import('@platform/ai').MaxTokensField | null;
   };
 }
 
@@ -257,6 +258,7 @@ export async function createGroupChat(
       temperature: params.admin.temperature,
       topP: params.admin.topP,
       maxTokens: params.admin.maxTokens,
+      maxTokensField: params.admin.maxTokensField,
       contextMessageCount: 20,
     },
     members: selectedAssistants.map((assistant, index) => ({

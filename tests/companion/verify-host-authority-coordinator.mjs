@@ -253,6 +253,7 @@ relationshipRemovedHandler = async (aiId, reason) => {
 const headlessSchedule = loadTypeScriptModule(
   'src/features/companion/application/RunHeadlessAISchedule.ts',
   {
+    '@platform/ai': loadTypeScriptModule('src/platform/ai/errorMapping.ts'),
     '@features/assistants': {
       runAsCurrentHostAuthority: assistantManagement.runAsCurrentHostAuthority,
     },

@@ -98,6 +98,9 @@ export async function execute(
     return { success: true, message: `点赞成功。momentId: ${momentId}`, data: { action: 'liked', momentId } };
   } catch (error) {
     throwIfAbortSignalAborted(context.abortSignal);
+    if (error instanceof MomentDomainError && error.code === 'moment_contact_blocked') {
+      return { success: false, error: error.message };
+    }
     if (error instanceof MomentDomainError && error.code === 'moment_not_visible') {
       return { success: false, error: '未找到该时刻' };
     }

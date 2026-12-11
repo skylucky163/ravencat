@@ -1330,9 +1330,18 @@ try {
 // 16. 向量批次查询与空索引重建：真实联表必须返回 Sticker 自身的字段
 // ---------------------------------------------------------------------------
 const embeddingsModule = await loader.load('src/features/stickers/application/StickerEmbeddings.ts');
+const processingModule = await loader.load('src/features/stickers/application/StickerProcessing.ts');
 const indexing = createStickerHarness({ maxEmbeddingBatchSize: 10 });
 indexing.activate();
 await systemModelsModule.setStickerEmbeddingModel(EMBEDDING_MODEL_ID);
+
+async function assertPublishedStickerIndex(expectedReadyCount) {
+  const progress = await processingModule.getStickerProcessingProgress();
+  const ready = progress.items.filter(item => item.sticker.annotationStatus === 'ready');
+  assert.equal(progress.embeddingPublished, true);
+  assert.equal(ready.length, expectedReadyCount);
+  assert.ok(ready.every(item => item.vectorStatus === 'ready'), '已发布索引必须覆盖全部 ready 表情的当前语义版本');
+}
 
 const indexContext = {
   modelConfigId: EMBEDDING_MODEL_ID,
@@ -1401,21 +1410,13 @@ const indexRequestsBefore = indexing.embeddingRequests.calls;
 assert.deepEqual(await embeddingsModule.generateStickerEmbeddingBatch(), { embeddedCount: 0 }, '新选择的模型不得自动批量重建');
 assert.equal(indexing.embeddingRequests.calls, indexRequestsBefore);
 await embeddingsModule.rebuildStickerEmbeddingIndex();
-assert.deepEqual(
-  await embeddingsModule.getStickerEmbeddingIndexStatus(),
-  { readyStickers: 6, validEmbeddings: 6, pendingEmbeddings: 0 },
-  '重建整批成功后才发布全部索引',
-);
+await assertPublishedStickerIndex(6);
 assert.deepEqual(
   await embeddingsModule.generateStickerEmbeddingBatch(),
   { embeddedCount: 0 },
   '完整发布后不重复请求模型',
 );
-assert.deepEqual(
-  await embeddingsModule.getStickerEmbeddingIndexStatus(),
-  { readyStickers: 6, validEmbeddings: 6, pendingEmbeddings: 0 },
-  '新向量必须匹配当前模型指纹和 Sticker 语义版本',
-);
+await assertPublishedStickerIndex(6);
 assert.deepEqual(await embeddingsModule.generateStickerEmbeddingBatch(), { embeddedCount: 0 });
 assert.equal(indexing.embeddingRequests.calls, 1, '索引齐全后不应再调用向量模型');
 // 待建数量超过服务上限时，默认 worker 批次仍应持续补齐，而不是反复发送被拒绝的大请求。
@@ -1436,7 +1437,7 @@ while (embeddedTotal < 15) {
   embeddedTotal += result.embeddedCount;
 }
 assert.equal(embeddedTotal, 15);
-assert.equal((await embeddingsModule.getStickerEmbeddingIndexStatus()).pendingEmbeddings, 0);
+await assertPublishedStickerIndex(21);
 
 // 整批发布的失败不会暴露半套新索引，也不会先删除旧向量。
 const storedVectors = () => indexing.db.prepare('SELECT * FROM sticker_embeddings ORDER BY sticker_id, model_config_id').all();
@@ -1493,7 +1494,6 @@ assert.ok(storedVectors().every(row => row.model_config_id === EMBEDDING_MODEL_A
 indexing.db.close();
 
 // 处理进度覆盖完整用户库；识别和向量失败由用户显式恢复。
-const processingModule = await loader.load('src/features/stickers/application/StickerProcessing.ts');
 const processingSignals = await loader.load('src/features/stickers/application/StickerProcessingSignal.ts');
 const progressHarness = createStickerHarness();
 progressHarness.activate();

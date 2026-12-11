@@ -127,12 +127,11 @@ for (const removedPublicSymbol of [
   'CreateGroupChatRecordInput',
   'CreateGroupSpeechPlanInput',
   'CreateGroupSpeechTaskInput',
-  'getChatDatabaseInfo',
 ]) {
   assert.equal(
     publicApiExports.has(removedPublicSymbol),
     false,
-    `普通 Chat facade 不得暴露仓储 DTO 或数据库诊断入口：${removedPublicSymbol}`,
+    `普通 Chat facade 不得暴露仓储 DTO：${removedPublicSymbol}`,
   );
 }
 const chatApplicationRoot = path.join(repoRoot, 'src', 'features', 'chat', 'application');
@@ -246,11 +245,6 @@ assert.match(
 );
 assert.match(
   hostSource,
-  /notificationAction === 'accept'[\s\S]*await acceptCall\(payload\.callId\)[\s\S]*pathname !== `\/calls\/\$\{payload\.callId\}`/,
-  '通知接听动作必须先完成接听，再进入通话路由'
-);
-assert.match(
-  hostSource,
   /!notificationResponsesReady[\s\S]*pendingNotificationNavigationRef\.current[\s\S]*processingExternalNavigationRef\.current/,
   '恢复活动通话前必须先消费通知动作，避免闪现待接听中间态'
 );
@@ -262,132 +256,6 @@ assert.match(
   '通话页不得使用会露出透明底层的淡入淡出 Modal'
 );
 
-const nativeIncomingCallActivitySource = read(
-  'modules/kimiphone-notifications/android/src/main/java/expo/modules/kimiphonenotifications/IncomingCallActivity.kt'
-);
-// 渲染来电壳的 intent action 是 open（FSI/通知本体点开）；壳内接听/拒绝按钮必须显式
-// 覆盖为自己的 action，否则 Host 会把接听/拒绝误当 open——不执行 acceptCall/rejectCall，
-// RN 侧 incoming ringing 被 route guard 退出，表现为“接听后直接退出、拒接不生效”。
-assert.match(
-  nativeIncomingCallActivitySource,
-  /handleAccept[\s\S]*buildResponse\(intent, "accept"\)/,
-  '来电壳接听按钮必须显式记录 accept action，不得复用 open intent 的 action'
-);
-assert.match(
-  nativeIncomingCallActivitySource,
-  /handleReject[\s\S]*buildResponse\(intent, "reject"\)/,
-  '来电壳拒绝按钮必须显式记录 reject action，不得复用 open intent 的 action'
-);
-// vivo 等 OEM 的自定义锁屏会盖在 showWhenLocked Activity 之上（表现为“屏被唤亮但看不到来电 UI”）。
-// requestDismissKeyguard 在非安全锁屏下直接解除 keyguard，是来电/闹钟类应用的标准用法；
-// 安全锁（PIN/指纹）不受影响，仍由系统决定。
-assert.match(
-  nativeIncomingCallActivitySource,
-  /KeyguardManager[\s\S]*requestDismissKeyguard/,
-  '来电壳必须通过 KeyguardManager.requestDismissKeyguard 解除非安全锁屏，避免被 OEM 自定义锁屏盖住'
-);
-const nativeIncomingCallPublisherSource = read(
-  'modules/kimiphone-notifications/android/src/main/java/expo/modules/kimiphonenotifications/NotificationPublisher.kt'
-);
-assert.match(
-  nativeIncomingCallPublisherSource,
-  /NotificationCompat\.CallStyle\.forIncomingCall/,
-  '来电通知必须使用 Android CallStyle'
-);
-assert.match(
-  nativeIncomingCallPublisherSource,
-  /IncomingCallActivity::class\.java[\s\S]*PendingIntent\.getActivity\(/,
-  '来电 open/accept 必须直连 IncomingCallActivity，不得经 BroadcastReceiver trampoline'
-);
-// 全屏权限关闭时的 CallStyle 发布行为由 IncomingCallPresentationTest 验证，
-// 不以源码写法要求移除 Android 14 发布所需的 fullScreenIntent。
-assert.match(
-  nativeIncomingCallPublisherSource,
-  /recordDiagnostics\(\s*context, INCOMING_CALL_DIAGNOSTICS_SCOPE[\s\S]*fullScreenIntentAllowed = fullScreenIntentAllowed/,
-  '来电发布必须记录 FSI/渠道/通知开关的发布时刻快照'
-);
-
-const nativeNotificationModuleSource = read(
-  'modules/kimiphone-notifications/android/src/main/java/expo/modules/kimiphonenotifications/KimiPhoneNotificationsModule.kt'
-);
-assert.match(
-  nativeNotificationModuleSource,
-  /openFullScreenIntentSettings[\s\S]*ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT/,
-  '必须提供显式用户触发的 FSI 系统授权页入口'
-);
-assert.match(
-  nativeNotificationModuleSource,
-  /SDK_INT < 34[\s\S]*return@AsyncFunction false/,
-  'API < 34 没有 FSI 系统授权页，入口必须显式返回 false'
-);
-// P1 锁屏来电排障：必须提供显式用户触发的来电 Channel 系统设置入口，
-// 直达 INCOMING_CALL_CHANNEL_ID 页面，不得更换 Channel ID 强制重置用户配置。
-assert.match(
-  nativeNotificationModuleSource,
-  /openIncomingCallNotificationSettings[\s\S]*ACTION_CHANNEL_NOTIFICATION_SETTINGS[\s\S]*EXTRA_APP_PACKAGE[\s\S]*EXTRA_CHANNEL_ID[\s\S]*INCOMING_CALL_CHANNEL_ID/,
-  '必须提供显式用户触发的来电 Channel 系统通知设置入口'
-);
-// P1 锁屏来电排障：来电发布必须记录实际 Channel 锁屏可见性的发布时刻快照，
-// 与 importance / FSI / 通知开关联排，用于区分 FSI 失败与 OEM 锁屏通知被关闭。
-assert.match(
-  nativeIncomingCallPublisherSource,
-  /lockscreenVisibility\([\s\S]*INCOMING_CALL_CHANNEL_ID[\s\S]*incomingCallChannelLockscreenVisibility = callChannelLockscreenVisibility/,
-  '来电发布必须记录实际 Channel 锁屏可见性的发布时刻快照'
-);
-const nativeNotificationStateStoreSource = read(
-  'modules/kimiphone-notifications/android/src/main/java/expo/modules/kimiphonenotifications/NotificationStateStore.kt'
-);
-assert.match(
-  nativeNotificationStateStoreSource,
-  /callChannelLockscreenVisibility[\s\S]*lastNotificationIncomingCallChannelLockscreenVisibility/,
-  '来电诊断必须可读回实际 Channel 锁屏可见性快照'
-);
-const nativeNotificationTsSource = read(
-  'modules/kimiphone-notifications/src/KimiPhoneNotificationsModule.ts'
-);
-assert.match(
-  nativeNotificationTsSource,
-  /incomingCallChannelLockscreenVisibility/,
-  'TS 通知类型必须暴露来电 Channel 锁屏可见性'
-);
-assert.match(
-  nativeNotificationTsSource,
-  /openIncomingCallNotificationSettings/,
-  'TS 通知模块必须暴露来电 Channel 系统设置入口'
-);
-// 来电 Channel 创建时必须显式声明锁屏可见性 PUBLIC（只影响新创建；
-// 已有用户的 Channel 由系统设置页决定，诊断读实际值）。
-const nativeChannelRegistrySource = read(
-  'modules/kimiphone-notifications/android/src/main/java/expo/modules/kimiphonenotifications/NotificationChannelRegistry.kt'
-);
-assert.match(
-  nativeChannelRegistrySource,
-  /INCOMING_CALL_CHANNEL_ID,[\s\S]*?setLockscreenVisibility\(Notification\.VISIBILITY_PUBLIC\)/,
-  '来电 Channel 必须显式声明锁屏可见性 VISIBILITY_PUBLIC'
-);
-// 来电排障诊断由 Calls 固定读取 incoming-call scope；Companion 不重复持有来电通知能力。
-const callNotificationFacadeSource = read(
-  'src/features/calls/application/CallNotificationFacade.ts'
-);
-assert.match(
-  callNotificationFacadeSource,
-  /INCOMING_CALL_NOTIFICATION_SCOPE = 'incoming-call'[\s\S]*getNotificationDiagnostics\(INCOMING_CALL_NOTIFICATION_SCOPE\)/,
-  'Calls 必须固定读取 incoming-call scope 的来电诊断'
-);
-
-const nativeIncomingCallManifestSource = read(
-  'modules/kimiphone-notifications/android/src/main/AndroidManifest.xml'
-);
-assert.match(
-  nativeIncomingCallManifestSource,
-  /USE_FULL_SCREEN_INTENT/,
-  'Manifest 缺少 full-screen intent 权限声明'
-);
-assert.match(
-  nativeIncomingCallManifestSource,
-  /IncomingCallActivity[\s\S]*showWhenLocked="true"[\s\S]*turnScreenOn="true"/,
-  'IncomingCallActivity 必须声明锁屏展示与亮屏能力'
-);
 const tabsLayoutSource = read('src/app/(tabs)/_layout.tsx');
 assert.match(
   tabsLayoutSource,

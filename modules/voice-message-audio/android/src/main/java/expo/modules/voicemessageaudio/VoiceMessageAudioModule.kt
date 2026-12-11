@@ -23,14 +23,20 @@ import kotlin.math.max
 
 private class VoiceMessageAudioException(message: String) : CodedException(message)
 
+private class RecordingSession(
+  val id: String,
+  val recorder: AudioRecord,
+  val source: File,
+  val sampleRate: Int
+) {
+  @Volatile var running = true
+  lateinit var thread: Thread
+  var recordedBytes = 0L
+  var failure: Exception? = null
+}
+
 class VoiceMessageAudioModule : Module() {
-  @Volatile private var recording = false
-  private var recordingSessionId: String? = null
-  private var recorder: AudioRecord? = null
-  private var recordingThread: Thread? = null
-  private var pcmFile: File? = null
-  private var recordingSampleRate = 16_000
-  private var recordedBytes = 0L
+  private var recordingSession: RecordingSession? = null
 
   private var player: MediaPlayer? = null
   private var playbackId: String? = null
@@ -39,7 +45,7 @@ class VoiceMessageAudioModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("VoiceMessageAudio")
     Events(
-      "onRecordingChunk", "onRecordingError", "onPlaybackStarted",
+      "onRecordingChunk", "onPlaybackStarted",
       "onPlaybackProgress", "onPlaybackEnded", "onPlaybackError"
     )
 
@@ -105,14 +111,14 @@ class VoiceMessageAudioModule : Module() {
       val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
       // 录音/播放都由本 module 持有；先终止 producer/consumer，再删除专属 cache，
       // 避免 reset 与仍在写入的 PCM 文件竞态，也不触碰其他 cache 或外部 URI。
-      recordingSessionId?.let { stopRecording(it, true) }
+      recordingSession?.let { stopRecording(it.id, true) }
       releasePlayer()
       File(context.cacheDir, "voice-message").deleteRecursively()
       null
     }.runOnQueue(Queues.DEFAULT)
 
     OnDestroy {
-      recordingSessionId?.let { runCatching { stopRecording(it, true) } }
+      recordingSession?.let { runCatching { stopRecording(it.id, true) } }
       releasePlayer()
     }
   }
@@ -121,7 +127,7 @@ class VoiceMessageAudioModule : Module() {
     if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
       throw VoiceMessageAudioException("Microphone permission is required")
     }
-    if (recording) throw VoiceMessageAudioException("A voice recording is already active")
+    if (recordingSession != null) throw VoiceMessageAudioException("A voice recording is already active")
 
     val minBuffer = AudioRecord.getMinBufferSize(
       sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
@@ -153,87 +159,74 @@ class VoiceMessageAudioModule : Module() {
       throw VoiceMessageAudioException(error.message ?: "Unable to start voice recording")
     }
 
-    recording = true
-    recordingSessionId = sessionId
-    recorder = newRecorder
-    pcmFile = target
-    recordingSampleRate = sampleRate
-    recordedBytes = 0
-    recordingThread = Thread {
+    val session = RecordingSession(sessionId, newRecorder, target, sampleRate)
+    session.thread = Thread {
       val buffer = ByteArray(chunkSize)
       var chunkIndex = 0
       try {
-        while (recording && recordingSessionId == sessionId) {
-          val read = newRecorder.read(buffer, 0, buffer.size)
-          if (read <= 0) throw VoiceMessageAudioException("Android AudioRecord read failed: $read")
-          output.write(buffer, 0, read)
-          recordedBytes += read
-          sendEvent("onRecordingChunk", mapOf(
-            "sessionId" to sessionId,
-            "base64" to Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP),
-            "sampleRate" to sampleRate,
-            "channels" to 1,
-            "bytesPerSample" to 2,
-            "chunkIndex" to chunkIndex++
-          ))
+        output.use {
+          while (session.running) {
+            val read = newRecorder.read(buffer, 0, buffer.size)
+            // 主动停止可唤醒阻塞读取并返回 0；负数仍表示真实的采集错误。
+            if (read == 0 && !session.running) break
+            if (read <= 0) throw VoiceMessageAudioException("Android AudioRecord read failed: $read")
+            output.write(buffer, 0, read)
+            session.recordedBytes += read
+            sendEvent("onRecordingChunk", mapOf(
+              "sessionId" to sessionId,
+              "base64" to Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP),
+              "sampleRate" to sampleRate,
+              "channels" to 1,
+              "bytesPerSample" to 2,
+              "chunkIndex" to chunkIndex++
+            ))
+          }
         }
       } catch (error: Exception) {
-        if (recordingSessionId == sessionId) {
-          sendEvent("onRecordingError", mapOf(
-            "sessionId" to sessionId,
-            "message" to (error.message ?: "Voice recording failed")
-          ))
-        }
-      } finally {
-        output.close()
+        session.failure = error
       }
-    }.apply { name = "VoiceMessageRecorder"; isDaemon = true; start() }
+    }.apply { name = "VoiceMessageRecorder"; isDaemon = true }
+    recordingSession = session
+    session.thread.start()
   }
 
   private fun stopRecording(sessionId: String, cancel: Boolean): Map<String, Any?>? {
-    if (recordingSessionId != sessionId) throw VoiceMessageAudioException("Recording session is not active")
-    // 先翻转标志并 join 录音线程，确保线程不会再向本 session 追加 PCM/chunk；
-    // 之后才允许回收 recorder。这段是 native stop barrier 的前半段。
-    recording = false
-    val activeRecorder = recorder
-    recorder = null
-    runCatching { activeRecorder?.stop() }
-    recordingThread?.join(1_000)
-    recordingThread = null
-    activeRecorder?.release()
+    val session = recordingSession
+    if (session?.id != sessionId) throw VoiceMessageAudioException("Recording session is not active")
+    val source = session.source
 
-    // source 可能为 null（例如 startRecording 之后极早失败）；无论如何都要把
-    // session state 收口到合法终态，否则后续 session 会被永久阻塞。
-    val source = pcmFile
-    pcmFile = null
-    recordingSessionId = null
-
-    if (source == null) {
-      if (cancel) return null
-      throw VoiceMessageAudioException("Recording file is unavailable")
-    }
-    if (cancel) {
-      source.delete()
-      return null
-    }
-
-    val wavFile = File(source.parentFile, "$sessionId.wav")
     try {
-      writeWav(source, wavFile, recordingSampleRate, recordedBytes)
-    } catch (error: Exception) {
-      // WAV materialization 失败：source PCM 与可能写坏的 partial WAV 都不允许残留。
-      wavFile.delete()
+      session.running = false
+      val stopFailure = runCatching { session.recorder.stop() }.exceptionOrNull()
+      try {
+        session.thread.join(1_000)
+      } finally {
+        recordingSession = null
+        session.recorder.release()
+      }
+      if (cancel) return null
+
+      // 录音线程退出后才能读取采集结果。以同一次停止调用交付文件或错误，避免跨桥事件与返回值竞态。
+      if (session.thread.isAlive) throw VoiceMessageAudioException("Voice recording did not stop")
+      (session.failure ?: stopFailure)?.let {
+        throw VoiceMessageAudioException(it.message ?: "Voice recording failed")
+      }
+
+      val wavFile = File(source.parentFile, "$sessionId.wav")
+      try {
+        writeWav(source, wavFile, session.sampleRate, session.recordedBytes)
+      } catch (error: Exception) {
+        throw VoiceMessageAudioException(error.message ?: "Unable to finalize voice recording")
+      }
+      return mapOf(
+        "sessionId" to sessionId,
+        "uri" to Uri.fromFile(wavFile).toString(),
+        "mimeType" to "audio/wav",
+        "durationMs" to session.recordedBytes * 1_000L / (session.sampleRate * 2L)
+      )
+    } finally {
       source.delete()
-      throw VoiceMessageAudioException(error.message ?: "Unable to finalize voice recording")
     }
-    source.delete()
-    val durationMs = recordedBytes * 1_000L / (recordingSampleRate * 2L)
-    return mapOf(
-      "sessionId" to sessionId,
-      "uri" to Uri.fromFile(wavFile).toString(),
-      "mimeType" to "audio/wav",
-      "durationMs" to durationMs
-    )
   }
 
   private fun writeWav(source: File, target: File, sampleRate: Int, dataSize: Long) {

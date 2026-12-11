@@ -15,7 +15,7 @@ export const TAB_BAR_SPRING = { damping: 23, stiffness: 260, mass: 0.85 };
 export interface BottomTabBarVariantProps {
   activeTab: string;
   onTabChange: (tabId: string) => void;
-  unreadCount?: number;
+  badgeCounts: Partial<Record<Tab['id'], number>>;
 }
 export const TABS = [
   { id: 'ai', iconName: 'chatbubble', label: '消息' },
@@ -65,12 +65,12 @@ function useGlyphOpacity(visible: boolean) {
 }
 
 /** 图标跟随同一个球体，交叉淡入只替换内容，不再让四个图标各自跳向空中。 */
-export function ActiveTabGlyph({ activeTab, unreadCount, color }: {
-  activeTab: string; unreadCount: number; color: string;
+export function ActiveTabGlyph({ activeTab, badgeCounts, color }: {
+  activeTab: string; badgeCounts: BottomTabBarVariantProps['badgeCounts']; color: string;
 }) {
   return TABS.map(tab => (
     <BallGlyph key={tab.id} tab={tab} active={tab.id === activeTab} color={color}
-      badgeCount={tab.id === 'ai' ? unreadCount : 0} />
+      badgeCount={badgeCounts[tab.id] ?? 0} />
   ));
 }
 function BallGlyph({ tab, active, color, badgeCount }: {
@@ -84,22 +84,22 @@ function BallGlyph({ tab, active, color, badgeCount }: {
   );
 }
 
-export function TabBarItems({ activeTab, onTabChange, unreadCount = 0, height, headroom }: BottomTabBarVariantProps & {
+export function TabBarItems({ activeTab, onTabChange, badgeCounts, height, headroom }: BottomTabBarVariantProps & {
   height: number; headroom: number;
 }) {
   return (
     <View pointerEvents="box-none" style={[styles.items, { height }]} role="tablist">
-      {TABS.map(tab => (
+      {TABS.map(tab => {
+        const badgeCount = badgeCounts[tab.id] ?? 0;
         // 凸起空间只属于选中项；未选中项上方的透明留白让触摸回到页面。
-        <View key={tab.id} pointerEvents="box-none"
+        return <View key={tab.id} pointerEvents="box-none"
           style={{ flex: 1, paddingTop: activeTab === tab.id ? 0 : headroom }}>
           <TabBarButton tab={tab} active={activeTab === tab.id}
-            onPress={() => onTabChange(tab.id)} badgeCount={tab.id === 'ai' ? unreadCount : 0}>
-            <InactiveTabGlyph tab={tab} active={activeTab === tab.id}
-              badgeCount={tab.id === 'ai' ? unreadCount : 0} />
+            onPress={() => onTabChange(tab.id)} badgeCount={badgeCount}>
+            <InactiveTabGlyph tab={tab} active={activeTab === tab.id} badgeCount={badgeCount} />
           </TabBarButton>
-        </View>
-      ))}
+        </View>;
+      })}
     </View>
   );
 }

@@ -1,12 +1,30 @@
-/** 暴露 OCR 等 Chat 回复内部模型任务的提示词元数据。 */
+/** 暴露 Chat 回复任务的提示词元数据。 */
 
 import type { PromptDefinitionDescriptor } from '@shared/prompt';
 import {
+  CHAT_REPLY_DECLINE_OUTPUT_CONTRACT,
   VISION_OCR_OUTPUT_CONTRACT,
   VISION_OCR_SYSTEM_PROMPT,
 } from './ReplyTaskPromptBlocks';
 
 export const REPLY_TASK_PROMPT_DEFINITIONS = [
+  {
+    id: 'output.chat_reply_decline',
+    version: 2,
+    name: '选择不回复',
+    description: '单聊模型可用专用标记与一句内部理由表达本轮沉默。',
+    owner: 'chat',
+    category: 'output',
+    supportedScenarios: ['chat.private_reply', 'ledger.reply'],
+    defaultSlot: 'output_contract',
+    placement: 'system',
+    protection: 'locked',
+    protectionReason: '控制标记由 Chat 解析并提交为回合结果。',
+    contentKind: 'static',
+    content: CHAT_REPLY_DECLINE_OUTPUT_CONTRACT,
+    defaultContent: CHAT_REPLY_DECLINE_OUTPUT_CONTRACT,
+    sourcePath: 'src/features/chat/reply/application/ReplyTaskPromptBlocks.ts',
+  },
   {
     id: 'internal.vision_ocr',
     version: 3,

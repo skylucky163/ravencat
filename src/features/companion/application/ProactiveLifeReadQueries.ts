@@ -14,6 +14,10 @@ export type ProactiveLifeCalendarItem =
   | { kind: 'running'; item: ProactiveLifeRunningItem }
   | { kind: 'history'; item: ProactiveLifeHistoryItem };
 
+export function getProactiveLifeScheduleDetail(input: { scheduleId: string; ownerAIId: string }) {
+  return getCompanionRuntimeDependencies().repositories.proactiveLife.getScheduleDetail(input);
+}
+
 export async function loadProactiveLifeCalendar(input: ProactiveLifeCalendarQuery) {
   assertQuery(input);
   if (input.days.length === 0 || input.days.length > 15) throw new Error('日历只读取最多十五个可见日期');
@@ -23,6 +27,7 @@ export async function loadProactiveLifeCalendar(input: ProactiveLifeCalendarQuer
 
 export async function listProactiveLifeDay(input: ProactiveLifeDayQuery) {
   assertQuery(input);
+  if (input.limit > 100) throw new Error('日历分页大小最多为 100');
   const page = await getCompanionRuntimeDependencies().repositories.proactiveLife.listDay(input);
   return { ...page, items: await attachEvidence(page.items) };
 }
@@ -46,5 +51,5 @@ async function attachEvidence(records: ProactiveLifeCalendarRecord[]): Promise<P
 
 function assertQuery(input: ProactiveLifeDayQuery) {
   if (!input.ownerAIId || !Number.isFinite(Date.parse(input.now))) throw new Error('日历查询缺少主理 AI 或有效时间');
-  if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100) throw new Error('日历分页大小必须为 1～100');
+  if (!Number.isSafeInteger(input.limit) || input.limit < 1) throw new Error('日历读取数量必须为正整数');
 }

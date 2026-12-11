@@ -324,7 +324,7 @@ export function ChatRouterProvider({
     preloadFreshnessSnapshotRef.current = freshness.snapshot;
 
     // 明细事实变过的会话，其 timeline cache 无法证明仍然 fresh：显式判 invalid，
-    // 让接下来的 preloadSessionTimeline 必须回 DB 读最新窗口。
+    // 让下一次预热读取最新窗口。
     for (const candidate of freshness.changedCandidates) {
       clearSessionTimelineCache(candidate.sessionId);
     }
@@ -451,13 +451,12 @@ export function ChatRouterProvider({
   }, [loadGroups]);
 
   const openSubScreen = useCallback((screen: ChatSubScreen) => {
-    const aiId = state.currentAI?.id;
+    const aiId = currentAI?.id;
     if (!aiId) {
       return;
     }
-    state.setCurrentSubScreen(screen);
     onOpenSubScreen(aiId, screen);
-  }, [onOpenSubScreen, state]);
+  }, [currentAI?.id, onOpenSubScreen]);
 
   const value = useMemo<ChatRouterContextValue>(() => ({
     state,

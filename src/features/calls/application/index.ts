@@ -12,7 +12,6 @@ export {
 
 export {
   getIncomingCallDiagnostics,
-  openFullScreenIntentSettings,
   openIncomingCallNotificationSettings,
 } from './CallNotificationFacade';
 export type { IncomingCallDiagnostics } from './CallNotificationFacade';

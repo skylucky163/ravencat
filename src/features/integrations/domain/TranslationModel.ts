@@ -31,6 +31,7 @@ export interface TranslationModelConfig {
   temperature: number | null;
   topP: number | null;
   maxTokens: number | null;
+  maxTokensField?: import('@platform/ai').MaxTokensField | null;
 }
 
 export function readTranslationMetadata(json: string): TranslationMetadata {

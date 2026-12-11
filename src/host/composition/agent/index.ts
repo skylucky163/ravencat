@@ -2,8 +2,6 @@
 export {
   createAgentToolRegistry,
   buildToolsDescription,
-  getAllToolDefinitions,
-  getAuthorizedToolDefinitionsForAI,
   getRuntimeAllowedToolNamesForAI,
   getToolPermissionDescriptors,
   resolveAllowedToolNames,
@@ -16,7 +14,6 @@ export {
 export {
   cancelActiveHostAgentRunsForReset,
   resumeHostAgentRunsAfterReset,
-  cancelHostAgentRun,
   runHostAgent,
 } from './HostAgentRunAssembly';
 export { LegacyAgentToolAdapter, convertLegacyToolResult } from './LegacyAgentToolAdapter';

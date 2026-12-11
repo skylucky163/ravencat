@@ -1,4 +1,5 @@
 /** 定义 Provider 无关的单轮模型事件、工具调用和历史片段。 */
+import type { ModelImageInput } from '@shared/aiTools';
 import type { OpenAIReasoningReplay } from '../types';
 
 export type ModelFinishReason =
@@ -37,7 +38,7 @@ export interface ModelToolResultHistoryItem {
   toolCallId: string;
   name: string;
   content: string;
-  images?: { url: string }[];
+  images?: ModelImageInput[];
 }
 
 export type ModelHistoryItem = ModelAssistantHistoryItem | ModelToolResultHistoryItem;

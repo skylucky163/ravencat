@@ -14,12 +14,8 @@ export type {
 } from './BaseAIClientAgentModelGateway';
 export type {
   AgentRuntimeRequest,
-  AgentRuntimeCancelRequest,
 } from './AgentRuntime';
 export type {
-  AgentBeforeComplete,
-  AgentBeforeCompleteContext,
-  AgentBeforeCompleteDecision,
   AgentModelTurnRequest,
   AgentRunModelGateway,
 } from './AgentRunLoop';

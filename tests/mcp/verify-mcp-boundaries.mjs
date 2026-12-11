@@ -182,7 +182,6 @@ const grantRuntime = {
     listEnabledByServer: async () => [staleGrant],
     upsert: async (input) => {
       savedGrantInput = input;
-      return input;
     },
   },
 };
@@ -252,6 +251,7 @@ const successfulConnectionRuntime = {
         url: 'https://mcp.example/mcp',
         enabled: true,
         connectionStatus: 'available',
+        toolSnapshotJson: input.toolSnapshotJson,
       };
     },
     recordConnectionFailure: async () => {
@@ -277,8 +277,8 @@ const { testMcpServerConnection } = loadTypeScriptModule(
   {
     './ResolveMcpBearerToken': { resolveMcpBearerToken: async () => undefined },
     '@platform/mcp': {
+      beginMcpConnectionObservation: () => () => undefined,
       assertNoMcpInternalNameCollision: () => undefined,
-      findMcpNamespaceConflict: () => null,
       isMcpClientError: () => false,
       standardizeMcpTool: (serverId, tool) => ({
         remoteName: tool.name,
@@ -300,7 +300,11 @@ const { testMcpServerConnection } = loadTypeScriptModule(
   },
 );
 const successfulConnection = await testMcpServerConnection('server-connection', 'modern');
-assert.equal(successfulConnection.tools.length, 24);
+assert.equal(successfulConnection.connectionStatus, 'available');
+const successfulSnapshot = JSON.parse(successfulConnection.toolSnapshotJson);
+assert.deepEqual(successfulSnapshot.serverInfo, { name: 'test-server', version: '1.0.0' });
+assert.equal(successfulSnapshot.tools.length, 24);
+assert.deepEqual(successfulSnapshot.tools[0].inputSchema, discoveredTools[0].inputSchema);
 assert.equal(connectionStateUpdates, 0, '成功连接不得再通过第二次失败写入暴露中间态');
 assert.equal(connectionCommitInput.id, 'server-connection');
 assert.equal(connectionCommitInput.lastNegotiatedProtocolVersion, '2026-07-28');
@@ -337,8 +341,8 @@ const failedConnectionModule = loadTypeScriptModule(
   {
     './ResolveMcpBearerToken': { resolveMcpBearerToken: async () => undefined },
     '@platform/mcp': {
+      beginMcpConnectionObservation: () => () => undefined,
       assertNoMcpInternalNameCollision: () => undefined,
-      findMcpNamespaceConflict: () => null,
       isMcpClientError: () => false,
       standardizeMcpTool: () => { throw new Error('not reached'); },
     },
@@ -794,7 +798,8 @@ const { parseMcpDiscoverySnapshot } = loadTypeScriptModule(
   'src/features/mcpTools/application/McpDiscoverySnapshot.ts',
   {
     '@platform/mcp': {
-      assertValidToolInputSchema: mcpToolStandardizationModule.assertValidToolInputSchema,
+      ...mcpToolStandardizationModule,
+      isMcpClientError: mcpClientErrorModule.isMcpClientError,
       isSupportedMcpProtocolCombination: mcpProtocolTypesModule.isSupportedMcpProtocolCombination,
       normalizeMcpServerInfo: mcpServerInfoModule.normalizeMcpServerInfo,
     },
@@ -811,19 +816,23 @@ const snapshotBase = {
   protocolEra: 'modern',
   tools: [snapshotTool],
 };
-const emptyVersionSnapshot = parseMcpDiscoverySnapshot(JSON.stringify({
+const readTestSnapshot = (data) => parseMcpDiscoverySnapshot({
+  id: 'snapshot-server',
+  toolSnapshotJson: JSON.stringify(data),
+});
+const emptyVersionSnapshot = readTestSnapshot({
   ...snapshotBase,
   serverInfo: { name: 'memory-vault-2026', version: '' },
-}));
+});
 assert.deepEqual(
   emptyVersionSnapshot?.serverInfo,
   { name: 'memory-vault-2026', version: '' },
   'serverInfo 的字符串值包括空字符串都必须与实时协议层采用相同接收语义',
 );
-const malformedServerInfoSnapshot = parseMcpDiscoverySnapshot(JSON.stringify({
+const malformedServerInfoSnapshot = readTestSnapshot({
   ...snapshotBase,
   serverInfo: { name: 123, version: false },
-}));
+});
 assert.equal(
   malformedServerInfoSnapshot?.serverInfo,
   null,
@@ -831,12 +840,20 @@ assert.equal(
 );
 assert.equal(malformedServerInfoSnapshot?.tools.length, 1);
 assert.throws(
-  () => parseMcpDiscoverySnapshot(JSON.stringify({
+  () => readTestSnapshot({
     ...snapshotBase,
     protocolVersion: '2025-03-26',
-  })),
+  }),
   (error) => error?.code === 'DISCOVERY_SNAPSHOT_INVALID',
   '本地快照运行字段损坏必须与 live discovery failure 使用不同错误码',
+);
+assert.throws(
+  () => readTestSnapshot({
+    ...snapshotBase,
+    tools: [snapshotTool, { ...snapshotTool, remoteName: 'memory.list', localName: 'old-memory-list' }],
+  }),
+  (error) => error?.code === 'DISCOVERY_SNAPSHOT_INVALID',
+  '同一服务的工具在快照读取时重新命名后仍不能重名',
 );
 
 const nestedHeaderSchema = {
@@ -1028,7 +1045,10 @@ assert.match(String(warnings[0][0]), /invalid_tool/);
 
 const probeClassifierModule = loadTypeScriptModule(
   'src/platform/mcp/ProbeClassifier.ts',
-  { './McpClientError': mcpClientErrorModule },
+  {
+    './McpClientError': mcpClientErrorModule,
+    './McpProtocolTypes': mcpProtocolTypesModule,
+  },
 );
 const { classifyProbeOutcome } = probeClassifierModule;
 const probeContext = {
@@ -1186,6 +1206,7 @@ const { LegacyMcpClientAdapter } = loadTypeScriptModule(
   'src/platform/mcp/legacy/LegacyMcpClientAdapter.ts',
   {
     '../McpClientError': mcpClientErrorModule,
+    '../McpProtocolTypes': mcpProtocolTypesModule,
     '../McpServerInfo': mcpServerInfoModule,
     '../internal/httpJsonRpc': mcpHttpModule,
   },
@@ -1387,7 +1408,7 @@ assert.deepEqual(
   'SSE compatibility subset 必须只在同一次 POST 内消费 list/call response',
 );
 
-const { NegotiatingMcpClient } = loadTypeScriptModule(
+const mcpConnectionModule = loadTypeScriptModule(
   'src/platform/mcp/NegotiatingMcpClient.ts',
   {
     './McpClientError': mcpClientErrorModule,
@@ -1395,6 +1416,7 @@ const { NegotiatingMcpClient } = loadTypeScriptModule(
     './modern/ModernMcpClientAdapter': { ModernMcpClientAdapter, isModernProbeLegacyError },
   },
 );
+const { NegotiatingMcpClient, getMcpConnectionKey, getMcpConnectionObservation } = mcpConnectionModule;
 
 // 同一服务对新版探测返回 500 时，用户显式传统握手仍可独立验证并保存真实版本。
 let explicitHandshakeRuntime;
@@ -1408,7 +1430,11 @@ const { configureMcpToolsRuntime } = loadTypeScriptModule('src/host/composition/
       ...successfulConnectionRuntime.serverConfigRepository,
       commitConnectionSuccess: async (input) => {
         explicitHandshakeCommit = input;
-        return { id: input.id, enabled: true };
+        return {
+          id: input.id,
+          enabled: true,
+          lastNegotiatedProtocolVersion: input.lastNegotiatedProtocolVersion,
+        };
       },
     },
     sqliteMcpToolGrantRepository: successfulConnectionRuntime.toolGrantRepository,
@@ -1420,8 +1446,9 @@ configureMcpToolsRuntime();
 const explicitHandshakeTest = loadTypeScriptModule('src/features/mcpTools/application/TestMcpServerConnection.ts', {
   './ResolveMcpBearerToken': { resolveMcpBearerToken: async () => 'saved-token' },
   '@platform/mcp': {
+    ...mcpConnectionModule,
+    isSupportedMcpProtocolCombination: mcpProtocolTypesModule.isSupportedMcpProtocolCombination,
     assertNoMcpInternalNameCollision: () => undefined,
-    findMcpNamespaceConflict: () => null,
     isMcpClientError: mcpClientErrorModule.isMcpClientError,
     standardizeMcpTool: () => { throw new Error('此服务未发现工具'); },
   },
@@ -1429,6 +1456,82 @@ const explicitHandshakeTest = loadTypeScriptModule('src/features/mcpTools/applic
   './McpConfigError': configErrorModule,
   './McpEndpointValidator': { validateMcpServerEndpoint },
 });
+const { checkMcpServerConnections, getVerifiedMcpEndpoint } = explicitHandshakeTest;
+const monitoredServer = {
+  url: 'https://monitored.example/mcp', credentialRef: null, enabled: true, connectionStatus: 'available',
+  lastProtocolEra: 'modern', lastNegotiatedProtocolVersion: '2026-07-28',
+};
+const monitoredEndpoint = getVerifiedMcpEndpoint(monitoredServer);
+const monitoredKey = getMcpConnectionKey(monitoredEndpoint);
+const monitorSignal = new AbortController().signal;
+const monitorRequests = [];
+let monitorOffline = false;
+let monitorUnauthorized = false;
+const monitoredClient = new NegotiatingMcpClient({ ...monitoredEndpoint, knownProtocol: monitoredEndpoint });
+globalThis.fetch = async (_url, init) => {
+  const request = captureRequest(monitorRequests, init);
+  if (monitorOffline) throw new TypeError('Network request failed');
+  if (monitorUnauthorized) return new Response('', { status: 401 });
+  if (init.method === 'DELETE') return new Response('', { status: 200 });
+  if (request.body.method === 'initialize') return jsonRpcResponse(request.body,
+    { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: null }, 200, { 'mcp-session-id': 'checked-session' });
+  if (request.body.method === 'notifications/initialized') return new Response('', { status: 202 });
+  if (request.body.method === 'tools/call') return jsonRpcResponse(request.body,
+    { resultType: 'complete', content: [{ type: 'text', text: '恢复' }] });
+  return jsonRpcResponse(request.body, { resultType: 'complete', tools: [], nextCursor: 'more-tools' });
+};
+try {
+  await checkMcpServerConnections([{ ...monitoredServer, enabled: false },
+    { ...monitoredServer, connectionStatus: 'unverified' }], monitorSignal);
+  assert.equal(monitorRequests.length, 0);
+  const unsafeRestoredRow = { ...monitoredServer, url: 'http://mcp.example/mcp' };
+  await checkMcpServerConnections([unsafeRestoredRow], monitorSignal);
+  assert.equal(monitorRequests.length, 0, '恢复的配置仍经过主动探测的地址边界');
+  await monitoredClient.connect(monitorSignal);
+  assert.equal(getMcpConnectionObservation(monitoredKey), undefined, '恢复缓存协议不能证明可达');
+  await checkMcpServerConnections([monitoredServer], monitorSignal);
+  await checkMcpServerConnections([monitoredServer], monitorSignal);
+  assert.deepEqual(monitorRequests.map(({ body }) => body.method), ['tools/list'], '只读一页并限频');
+  assertModernWire(monitorRequests[0]);
+  assert.equal(getMcpConnectionObservation(monitoredKey).status, 'reachable');
+
+  monitorOffline = true;
+  const offlineServer = { ...monitoredServer, url: 'https://offline.example/mcp' };
+  await checkMcpServerConnections([offlineServer], monitorSignal);
+  assert.equal(getMcpConnectionObservation(getMcpConnectionKey(getVerifiedMcpEndpoint(offlineServer))).status, 'failed');
+  await assert.rejects(() => monitoredClient.callTool('lookup', {}, monitorSignal, { inputSchema: { type: 'object' } }),
+    (error) => error.code === 'TRANSPORT_FAILED');
+  assert.equal(getMcpConnectionObservation(monitoredKey).status, 'failed');
+  assert.equal(getMcpConnectionObservation(getMcpConnectionKey({ ...monitoredEndpoint, credentialRef: 'other-account' })),
+    undefined, '旧账号的结果不能用于新账号');
+  monitorOffline = false;
+  monitorUnauthorized = true;
+  await assert.rejects(() => monitoredClient.callTool('lookup', {}, monitorSignal, { inputSchema: { type: 'object' } }),
+    (error) => error.code === 'AUTH_REQUIRED');
+  assert.equal(getMcpConnectionObservation(monitoredKey).status, 'authentication_required');
+  monitorUnauthorized = false;
+  const recordOlder = mcpConnectionModule.beginMcpConnectionObservation();
+  await monitoredClient.callTool('lookup', {}, monitorSignal, { inputSchema: { type: 'object' } });
+  recordOlder(monitoredEndpoint, 'failed');
+  const recovered = getMcpConnectionObservation(monitoredKey);
+  assert.equal(recovered.status, 'reachable', '迟到的旧失败不能覆盖新成功');
+  assert.equal(getMcpConnectionObservation(monitoredKey,
+    recovered.checkedAt + mcpConnectionModule.MCP_CONNECTION_OBSERVATION_MAX_AGE_MS), undefined);
+  const cancelled = new AbortController();
+  cancelled.abort();
+  const beforeCancelled = monitorRequests.length;
+  await checkMcpServerConnections([{ ...monitoredServer, url: 'https://cancelled.example/mcp' }], cancelled.signal);
+  assert.equal(monitorRequests.length, beforeCancelled, '取消后不再启动队列中的检查');
+  const legacyServer = { ...monitoredServer, lastProtocolEra: 'legacy', lastNegotiatedProtocolVersion: '2025-06-18' };
+  const beforeLegacy = monitorRequests.length;
+  await checkMcpServerConnections([legacyServer], monitorSignal);
+  assert.deepEqual(monitorRequests.slice(beforeLegacy).map(({ body }) => body?.method),
+    ['initialize', 'notifications/initialized', undefined], '传统探测只握手并关闭会话');
+  assert.equal(getMcpConnectionObservation(getMcpConnectionKey(getVerifiedMcpEndpoint(legacyServer))).status, 'reachable');
+} finally {
+  await monitoredClient.close();
+  globalThis.fetch = originalFetch;
+}
 globalThis.fetch = async (_url, init) => {
   const request = captureRequest(explicitHandshakeRequests, init);
   if (init.method === 'DELETE') return new Response('', { status: 200 });
@@ -1453,14 +1556,13 @@ try {
   assert.equal(explicitHandshakeCommit, undefined, '探测 500 不能发布成功快照或自动降级');
   explicitHandshakeRequests.length = 0;
   const result = await explicitHandshakeTest.testMcpServerConnection('server-connection', 'legacy');
-  assert.equal(result.protocolVersion, '2025-06-18');
+  assert.equal(result.lastNegotiatedProtocolVersion, '2025-06-18');
   assert.deepEqual(explicitHandshakeRequests.map(({ body }) => body?.method),
     ['initialize', 'notifications/initialized', 'tools/list', undefined]);
   assert.ok(explicitHandshakeRequests.every(({ headers }) => headers.get('authorization') === 'Bearer saved-token'));
   const snapshot = JSON.parse(explicitHandshakeCommit.toolSnapshotJson);
   assert.equal(snapshot.protocolEra, 'legacy');
-  assert.equal(snapshot.protocolVersion, result.protocolVersion);
-  assert.equal(explicitHandshakeCommit.lastNegotiatedProtocolVersion, result.protocolVersion);
+  assert.equal(snapshot.protocolVersion, result.lastNegotiatedProtocolVersion);
   assert.equal(explicitHandshakeCommit.lastProtocolEra, 'legacy');
   explicitProbeResponse = 'legacy';
   explicitHandshakeRequests.length = 0;
@@ -1471,7 +1573,7 @@ try {
   explicitProbeResponse = 'modern';
   explicitHandshakeRequests.length = 0;
   const modernResult = await explicitHandshakeTest.testMcpServerConnection('server-connection', 'modern');
-  assert.equal(modernResult.protocolVersion, '2026-07-28');
+  assert.equal(modernResult.lastNegotiatedProtocolVersion, '2026-07-28');
   assert.equal(explicitHandshakeCommit.lastProtocolEra, 'modern');
   assert.equal(JSON.parse(explicitHandshakeCommit.toolSnapshotJson).protocolEra, 'modern');
   assert.deepEqual(explicitHandshakeRequests.map(({ body }) => body?.method), ['server/discover', 'tools/list'],
@@ -2177,6 +2279,14 @@ const realRepositoryModule = loadTypeScriptModule('src/features/mcpTools/infrast
   '../application/McpConfigError': configErrorModule,
 });
 const realRepository = new realRepositoryModule.SQLiteMcpServerConfigRepository();
+const { SQLiteMcpToolGrantRepository } = loadTypeScriptModule(
+  'src/features/mcpTools/infrastructure/SQLiteMcpToolGrantRepository.ts',
+  {
+    '@platform/persistence': { databaseCoordinator: { openTaskExecutor: () => sqlExecutor } },
+    '../domain/McpToolGrant': loadTypeScriptModule('src/features/mcpTools/domain/McpToolGrant.ts'),
+  },
+);
+const realGrantRepository = new SQLiteMcpToolGrantRepository();
 const realSaveInput = { assistantIds: ['assistant-1'], id: null, name: '真实 SQL 服务', url: 'https://sql.example/mcp', description: '',
   authMode: 'bearer_token', credentialRef: 'ref-a', endpointClass: 'remote_https', enabled: false,
   nowIso: '2026-10-07T00:00:00Z', expectedConnection: null };
@@ -2220,7 +2330,7 @@ try {
     assert.deepEqual(realSqlite.prepare('SELECT * FROM mcp_tool_grants').all(), successfulGrants);
     const reopenedRepository = new realRepositoryModule.SQLiteMcpServerConfigRepository();
     const restored = await reopenedRepository.getById(created.id);
-    const restoredSnapshot = parseMcpDiscoverySnapshot(restored.toolSnapshotJson);
+    const restoredSnapshot = parseMcpDiscoverySnapshot(restored);
     assert.equal(restoredSnapshot.protocolEra, protocolEra, '重新读取仍使用最后成功提交的链路');
     const restoredRequests = [];
     globalThis.fetch = async (_url, init) => {
@@ -2247,6 +2357,57 @@ try {
       else assert.equal(restoredRequests[0].body.params.protocolVersion, protocolVersion);
     } finally { globalThis.fetch = originalFetch; }
   }
+  const grantInput = { serverId: created.id, remoteToolName: persistedTool.remoteName,
+    localToolName: persistedTool.localName, schemaFingerprint: persistedTool.schemaFingerprint,
+    updatedAt: realSaveInput.nowIso };
+  await realGrantRepository.upsert({ ...grantInput, enabled: false });
+  assert.deepEqual(await realGrantRepository.listEnabledByServer(created.id), []);
+  await realGrantRepository.upsert({ ...grantInput, enabled: true });
+  assert.deepEqual(await realGrantRepository.listEnabledByServer(created.id), [{ ...grantInput, enabled: true }]);
+
+  const other = await realRepository.save({
+    ...realSaveInput, name: '另一服务', url: 'https://other.example/mcp', authMode: 'none', credentialRef: null,
+  });
+  // 模拟恢复数据库里另一服务的过时内部名与当前服务撞名。
+  await realGrantRepository.upsert({ ...grantInput, serverId: other.id, enabled: false });
+  let discoveredNames = [persistedTool.remoteName];
+  const { testMcpServerConnection: testConnectionWithSavedGrants } = loadTypeScriptModule(
+    'src/features/mcpTools/application/TestMcpServerConnection.ts',
+    {
+      '@platform/mcp': {
+        ...mcpConnectionModule,
+        ...mcpToolStandardizationModule,
+        isMcpClientError: mcpClientErrorModule.isMcpClientError,
+        isSupportedMcpProtocolCombination: mcpProtocolTypesModule.isSupportedMcpProtocolCombination,
+      },
+      './McpToolsRuntimeDependencies': {
+        getMcpToolsRuntimeDependencies: () => ({
+          serverConfigRepository: realRepository,
+          toolGrantRepository: realGrantRepository,
+          createMcpClient: () => ({
+            connect: async () => ({ protocolVersion: '2025-06-18', protocolEra: 'legacy', serverInfo: null }),
+            listAllTools: async () => ({
+              tools: discoveredNames.map((name) => ({ name, inputSchema: { type: 'object' } })),
+            }),
+            close: async () => {},
+          }),
+        }),
+      },
+      './McpConfigError': configErrorModule,
+      './McpEndpointValidator': { validateMcpServerEndpoint },
+      './ResolveMcpBearerToken': { resolveMcpBearerToken: async () => 'saved-token' },
+    },
+  );
+  await testConnectionWithSavedGrants(created.id, 'legacy');
+  assert.deepEqual(parseMcpDiscoverySnapshot(await realRepository.getById(created.id)).tools, [persistedTool]);
+  assert.equal((await realGrantRepository.listByServer(other.id))[0].enabled, false);
+  discoveredNames = [persistedTool.remoteName, 'persisted.query'];
+  await assert.rejects(
+    () => testConnectionWithSavedGrants(created.id, 'legacy'),
+    (error) => error?.code === 'TOOL_DISCOVERY_FAILED' && /名称冲突/.test(error.message),
+  );
+  await realRepository.delete(other.id);
+
   await realRepository.updateEnabled(created.id, false, realSaveInput.nowIso);
   await realRepository.recordConnectionFailure(failureInput);
   assert.equal((await realRepository.getById(created.id)).enabled, false, '失败也不能改变用户关闭已验证服务的意图');
@@ -2324,12 +2485,10 @@ const uiScreenMocks = {
     const protocolVersion = protocolEra === 'legacy' ? '2025-06-18' : '2026-07-28';
     uiSavedServer = { ...uiSavedServer, enabled: true, connectionStatus: 'available',
       lastProtocolEra: protocolEra, lastNegotiatedProtocolVersion: protocolVersion };
-    return { server: uiSavedServer, serverInfo: { name: '测试服务', version: '1.0' },
-      tools: [{ remoteName: 'ui_tool', localName: 'mcp.ui-server.ui_tool', description: '测试工具说明' }],
-      durationMs: 1, protocolVersion };
+    return uiSavedServer;
   } },
   '../application/SetMcpToolGrant': { listMcpDiscoveredToolGrants: async () => [
-    { remoteToolName: 'ui_tool', localToolName: 'mcp.ui-server.ui_tool', description: '', stale: false, canAuthorize: true, enabled: true },
+    { remoteToolName: 'ui_tool', description: '', stale: false, canAuthorize: true, enabled: true },
   ] },
 };
 uiScreenMocks['@shared/ui'].ToggleField = loadTypeScriptModule('src/shared/ui/ToggleField.tsx', {
@@ -2478,8 +2637,20 @@ let centerServer = { ...uiSavedServer, assistantIds: ['assistant-1'], enabled: f
 let centerNavigations = 0;
 const selectionWrites = [];
 const { canCommitPresentationLoad } = loadTypeScriptModule('src/shared/utils/presentationLoadRevision.ts');
+const centerChecks = [];
+let onCenterAppState;
 const centerModule = loadTypeScriptModule('src/features/mcpTools/presentation/McpToolsCenterScreen.tsx', {
   ...uiScreenMocks,
+  'react-native': { ...uiScreenMocks['react-native'],
+    AppState: { currentState: 'active', addEventListener: (_event, onChange) => {
+      onCenterAppState = onChange;
+      return { remove() {} };
+    } } },
+  '@platform/mcp': mcpConnectionModule,
+  '../application/TestMcpServerConnection': {
+    getVerifiedMcpEndpoint,
+    checkMcpServerConnections: async (_servers, signal) => { centerChecks.push(signal); },
+  },
   '@expo/vector-icons': { Ionicons: 'Ionicons' },
   '@shared/ui': { EmptyState: 'EmptyState', HeaderAddButton: 'HeaderAddButton',
     ToggleDetailRow: uiScreenMocks['@shared/ui'].ToggleDetailRow },
@@ -2496,7 +2667,7 @@ const centerModule = loadTypeScriptModule('src/features/mcpTools/presentation/Mc
     return centerServer;
   } },
 });
-const centerProps = { onBack: () => undefined, onAddServer: () => undefined,
+const centerProps = { isFocused: true, onBack: () => undefined, onAddServer: () => undefined,
   onOpenServer: () => { centerNavigations += 1; } };
 await act(async () => { ui = create(React.createElement(centerModule.default, centerProps)); });
 assert.deepEqual(ui.root.findByType('McpAssistantSelection').props.selectedIds, ['assistant-1']);
@@ -2512,19 +2683,39 @@ assert.equal(centerToggle().props.value, false);
 await act(async () => { centerToggle().props.onValueChange(true); });
 assert.deepEqual(uiToggleWrites.at(-1), { id: 'ui-server', enabled: true }, '服务开关在列表页即时保存');
 assert.equal(centerToggle().props.value, true, '列表开关保存后更新展示');
-await act(async () => { ui.update(React.createElement(centerModule.default, { ...centerProps, refreshRevision: 1 })); });
+const centerHasLabel = (label) => ui.root.findAllByType('Text').some((node) => node.props.children === label);
+assert.ok(centerHasLabel('已验证') && centerHasLabel('连接待检查'), '验证成功记录无需冒充近期可达');
+await act(async () => { mcpConnectionModule.beginMcpConnectionObservation()(getVerifiedMcpEndpoint(centerServer), 'failed'); });
+assert.ok(centerHasLabel('已验证') && centerHasLabel('最近连接失败'));
+assert.equal(centerToggle().props.value, true, '连通失败不关闭用户开关');
+assert.ok(centerChecks[0].aborted, '切换服务开关取消旧列表的检查');
+await act(async () => { ui.update(React.createElement(centerModule.default, { ...centerProps, isFocused: false })); });
+assert.ok(centerChecks[1].aborted, '离开页面取消本轮检查');
+await act(async () => { ui.update(React.createElement(centerModule.default, centerProps)); });
+assert.equal(centerChecks.length, 3, '回到管理页重新发起限频检查');
 assert.deepEqual(ui.root.findByType('McpAssistantSelection').props.selectedIds, [], '列表重新读取保留修改');
 assert.equal(centerToggle().props.value, true, '列表重读保留服务开关');
+await act(async () => { onCenterAppState('background'); });
+assert.ok(centerChecks[2].aborted, '退到后台取消本轮检查');
+await act(async () => { onCenterAppState('active'); });
+assert.equal(centerChecks.length, 4, '前台恢复可重新发起限频检查');
 await act(async () => { ui.unmount(); });
 // 收起只控制展示：展开后仍可多选，保存后的摘要随授权更新。
-const selectionModule = loadTypeScriptModule('src/features/mcpTools/presentation/McpAssistantSelection.tsx', {
-  '@features/assistants': { getAssistantDisplayName: (assistant) => assistant.nickname ?? assistant.name },
+const selectionTheme = { useTheme: () => ({ colors: { brand: { primary: '#6688ff', onPrimary: '#fff' }, icon: { secondary: '#888' } } }),
+  useThemedStyles: () => ({}) };
+const assistantSelection = loadTypeScriptModule('src/features/assistants/presentation/AssistantMultiSelect.tsx', {
+  '../AssistantNickname': { getAssistantDisplayName: (assistant) => assistant.nickname ?? assistant.name },
   react: uiScreenMocks.react,
   'react-native': uiScreenMocks['react-native'],
   'lucide-react-native': { Check: 'Check', ChevronDown: 'ChevronDown', ChevronUp: 'ChevronUp', Square: 'Square' },
   '@shared/ui': { AIAvatar: 'AIAvatar' },
-  '@shared/theme': { useTheme: () => ({ colors: { brand: { primary: '#6688ff', onPrimary: '#fff' }, text: { tertiary: '#888' } } }),
-    useThemedStyles: () => ({}) },
+  '@shared/theme': selectionTheme,
+});
+const selectionModule = loadTypeScriptModule('src/features/mcpTools/presentation/McpAssistantSelection.tsx', {
+  '@features/assistants': assistantSelection,
+  react: uiScreenMocks.react,
+  'react-native': uiScreenMocks['react-native'],
+  '@shared/theme': selectionTheme,
 });
 const selectionProps = { assistants: [{ id: 'assistant-1', name: '测试 AI', avatar: null }],
   selectedIds: ['assistant-1'], disabled: false, collapsible: true,

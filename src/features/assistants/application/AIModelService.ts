@@ -1,5 +1,4 @@
 import {
-  detectParamError,
   fetchModelList,
   getErrorDisplayInfo,
   testAPIConnection,
@@ -9,7 +8,6 @@ import type {
   ConnectionTestResult,
   ErrorDisplayInfo,
   ModelInfo,
-  ParamErrorInfo,
 } from './modelTypes';
 
 interface NormalizeModelConfigInput {
@@ -141,10 +139,6 @@ export async function runConnectionTestByConfig({
       errorInfo: getErrorDisplayInfo(error as Error | string, { includeDetails: true }) as ErrorDisplayInfo,
     };
   }
-}
-
-export function detectConnectionParamError(message: string): ParamErrorInfo {
-  return detectParamError(message) as ParamErrorInfo;
 }
 
 export function getAIConnectionErrorInfo(error: Error | string): ErrorDisplayInfo {

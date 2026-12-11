@@ -85,11 +85,7 @@ def build_section(title: str, paths: List[str]) -> str:
 
 
 def build_content() -> str:
-    top_level_code = [
-        name
-        for name in ["App.tsx", "index.js"]
-        if (ROOT / name).exists()
-    ]
+    top_level_code = ["index.js"] if (ROOT / "index.js").exists() else []
 
     sections = [
         build_section("顶层入口", top_level_code),

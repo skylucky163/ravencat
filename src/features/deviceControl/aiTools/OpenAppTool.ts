@@ -59,7 +59,6 @@ export async function execute(
       success: true,
       message: [
         `launch_dispatched: 已向 Android 派发打开 ${result.targetPackage} 的启动请求。`,
-        '该结果不代表已同步确认目标应用进入前台；如需确认，可再调用 get_foreground_app。',
       ].join('\n'),
       data: result,
     };

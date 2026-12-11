@@ -128,6 +128,7 @@ export async function processCallAIReply(params: {
       disableThinking: callAIConfig.disableThinking,
       reasoningEffort: callAIConfig.reasoningEffort,
       maxTokens: callAIConfig.maxTokens,
+      maxTokensField: callAIConfig.maxTokensField,
       systemPrompt: promptPack.systemPrompt,
     });
     const modelGateway = new BaseAIClientAgentModelGateway({

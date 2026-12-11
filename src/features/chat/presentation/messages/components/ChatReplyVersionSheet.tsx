@@ -44,6 +44,7 @@ export default function ChatReplyVersionSheet({ sessionId, runId, blocked, onClo
     return () => { ++requests.revision; unsubscribe(); void voiceMessagePlaybackCoordinator.stop(); };
   }, [load, sessionId, requests]);
   const preview = history?.versions.find(version => version.id === (previewId ?? history.selectedVersionId));
+  const replyText = preview?.messages.filter(message => message.senderType === 'assistant').map(message => message.text).join('\n\n');
   const adopt = async () => {
     if (busy.current) return;
     busy.current = true; setSaving(true);
@@ -68,6 +69,7 @@ export default function ChatReplyVersionSheet({ sessionId, runId, blocked, onClo
           onPress={() => { void voiceMessagePlaybackCoordinator.stop(); setPreviewId(version.id); }} />)}</View>
         {preview ? <>
           <Text style={{ color: theme.colors.text.secondary }}>{new Date(preview.createdAt).toLocaleString()}</Text>
+          {!preview.messages.length ? <Text style={{ color: theme.colors.text.secondary }}>这个版本的消息已删除</Text> : null}
           {preview.messages.map((message, index) => {
             const voice = getMessageVoice(message);
             const sticker = getMessageSticker(message);
@@ -79,7 +81,7 @@ export default function ChatReplyVersionSheet({ sessionId, runId, blocked, onClo
               {getMessageAttachments(message).map(attachment => <AttachmentCard key={attachment.id} attachment={attachment} isMe={false} onPreview={onPreviewFile} />)}
             </View>;
           })}
-          <Button title="复制回复正文" variant="secondary" onPress={() => copyTextToClipboard(preview.messages.filter(message => message.senderType === 'assistant').map(message => message.text).join('\n\n'))} />
+          {replyText ? <Button title="复制回复正文" variant="secondary" onPress={() => copyTextToClipboard(replyText)} /> : null}
           {preview.id !== history.selectedVersionId && history.canAdopt && !blocked ? <Button title={saving ? '正在采用…' : '采用此版本'} disabled={saving} onPress={() => { void adopt(); }} /> : null}
         </> : null}
       </> : null}

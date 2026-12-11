@@ -40,6 +40,7 @@ class BackupStorageModule : Module() {
 
     AsyncFunction("publishToDownloads") { sourceLocator: String, fileName: String ->
       publishToDownloads(sourceLocator, fileName)
+      null
     }.runOnQueue(Queues.DEFAULT)
 
     AsyncFunction("listPublishedBackups") {
@@ -62,8 +63,6 @@ class BackupStorageModule : Module() {
         )
         mapOf(
           "restoreId" to prepared.restoreId,
-          "createdAt" to prepared.createdAt,
-          "appVersion" to prepared.appVersion,
           "stableSettingsJson" to prepared.stableSettingsJson,
           "bubbleSkinRootUri" to prepared.bubbleSkinRootUri,
           "mediaRootUri" to prepared.mediaRootUri,
@@ -137,7 +136,7 @@ class BackupStorageModule : Module() {
     }.runOnQueue(Queues.DEFAULT)
   }
 
-  private fun prepareBackup(options: Map<String, Any?>): Map<String, Any> {
+  private fun prepareBackup(options: Map<String, Any?>): Map<String, String> {
     val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
     val snapshot = requireLocalFile(requireString(options, "databaseSnapshotUri"))
     val mediaRoot = requireLocalFile(requireString(options, "mediaRootUri"), allowMissing = true)
@@ -191,10 +190,10 @@ class BackupStorageModule : Module() {
       throw BackupStorageException("创建备份包失败", error)
     }
 
-    return artifactMap(artifactId, fileName, output.length(), Uri.fromFile(output).toString())
+    return mapOf("fileName" to fileName, "locator" to Uri.fromFile(output).toString())
   }
 
-  private fun publishToDownloads(sourceLocator: String, fileName: String): Map<String, Any> {
+  private fun publishToDownloads(sourceLocator: String, fileName: String) {
     val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
     val source = requireLocalFile(sourceLocator)
     val artifactDirectory = File(context.cacheDir, "backup-artifacts").canonicalFile
@@ -224,12 +223,6 @@ class BackupStorageModule : Module() {
         put(MediaStore.Downloads.IS_PENDING, 0)
       }, null, null)
       if (updated != 1) throw BackupStorageException("无法完成下载目录备份发布")
-      return artifactMap(
-        uri.lastPathSegment ?: uri.toString(),
-        fileName,
-        querySize(uri),
-        uri.toString(),
-      ) + ("createdAt" to Instant.now().toString())
     } catch (error: Exception) {
       publishedUri?.let { resolver.delete(it, null, null) }
       throw BackupStorageException("发布备份文件失败", error)
@@ -266,12 +259,13 @@ class BackupStorageModule : Module() {
       while (cursor.moveToNext()) {
         val id = cursor.getLong(idColumn)
         val uri = Uri.withAppendedPath(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id.toString())
-        result += artifactMap(
-          id.toString(),
-          cursor.getString(nameColumn),
-          cursor.getLong(sizeColumn),
-          uri.toString(),
-        ) + ("createdAt" to Instant.ofEpochSecond(cursor.getLong(dateColumn)).toString())
+        result += mapOf(
+          "artifactId" to id.toString(),
+          "fileName" to cursor.getString(nameColumn),
+          "byteLength" to cursor.getLong(sizeColumn).toDouble(),
+          "locator" to uri.toString(),
+          "createdAt" to Instant.ofEpochSecond(cursor.getLong(dateColumn)).toString(),
+        )
       }
     }
     return result
@@ -386,19 +380,6 @@ class BackupStorageModule : Module() {
     byteLength = bytes.size.toLong(),
   )
 
-  private fun querySize(uri: Uri): Long {
-    val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
-    return context.contentResolver.query(
-      uri,
-      arrayOf(MediaStore.Downloads.SIZE),
-      null,
-      null,
-      null,
-    )?.use { cursor ->
-      if (cursor.moveToFirst()) cursor.getLong(0) else 0L
-    } ?: 0L
-  }
-
   private fun requireString(options: Map<String, Any?>, key: String): String {
     return (options[key] as? String)?.takeIf(String::isNotBlank)
       ?: throw BackupStorageException("缺少参数：$key")
@@ -415,16 +396,4 @@ class BackupStorageModule : Module() {
     }
     return file
   }
-
-  private fun artifactMap(
-    artifactId: String,
-    fileName: String,
-    byteLength: Long,
-    locator: String,
-  ): Map<String, Any> = mapOf(
-    "artifactId" to artifactId,
-    "fileName" to fileName,
-    "byteLength" to byteLength.toDouble(),
-    "locator" to locator,
-  )
 }

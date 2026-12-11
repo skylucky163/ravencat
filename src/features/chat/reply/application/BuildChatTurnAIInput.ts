@@ -53,7 +53,9 @@ export async function buildChatTurnAIInput(params: {
     if (input.displayText) {
       displayLines.push(input.displayText);
     }
-    turnInputMessages.push({ role: 'user', content: input.modelInput, createdAt: message.createdAt });
+    turnInputMessages.push({
+      role: 'user', content: input.modelInput, createdAt: message.createdAt, sourceMessageId: message.id,
+    });
     // 未消费区间仍含原任务；把已发生结果放在它与“1 / 2”等新输入之间，而非再把原任务追加到结果之后。
     for (const run of contextByInput.get(message.id) ?? []) {
       // 执行资料由应用附加，不是助手曾对用户说过的话，不能作为回复示例。

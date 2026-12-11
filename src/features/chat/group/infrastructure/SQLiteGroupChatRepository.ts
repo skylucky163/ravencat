@@ -71,6 +71,7 @@ interface GroupChatAdminConfigRow {
   temperature: number | null;
   top_p: number | null;
   max_tokens: number | null;
+  max_tokens_field: GroupChatAdminConfig['maxTokensField'];
   context_message_count: number;
   created_at: string;
   updated_at: string;
@@ -264,8 +265,8 @@ export class GroupChatRepository implements IGroupChatRepository {
     await transaction.runAsync(
       `INSERT INTO group_chat_admin_configs
        (group_id, name, model, api_key, api_base_url, temperature, top_p,
-        max_tokens, context_message_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        max_tokens, max_tokens_field, context_message_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         input.group.id,
         input.adminConfig.name,
@@ -275,6 +276,7 @@ export class GroupChatRepository implements IGroupChatRepository {
         input.adminConfig.temperature ?? null,
         input.adminConfig.topP ?? null,
         input.adminConfig.maxTokens ?? null,
+        input.adminConfig.maxTokensField ?? null,
         input.adminConfig.contextMessageCount ?? 20,
         now,
         now,
@@ -309,7 +311,7 @@ export class GroupChatRepository implements IGroupChatRepository {
   ): Promise<GroupChatAdminConfig | null> {
     const columns: Record<keyof UpdateGroupChatAdminConfigInput, string> = {
       serviceConfigId: 'service_config_id', model: 'model', apiKey: 'api_key', apiBaseUrl: 'api_base_url',
-      temperature: 'temperature', topP: 'top_p', maxTokens: 'max_tokens', contextMessageCount: 'context_message_count',
+      temperature: 'temperature', topP: 'top_p', maxTokens: 'max_tokens', maxTokensField: 'max_tokens_field', contextMessageCount: 'context_message_count',
     };
     const fields: string[] = [];
     const values: (string | number | null)[] = [];
@@ -439,35 +441,6 @@ export class GroupChatRepository implements IGroupChatRepository {
       avatar: row.avatar,
       avatarMediaAssetId: row.avatar_media_asset_id || null,
     }));
-  }
-
-  async getAvatarMediaAssetMigrationCandidate(
-    ownerId: string,
-  ): Promise<GroupAvatarMediaAssetMigrationCandidate | null> {
-    const database = databaseCoordinator.openTaskExecutor({
-      name: 'chat.get-group-avatar-media-asset-candidate',
-      feature: 'chat',
-      priority: 'maintenance',
-    });
-    const row = await database.getFirstAsync<{
-      id: string;
-      avatar: string;
-      avatar_media_asset_id: string | null;
-    }>(
-      `SELECT id, avatar, avatar_media_asset_id
-       FROM group_chats
-       WHERE id = ?
-         AND avatar IS NOT NULL
-         AND TRIM(avatar) <> ''`,
-      [ownerId],
-    );
-    return row
-      ? {
-          id: row.id,
-          avatar: row.avatar,
-          avatarMediaAssetId: row.avatar_media_asset_id || null,
-        }
-      : null;
   }
 
   async commitAvatarMediaAssetReferenceInTransaction(
@@ -1242,6 +1215,16 @@ export class GroupChatRepository implements IGroupChatRepository {
     return (result.changes || 0) > 0;
   }
 
+  async markSpeechTaskDeclinedInTransaction(transaction: DatabaseTransactionExecutor, taskId: string): Promise<void> {
+    const now = new Date().toISOString();
+    await transaction.runAsync(
+      `UPDATE group_speech_tasks
+       SET status = 'declined', completed_at = ?, updated_at = ?, error_message = NULL
+       WHERE id = ?`,
+      [now, now, taskId],
+    );
+  }
+
   async updateSpeechTaskStatus(
     taskId: string,
     status: GroupSpeechTaskStatus,
@@ -1265,7 +1248,7 @@ export class GroupChatRepository implements IGroupChatRepository {
         status,
         options.startedAt === undefined ? null : options.startedAt,
         options.completedAt === undefined
-          ? (status === 'completed' || status === 'partial' || status === 'failed' || status === 'skipped' || status === 'superseded' || status === 'terminated' ? now : null)
+           ? (status === 'queued' || status === 'running' ? null : now)
           : options.completedAt,
         options.errorMessage || null,
         now,
@@ -1405,6 +1388,7 @@ export class GroupChatRepository implements IGroupChatRepository {
       temperature: row.temperature,
       topP: row.top_p,
       maxTokens: row.max_tokens,
+      maxTokensField: row.max_tokens_field,
       contextMessageCount: row.context_message_count,
       createdAt: row.created_at,
       updatedAt: row.updated_at,

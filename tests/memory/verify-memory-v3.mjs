@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import ts from 'typescript';
 import { createCoordinatedSqliteFixture, databaseErrors } from '../helpers/coordinated-sqlite-fixture.mjs';
-import { restoreLegacyModelServicesFixture } from '../helpers/sqlite-bootstrap-fixture.mjs';
+import { createSqliteExecutor, restoreLegacyModelServicesFixture } from '../helpers/sqlite-bootstrap-fixture.mjs';
 
 
 const nativeRequire = createRequire(import.meta.url);
@@ -61,7 +61,7 @@ function load(relative, dependencies = {}) {
     }
     if (filename === path.join(root, 'src/platform/persistence/helpers.ts') && specifier === './sqlite/connection'
       || filename === path.join(root, 'src/platform/persistence/sqlite/initialization.ts') && specifier === './connection') {
-      return { closeDB: async () => {}, closeDBForRestoreRollback: async () => {}, getActiveDbName: () => 'memory.db' };
+      return { closeDBForRestoreRollback: async () => {} };
     }
     if (specifier === '@shared') return { SELF_USER_ID: 'self' };
     if (specifier === 'expo-crypto') return { randomUUID };
@@ -80,7 +80,7 @@ function load(relative, dependencies = {}) {
   return module.exports;
 }
 const { runMigrations } = load('src/platform/persistence/sqlite/migrations.ts');
-const { migrateMemoryV3, migrateMemorySummary, migrateMemoryTriggerGroups, migrateMemoryEmbeddingVectorSnapshot } = load('src/platform/persistence/sqlite/memoryV3Schema.ts');
+const { migrateMemoryTriggerGroups, migrateMemoryEmbeddingVectorSnapshot } = load('src/platform/persistence/sqlite/memoryV3Schema.ts');
 const domain = load('src/features/memory/domain/Memory.ts');
 const { memoryEntryRepository: repository } = load('src/features/memory/infrastructure/SQLiteMemoryEntryRepository.ts');
 const runtime = load('src/features/memory/application/MemoryRuntimeDependencies.ts');
@@ -132,6 +132,10 @@ async function bootstrap() {
 }
 async function create(id, content, time = now, poolId = 'pool-a', writeKey = null) {
   return repository.createEntry({ id, poolId, content, summary: null, normalizedContent: domain.normalizeMemoryText(content), now: time, writeKey });
+}
+async function findMemoryEntry(poolId, memoryId) {
+  const entries = await repository.listEntries(poolId);
+  return entries.find(entry => entry.id === memoryId);
 }
 const requestEntryEmbedding = async (poolId, memoryId) => repository.retryEmbedding(poolId, memoryId, await repository.getEmbeddingIndexRevision());
 const syncMemoryModel = async model => repository.syncEmbeddingModel(model, await repository.getEmbeddingIndexRevision());
@@ -291,7 +295,7 @@ try {
     oldIndex.close();
   }
 
-  // 从真实旧列结构升级，失败时列与版本一起回滚；旧向量无需重建。
+  // 早期开发库交给正式启动入口处理，拒绝后保持原数据。
   const legacyMemory = new DatabaseSync(':memory:');
   try {
     legacyMemory.exec(`CREATE TABLE memory_items (id TEXT PRIMARY KEY, pool_id TEXT NOT NULL, content TEXT NOT NULL,
@@ -300,26 +304,12 @@ try {
       INSERT INTO memory_items VALUES ('old', 'pool-a', '旧正文', '旧正文', 7, 'receipt', '1', '2', '3');
       CREATE TABLE memory_item_embeddings (memory_id TEXT, status TEXT, vector_json TEXT, content_revision INTEGER);
       INSERT INTO memory_item_embeddings VALUES ('old', 'ready', '[1,0]', 7); PRAGMA user_version = 106;`);
-    const legacyExecutor = {
-      execAsync: async (sql) => legacyMemory.exec(sql),
-      getFirstAsync: async (sql) => legacyMemory.prepare(sql).get(),
-      getAllAsync: async (sql) => legacyMemory.prepare(sql).all(),
-    };
     const original = legacyMemory.prepare('SELECT * FROM memory_items').get();
     const originalVector = legacyMemory.prepare('SELECT * FROM memory_item_embeddings').get();
-    await assert.rejects(migrateMemorySummary({ ...legacyExecutor, execAsync: async (sql) => {
-      if (sql.includes('PRAGMA user_version = 107')) throw new Error('升级提交失败');
-      return legacyExecutor.execAsync(sql);
-    } }), /升级提交失败/);
+    await assert.rejects(runMigrations(createSqliteExecutor(legacyMemory)), /数据库版本 106 不受当前版本支持/);
     assert.deepEqual(legacyMemory.prepare('SELECT * FROM memory_items').get(), original);
-    assert.equal(legacyMemory.prepare('PRAGMA user_version').get().user_version, 106);
-    await migrateMemorySummary(legacyExecutor);
-    const migrated = legacyMemory.prepare('SELECT * FROM memory_items').get();
-    assert.deepEqual({ ...migrated }, { ...original, summary: null, normalized_summary: '' });
     assert.deepEqual(legacyMemory.prepare('SELECT * FROM memory_item_embeddings').get(), originalVector);
-    await migrateMemorySummary(legacyExecutor);
-    assert.deepEqual(legacyMemory.prepare('SELECT * FROM memory_items').get(), migrated);
-    assert.equal(legacyMemory.prepare('PRAGMA user_version').get().user_version, 107);
+    assert.equal(legacyMemory.prepare('PRAGMA user_version').get().user_version, 106);
   } finally { legacyMemory.close(); }
   // 已发布的词、手动关系和关闭事实原子迁成组；失败保留旧结构，不清理用户数据。
   const legacyTriggers = new DatabaseSync(':memory:');
@@ -402,7 +392,7 @@ try {
   assert.equal((await commands.rememberMemory('a', '重复调用不能改正文', 'run:tool')).id, saved.id);
   await assert.rejects(commands.editMemory('b', saved.id, '越界'), domain.MemoryNotFoundError);
   assert.equal(await commands.forgetMemory('b', saved.id), false);
-  assert.equal((await repository.getEntry('pool-a', saved.id)).content, '枫渡喜欢猫');
+  assert.equal((await findMemoryEntry('pool-a', saved.id)).content, '枫渡喜欢猫');
   await create('both', '猫与考试', later);
   await create('cat', '猫', now);
   await create('vector-only', '明天准备复习', later);
@@ -501,7 +491,7 @@ try {
     assert.equal((await repository.listTriggers('pool-a')).find(group => group.id === firstId).associatedCount, 2);
     for (const id of [firstId, secondId, thirdId, ...concurrent]) await commands.deleteMemoryTrigger('a', id);
     assert.deepEqual(await ids('chatgpt'), []);
-    assert.equal((await repository.getEntry('pool-a', one.id)).content, '恋人关系', '删除组不删除记忆');
+    assert.equal((await findMemoryEntry('pool-a', one.id)).content, '恋人关系', '删除组不删除记忆');
     for (const entry of [one, two, unrelated]) await commands.forgetMemory('a', entry.id);
     assert.deepEqual(await raw.getAllAsync('PRAGMA foreign_key_check'), []);
   }
@@ -515,7 +505,7 @@ try {
   const nativeContent = '工具主动保存的正文。'.repeat(70);
   const nativeSaved = await nativeTools.RememberMemoryTool.execute({ content: nativeContent }, nativeContext);
   assert.equal(nativeSaved.status, 'success');
-  assert.equal((await repository.getEntry('pool-a', nativeSaved.data.id)).content, nativeContent);
+  assert.equal((await findMemoryEntry('pool-a', nativeSaved.data.id)).content, nativeContent);
   assert.equal(nativeSaved.data.embeddingStatus, 'not_requested');
   assert.equal(nativeSaved.data.poolId, 'pool-a');
   assert.equal((await nativeTools.RememberMemoryTool.execute({ content: '不能重复写入' }, nativeContext)).data.id, nativeSaved.data.id);
@@ -530,7 +520,7 @@ try {
   assert.equal(nativeUpdated.data.contentRevision, nativeSaved.data.contentRevision + 1);
   assert.equal((await nativeTools.UpdateMemoryTool.execute({ memoryId: nativeSaved.data.id, content: ' ' }, nativeContext)).status, 'error');
   assert.equal((await nativeTools.UpdateMemoryTool.execute({ memoryId: nativeSaved.data.id, content: '不能越界覆盖' }, { ...nativeContext, task: { assistantId: 'b' } })).status, 'error');
-  assert.equal((await repository.getEntry('pool-a', nativeSaved.data.id)).content, nativeUpdated.data.content);
+  assert.equal((await findMemoryEntry('pool-a', nativeSaved.data.id)).content, nativeUpdated.data.content);
   assert.equal((await nativeTools.ForgetMemoryTool.execute({ memoryId: nativeSaved.data.id }, { ...nativeContext, task: { assistantId: 'b' } })).data.deleted, false);
   const first = await recall.recallMemoryForRun('a', 'run', { keywords: ['考试', '猫'] }, signal);
   assert.equal(first.entries[0].id, 'both');
@@ -575,11 +565,11 @@ try {
     assert.ok(inFlight);
     const indexed = await repository.claimEmbedding(modelA.fingerprint, 'indexed', now, later, await repository.getEmbeddingIndexRevision());
     assert.equal(await repository.completeEmbedding(indexed, [1, 0]), 'accepted');
-    const beforeDisable = await repository.getEntry('pool-a', inFlight.memoryId);
+    const beforeDisable = await findMemoryEntry('pool-a', inFlight.memoryId);
     await embeddingModels.setMemoryEmbeddingEnabled(false);
     await syncMemoryModel(null);
     assert.equal(await repository.completeEmbedding(inFlight, [1, 0]), 'discarded');
-    assert.equal((await repository.getEntry('pool-a', inFlight.memoryId)).content, beforeDisable.content);
+    assert.equal((await findMemoryEntry('pool-a', inFlight.memoryId)).content, beforeDisable.content);
     assert.equal(database.prepare('SELECT vector_json FROM memory_item_embeddings WHERE memory_id = ?').get(indexed.memoryId).vector_json, '[1,0]', '普通关闭保留已有向量');
     assert.deepEqual((await repository.readRecallCandidates('pool-a', modelA.fingerprint, 2)).vectors, []);
     assert.deepEqual(await repository.getEmbeddingSettings(), { enabled: false, modelConfigId: modelA.id }, '关闭保留模型选择');
@@ -625,10 +615,10 @@ try {
     assert.equal(embeddingCalls, 0, '关闭后记录、编辑、检索与队列均不请求向量模型');
     await bootstrap();
     assert.deepEqual(await repository.getEmbeddingSettings(), { enabled: false, modelConfigId: modelA.id }, '再次启动保留关闭状态与模型选择');
-    assert.equal((await repository.getEntry('pool-a', plain.id)).content, edited.content);
+    assert.equal((await findMemoryEntry('pool-a', plain.id)).content, edited.content);
     await embeddingModels.setMemoryEmbeddingEnabled(true);
     await syncMemoryModel(modelA);
-    assert.equal((await repository.getEntry('pool-a', plain.id)).embeddingStatus, 'not_requested', '重新开启不自动补建关闭期间的记忆');
+    assert.equal((await findMemoryEntry('pool-a', plain.id)).embeddingStatus, 'not_requested', '重新开启不自动补建关闭期间的记忆');
     assert.equal(await repository.completeEmbedding(beforeClear, [1, 0]), 'discarded', '重新开启相同模型也不能接受清除前的旧 claim');
     await commands.deleteMemoryTrigger('a', triggerId);
     await commands.forgetMemory('a', plain.id);
@@ -672,7 +662,7 @@ try {
     assert.equal(task.memoryId, failing.memoryId);
     assert.equal(await repository.failEmbedding(task, '网络不可用', false, now, now), true);
   }
-  assert.equal((await repository.getEntry('pool-a', failing.memoryId)).embeddingStatus, 'failed');
+  assert.equal((await findMemoryEntry('pool-a', failing.memoryId)).embeddingStatus, 'failed');
   await syncMemoryModel(modelB);
   assert.equal(database.prepare('SELECT attempts FROM memory_item_embeddings WHERE memory_id = ?').get(failing.memoryId).attempts, 3);
   await requestEntryEmbedding('pool-a', failing.memoryId);
@@ -796,7 +786,7 @@ try {
     currentModel = modelA;
     await syncMemoryModel(modelA);
     assert.equal((await repository.countEmbeddingIndex(modelA.fingerprint)).valid, originalSources.length);
-    assert.equal((await repository.getEntry('pool-a', 'reuse-unchanged')).embeddingStatus, 'ready');
+    assert.equal((await findMemoryEntry('pool-a', 'reuse-unchanged')).embeddingStatus, 'ready');
     assert.equal((await worker.processNextMemoryEmbedding(signal)).processed, false);
     assert.equal(embeddingCalls, 0, 'A→B→A 恢复原索引，不请求模型');
     assert.deepEqual(sourceRows(), originalSources);
@@ -807,7 +797,7 @@ try {
     await commands.editMemory('a', 'reuse-edited', '已经修改，旧向量不能接管');
     currentModel = modelA;
     await syncMemoryModel(modelA);
-    assert.equal((await repository.getEntry('pool-a', 'reuse-edited')).embeddingStatus, 'not_requested');
+    assert.equal((await findMemoryEntry('pool-a', 'reuse-edited')).embeddingStatus, 'not_requested');
     assert.equal((await repository.countEmbeddingIndex(modelA.fingerprint)).valid, originalSources.length - 1);
 
     currentModel = modelB;
@@ -820,7 +810,7 @@ try {
     assert.deepEqual(sourceRows(), originalSources, '单条任务失败保留旧向量及其来源');
     currentModel = modelA;
     await syncMemoryModel(modelA);
-    assert.equal((await repository.getEntry('pool-a', 'reuse-unchanged')).embeddingStatus, 'ready', '失败的新模型任务不能丢失旧向量的接管能力');
+    assert.equal((await findMemoryEntry('pool-a', 'reuse-unchanged')).embeddingStatus, 'ready', '失败的新模型任务不能丢失旧向量的接管能力');
 
     currentModel = modelB;
     await syncMemoryModel(modelB);
@@ -835,7 +825,7 @@ try {
     assert.deepEqual(sourceRows().filter(row => row.memory_id !== 'reuse-unchanged'), originalSources.filter(row => row.memory_id !== 'reuse-unchanged'));
     currentModel = modelA;
     await syncMemoryModel(modelA);
-    assert.equal((await repository.getEntry('pool-a', 'reuse-unchanged')).embeddingStatus, 'not_requested', '已被新向量覆盖的条目不能伪造恢复');
+    assert.equal((await findMemoryEntry('pool-a', 'reuse-unchanged')).embeddingStatus, 'not_requested', '已被新向量覆盖的条目不能伪造恢复');
     assert.equal((await raw.getFirstAsync('SELECT dimension FROM memory_v3_state WHERE id = 1')).dimension, 2, '切回后恢复旧模型的索引维度，不沿用新模型的三维空间');
     await assert.rejects(repository.retryEmbedding('pool-a', 'reuse-edited', oldRevision), /向量模型已变化/);
 
@@ -1381,7 +1371,7 @@ try {
   database.exec(`INSERT INTO ai_assistants (id,agent_id,name,model,created_at,updated_at) VALUES ('secondary-ai','secondary-actor','二级测试','chat','${now}','${now}');
     INSERT INTO chat_conversations VALUES ('secondary-test', 'direct');
     INSERT INTO sessions (id, ai_assistant_id, name, created_at, updated_at) VALUES ('secondary-test', 'secondary-ai', '二级测试', '${now}', '${now}');`);
-  const secondarySettings = { generationEnabled: true, injectEnabled: true, fixedMessageId: null, secondaryEnabled: true, secondaryTokenThreshold: 8000, requestTimeoutSeconds: 300, maxOutputTokens: null, modelConfigId: null, groupTriggerCount: 40, primaryLimit: null };
+  const secondarySettings = { generationEnabled: true, injectEnabled: true, fixedMessageId: null, fixedTurnId: null, secondaryEnabled: true, secondaryTokenThreshold: 8000, requestTimeoutSeconds: 300, maxOutputTokens: null, modelConfigId: null, groupTriggerCount: 40, primaryLimit: null };
   assert.deepEqual(await summary.readSettings('secondary-test'), secondarySettings);
   for (let index = 1; index <= 5; index++) await summary.create('secondary-test', 'primary-' + index,
     '猫'.repeat(index === 5 ? 1599 : 1600), now, 'Asia/Shanghai');
@@ -1703,19 +1693,8 @@ try {
   assert.equal(deletedMerged.segments.length,2,'已归纳来源仍留在二级页面可查看');
   assert.deepEqual(deletedMerged.tasks,retainedMerged.tasks,'删除正文保留调用历史');
 
-  // 定向清旧不触及模型资产、业务选择与正文；事务失败完整回滚。
-  database.exec(`CREATE TABLE memory_topics (id TEXT PRIMARY KEY); INSERT INTO memory_topics VALUES ('legacy');
-    INSERT INTO auxiliary_model_configs (id, capability_kind, name, base_url, model, created_at, updated_at) VALUES ('retired-asset', 'memory_admin', '保留模型', 'https://example.invalid', 'm', '${now}', '${now}');
-    UPDATE memory_model_settings SET embedding_model_config_id = 'retained-choice';
-    CREATE TRIGGER reject_prompt_cleanup BEFORE DELETE ON assistant_prompt_definition_states BEGIN SELECT RAISE(ABORT, '注入升级失败'); END;
-    INSERT INTO assistant_prompt_definition_states (assistant_id, definition_id, enabled, updated_at) VALUES ('a', 'context.recent_memory_capsules', 1, '${now}');`);
-  await assert.rejects(migrateMemoryV3(raw), /注入升级失败/);
-  assert.ok(database.prepare("SELECT id FROM memory_topics WHERE id = 'legacy'").get());
-  database.exec('DROP TRIGGER reject_prompt_cleanup');
-  await migrateMemoryV3(raw);
-  assert.equal(database.prepare("SELECT name FROM sqlite_master WHERE name = 'memory_topics'").get(), undefined);
-  assert.ok(database.prepare("SELECT id FROM auxiliary_model_configs WHERE id = 'retired-asset'").get());
-  assert.equal((await repository.getEmbeddingSettings()).modelConfigId, 'retained-choice');
+  // 为后续真实启动和清库回滚校验保留同一份用户模型选择。
+  database.exec("UPDATE memory_model_settings SET embedding_model_config_id = 'retained-choice';");
   await summary.create('conversation', 'durable-summary', '长期保留的摘要', now, 'Asia/Shanghai');
   // 群摘要沿用两级交接与generation；背景读取按每群额度，不改变来源处理状态。
   for (const id of ['context-group-a','context-group-b']) {
@@ -1886,7 +1865,7 @@ try {
       assert.equal(failure.code, 'TOOL_EXECUTION_FAILED');
       assert.equal(toolErrorLogs.length, 1);
       assert.ok(toolErrorLogs[0][1].error instanceof databaseErrors.CoordinatedDatabaseError);
-      assert.equal((await repository.getEntry('pool-a', 'storage-error-memory')).content, '存储故障前的正文');
+      assert.equal((await findMemoryEntry('pool-a', 'storage-error-memory')).content, '存储故障前的正文');
     } finally {
       database.exec('DROP TRIGGER reject_memory_error_test');
       await repository.deleteEntry('pool-a', 'storage-error-memory');
@@ -2050,7 +2029,7 @@ try {
   const retainedGroupSummary = await summary.readContext('context-group-a', []);
   await commands.setMemoryRecallSettings('a', { passiveLimit: 5, activePageSize: 10 });
   await bootstrap();
-  assert.ok(await repository.getEntry('pool-a', 'vector-only'));
+  assert.ok(await findMemoryEntry('pool-a', 'vector-only'));
   assert.ok((await summary.readContext('conversation', [], [])).segments.some((item) => item.id === 'durable-summary'));
   database.prepare("UPDATE sessions SET visible_after_at = '2098-01-01T00:00:00.000Z' WHERE id = 'call-summary'").run();
   const retainedCallSummary = (await summary.readContext('call-summary', [], [])).segments;
@@ -2064,7 +2043,7 @@ try {
   database = new DatabaseSync(databasePath); database.exec('PRAGMA foreign_keys = ON');
   await bootstrap();
   assert.deepEqual(await repository.getEmbeddingSettings(), backupEmbeddingSettings, '备份恢复独立保留向量开关与模型');
-  assert.equal((await repository.getEntry('pool-a', 'vector-only')).embeddingStatus, 'ready');
+  assert.equal((await findMemoryEntry('pool-a', 'vector-only')).embeddingStatus, 'ready');
   assert.equal((await repository.recallPassive('pool-a', '备份绑定词'))[0].id, 'vector-only', '升级与备份恢复保留手动关系');
   assert.equal((await repository.recallPassive('pool-a', '备份同义词'))[0].id, 'vector-only');
   const restoredGroup = (await repository.listTriggers('pool-a')).find(group => group.id === backupGroupId);
@@ -2093,7 +2072,7 @@ try {
     assert.equal(await repository.completeEmbedding(oldSummaryClaim, [1, 0]), 'discarded');
     embedding = async (text) => { assert.equal(text, '晚安协议\n约定每天互道晚安'); return [1, 0]; };
     await worker.processNextMemoryEmbedding(signal);
-    assert.equal((await repository.getEntry('pool-a', withSummary.id)).embeddingStatus, 'ready');
+    assert.equal((await findMemoryEntry('pool-a', withSummary.id)).embeddingStatus, 'ready');
     const summaryPage = await recall.recallMemoryForRun('a', 'summary-search', { keywords: ['晚安协议'] }, signal);
     assert.deepEqual(summaryPage.entries.map((entry) => entry.id), [withSummary.id]);
     await commands.addMemoryTrigger('a', '晚安协议', [], true);
@@ -2112,7 +2091,7 @@ try {
     const cleared = await nativeTools.UpdateMemoryTool.execute({ memoryId: summaryToolSaved.data.id, content: '新版工具正文', summary: '' }, summaryToolContext);
     assert.equal(cleared.data.summary, null);
     await assert.rejects(commands.editMemory('a', withSummary.id, withSummary.content, '猫'.repeat(51)), domain.MemoryInputError);
-    assert.equal((await repository.getEntry('pool-a', withSummary.id)).summary, '晚安协议');
+    assert.equal((await findMemoryEntry('pool-a', withSummary.id)).summary, '晚安协议');
 
     // 跨 Feature 转存是一个 commit；拒绝删除时正文、摘要与向量待处理状态全部回滚。
     const protocols = load('src/features/protocol/infrastructure/SQLiteProtocolRepository.ts').protocolRepository;
@@ -2171,16 +2150,16 @@ try {
     unsubscribe();
     // 新摘要在第二次启动和完整 SQLite 快照恢复后仍保留。
     await bootstrap();
-    assert.equal((await repository.getEntry('pool-a', withSummary.id)).summary, '晚安协议');
+    assert.equal((await findMemoryEntry('pool-a', withSummary.id)).summary, '晚安协议');
     database.close(); fs.copyFileSync(databasePath, backupPath);
     database = new DatabaseSync(databasePath); database.exec('PRAGMA foreign_keys = ON');
     await commands.editMemory('a', withSummary.id, '临时改写', null);
     database.close(); fs.copyFileSync(backupPath, databasePath);
     database = new DatabaseSync(databasePath); database.exec('PRAGMA foreign_keys = ON');
     await bootstrap();
-    assert.equal((await repository.getEntry('pool-a', withSummary.id)).summary, '晚安协议');
-    assert.equal((await repository.getEntry('pool-a', withSummary.id)).content, '约定每天互道晚安');
-    assert.equal((await repository.getEntry('pool-a', transferred.id)).summary, conversionSource.summary);
+    assert.equal((await findMemoryEntry('pool-a', withSummary.id)).summary, '晚安协议');
+    assert.equal((await findMemoryEntry('pool-a', withSummary.id)).content, '约定每天互道晚安');
+    assert.equal((await findMemoryEntry('pool-a', transferred.id)).summary, conversionSource.summary);
     assert.equal(await findProtocol(conversionSource.id), null);
   }
 
@@ -2396,7 +2375,23 @@ try {
     }
     assert.deepEqual(await raw.getAllAsync('PRAGMA foreign_key_check'), []);
   }
-console.log('Memory V3：正文、授权、触发关系、冻结分页、向量 CAS／三次上限、摘要交接／固定起点／AI 隔离、重启与备份恢复通过');
+  // 邮件只继承已交给 AI 的私聊，普通召唤仍能读取自己负责的待处理输入。
+  database.prepare("INSERT INTO ai_assistants (id, agent_id, name, model, created_at, updated_at) VALUES ('mail-ai', 'mail-actor', '邮件 AI', 'chat', ?, ?)").run(now, now);
+  database.exec("INSERT INTO chat_conversations (id, kind) VALUES ('mail-chat', 'direct')");
+  database.prepare("INSERT INTO sessions (id, ai_assistant_id, name, created_at, updated_at) VALUES ('mail-chat', 'mail-ai', '邮件 AI', ?, ?)").run(now, now);
+  const addPrivateMessage = database.prepare(`INSERT INTO messages (session_id, text, is_me, sender_type, created_at, time, status)
+    VALUES ('mail-chat', ?, ?, ?, ?, ?, ?)`);
+  const delivered = addPrivateMessage.run('我们聊过的事', 1, 'user', now, now, 'sent').lastInsertRowid;
+  addPrivateMessage.run('我记得', 0, 'assistant', now, now, 'sent');
+  addPrivateMessage.run('等待召唤的私聊内容', 1, 'user', now, now, 'sent');
+  addPrivateMessage.run('红色叹号未送达内容', 1, 'user', now, now, 'failed');
+  database.prepare("INSERT INTO conversation_turn_state (session_id, reply_cursor, updated_at) VALUES ('mail-chat', ?, ?)").run(delivered, now);
+  const mailChatHistory = await summary.readContext('mail-chat', [], { consumedUserMessagesOnly: true });
+  assert.deepEqual(mailChatHistory.timeline.map(message => message.content), ['我们聊过的事', '我记得']);
+  const normalChatHistory = await summary.readContext('mail-chat', []);
+  assert.ok(normalChatHistory.timeline.some(message => message.content === '等待召唤的私聊内容'));
+  assert.ok(!normalChatHistory.timeline.some(message => message.content === '红色叹号未送达内容'));
+  console.log('Memory V3：正文、授权、触发关系、冻结分页、向量 CAS／三次上限、摘要交接／固定起点／AI 隔离、重启与备份恢复通过');
 } finally {
   database.close();
   for (const filename of [databasePath, backupPath]) if (fs.existsSync(filename)) fs.unlinkSync(filename);

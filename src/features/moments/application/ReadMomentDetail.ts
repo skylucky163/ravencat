@@ -10,7 +10,7 @@ export async function readMomentDetail(
 ) {
   const snapshot = await repository.captureMomentDetailForAgent(viewerAgentId, momentId);
   if (!snapshot) throw new MomentDomainError('moment_not_visible', '该时刻不存在或对你不可见', momentId);
-  const { moment, media, comments, likes, unreadCutoffSeq } = snapshot;
+  const { moment, media, comments, likes, unreadCutoffSeq, includeUserSocialDeliveries } = snapshot;
   const directory = await loadMomentActorDirectory();
   const displayNameOf = (actorType: MomentComment['authorType'], actorId: string, nameSnapshot: string) => (
     directory.resolve({ actorType, actorId, nameSnapshot }).displayName
@@ -49,7 +49,7 @@ export async function readMomentDetail(
   }
   lines.push('', `你是否已点赞: ${isLikedBySelf ? '是' : '否'}`);
   lines.push(`点赞 (${likes.length}人): ${likes.map((like) => displayNameOf(like.actorType, like.actorId, like.actorNameSnapshot)).join('、') || '暂无'}`);
-  lines.push('', `评论 (${comments.length}条，完整评论区):`);
+  lines.push('', `可见评论（${comments.length} 条）`);
   for (const comment of commentsWithIdentity) {
     const reply = comment.parentDisplayName ? ` 回复 ${comment.parentDisplayName}` : '';
     lines.push(`${comment.displayName}${reply}${comment.isSelf ? ' [你发的，可删除]' : ''}（commentId: ${comment.id}，parentCommentId: ${comment.parentCommentId ?? 'null'}，authorId: ${comment.authorId}）: ${comment.content}`);
@@ -57,7 +57,7 @@ export async function readMomentDetail(
   if (!comments.length) lines.push('暂无评论');
   lines.push('', `你自己的评论 ID: ${JSON.stringify(ownCommentIds)}`);
   lines.push('回复或删除评论时使用上述 commentId；用户不需要提供内部 ID。若有多条候选无法判断，询问具体内容或对象，不要索要 ID。');
-  lines.push('本次读取会将这条时刻已有的未读社交事件标为已读；已读不等于已回复。以后仍可用此 momentId 重新读取，或用 searchMoments 搜索正文、作者及评论找回。');
+  lines.push('本次读取会将这条时刻当前可见的未读社交事件标为已读。已读不等于已回复。后续仍可用此 momentId 重新读取，或用 searchMoments 搜索正文、作者及评论。');
   const detail = {
     message: lines.join('\n'),
     data: {
@@ -73,7 +73,7 @@ export async function readMomentDetail(
     },
   };
   if (unreadCutoffSeq !== null) {
-    await repository.markMomentSocialDeliveriesReadThrough(viewerAgentId, momentId, unreadCutoffSeq);
+    await repository.markMomentSocialDeliveriesReadThrough(viewerAgentId, momentId, unreadCutoffSeq, includeUserSocialDeliveries);
   }
   return detail;
 }

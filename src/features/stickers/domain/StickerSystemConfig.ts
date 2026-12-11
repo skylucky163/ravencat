@@ -15,6 +15,7 @@ export interface StickerModelConfigRef {
   temperature: number | null;
   topP: number | null;
   maxTokens: number | null;
+  maxTokensField: import('@platform/ai').MaxTokensField | null;
   updatedAt: string;
 }
 

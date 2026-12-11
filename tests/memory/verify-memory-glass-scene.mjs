@@ -70,7 +70,8 @@ const ModalSheet = load('src/shared/ui/ModalSheet.tsx', {
 }).default;
 const styles = load('src/features/memory/presentation/memoryGalaxyStyles.ts', { 'react-native': native, '@shared/theme': themed });
 const icons = Object.fromEntries(['Check', 'ChevronRight', 'Plus', 'Search', 'X', 'ChevronLeft', 'Settings2'].map(name => [name, name]));
-const commands = { selectMemorySpace: async () => {}, addMemoryTrigger: async () => {} };
+const selectedSpaces = [];
+const commands = { selectMemorySpace: async id => { selectedSpaces.push(id); }, addMemoryTrigger: async () => {} };
 const vectorRequests = [];
 commands.retryMemoryEmbedding = async (...args) => { vectorRequests.push(args); };
 const ToggleField = load('src/shared/ui/ToggleField.tsx', {
@@ -233,6 +234,24 @@ for (let attempt = 0; attempt < 2; attempt++) {
 }
 await act(async () => { renderer.unmount(); });
 assert.equal(subscribers.size, 0);
+
+// 聊天快捷入口复用真实空间选择与面板，同一导航请求只自动打开一次。
+const targetSnapshot = { ...snapshot, selectedSpace: { ...snapshot.selectedSpace, assistantId: 'assistant-2', assistantName: '目标星球' } };
+readSnapshot = assistantId => ({
+  snapshot: assistantId === 'assistant-2' ? targetSnapshot : snapshot,
+  spaces: snapshot.spaces, error: null, refreshing: false, refresh() {},
+});
+selectedSpaces.length = 0;
+await act(async () => { renderer = create(React.createElement(Screen, { ...props, autoOpenAssistantId: 'assistant-2' })); });
+assert.equal(renderer.root.findByType(Panel).props.snapshot.selectedSpace.assistantId, 'assistant-2');
+assert.deepEqual(selectedSpaces, ['assistant-2'], '自动打开仍保存真实空间选择');
+await act(async () => { renderer.update(React.createElement(Screen, { ...props, autoOpenAssistantId: 'assistant-2' })); });
+assert.equal(selectedSpaces.length, 1, '重渲染不能重复提交同一导航请求');
+await act(async () => { renderer.root.findAllByType('Pressable').find(node => node.props.accessibilityLabel === '收起记忆面板').props.onPress(); });
+await act(async () => { renderer.update(React.createElement(Screen, { ...props, autoOpenAssistantId: 'assistant-2' })); });
+assert.equal(renderer.root.findAllByType(Panel).length, 0, '用户收起后不被同一请求再次强制打开');
+await act(async () => { renderer.unmount(); });
+readSnapshot = useSnapshot;
 
 // 开场与重视图挂载错开，准备完成前不能揭开遮罩。
 reducedMotion = false;

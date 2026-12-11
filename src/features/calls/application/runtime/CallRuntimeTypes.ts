@@ -12,13 +12,12 @@ export type AIOutgoingCallDecision =
   | { decision: 'accept'; spokenText: string }
   | { decision: 'reject'; rejectionReason: string };
 
-export interface CallPreflightResult {
-  ok: boolean;
-  errorMessage: string | null;
-  endReason: CallEndReason | null;
-}
+export type CallPreflightResult =
+  | { ok: true; errorMessage: null; endReason: null }
+  | { ok: false; errorMessage: string; endReason: CallEndReason | null; deviceUnavailableReason?: 'deviceLocked' | 'screenInactive' };
 
 export interface CallPreflightOptions {
+  requiresActiveDevice?: boolean;
   requiresCamera?: boolean;
   requiresNotification?: boolean;
 }
@@ -45,6 +44,7 @@ export interface IncomingCallRequest {
 
 export type RequestIncomingCallResult =
   | { status: 'ringing'; call: CallSession; visibleMessages: ChatMessage[] }
+  | { status: 'skipped'; reason: 'deviceLocked' | 'screenInactive' | 'blocked'; errorMessage: string }
   | { status: 'failed'; call: CallSession | null; errorMessage: string; visibleMessages: ChatMessage[] };
 
 export interface MutateIncomingCallResult {

@@ -17,6 +17,8 @@ const { deleteChatSelection } = load('src/features/chat/messages/application/Del
   '../domain/ChatMessageSelection': selectionPolicy,
   '../domain/chatMessageMetadata': metadata,
   '../events/ChatEvents': { emitChatMessagesDeleted: (sessionId, ids) => deletions.push({ sessionId, ids: [...ids] }), emitChatTurnExecutionChanged() {} },
+  './AgentTransientTimeline': { clearAgentTransientTimelineRun() {} },
+  '../../reply/application/ChatTurnPresentationRuntime': { reloadTurnDisplayHistory: async () => {} },
 });
 const time = '2026-10-09T08:00:00.000Z';
 function insert(session, text, { sender = 'user', run = null, logical = null, agent = null, metadata: meta = null } = {}) {

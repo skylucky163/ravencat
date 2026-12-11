@@ -35,6 +35,7 @@ export function buildCompanionAIRequestConfig(
     temperature: ai.temperature,
     topP: ai.topP,
     maxTokens: ai.maxTokens,
+    maxTokensField: ai.maxTokensField,
     privateContextPrimaryLimit: ai.privateContextPrimaryLimit,
     privateContextSecondaryLimit: ai.privateContextSecondaryLimit,
     groupContextPrimaryLimit: ai.groupContextPrimaryLimit,

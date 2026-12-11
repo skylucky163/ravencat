@@ -22,6 +22,12 @@ const MOMENTS_SOCIAL_INBOX_PRESET_ITEM = {
   required: false,
   protection: 'locked' as const,
 };
+const MAIL_SOCIAL_INBOX_PRESET_ITEM = {
+  ...MOMENTS_SOCIAL_INBOX_PRESET_ITEM,
+  definitionId: 'context.mail_social_inbox',
+  sortOrder: 126,
+};
+const MAIL_SOCIAL_INBOX_SCENARIOS: readonly PromptPackScenario[] = ['chat.private_reply', 'chat.group_member_reply', 'ledger.reply'];
 
 export class PromptPackAssembler {
   /** 摘要复用聊天稳定前缀；只读取本次固定来源，动态 provider 与历史查询根本不执行。 */
@@ -65,6 +71,9 @@ export class PromptPackAssembler {
       },
     };
     const blocks = await this.createBlocks(scenario, resolvedParams, userIdentity);
+    if (!resolvedParams.runtimeContext?.mail && MAIL_SOCIAL_INBOX_SCENARIOS.includes(scenario)) {
+      blocks.push(await renderHostPromptProviderBlock(MAIL_SOCIAL_INBOX_PRESET_ITEM.definitionId, { scenario, params: resolvedParams }));
+    }
     blocks.push(await renderHostPromptProviderBlock('context.host_cooldown', { scenario, params: resolvedParams }));
     if (resolvedParams.additionalBlocks?.length) {
       blocks.push(...resolvedParams.additionalBlocks);
@@ -74,6 +83,7 @@ export class PromptPackAssembler {
       : this.isPrivateConversationScenario(scenario) ? await promptHistoryBuilder.loadPrivateSummaryContext(resolvedParams) : null;
     const recentMessages = summaryContext ? summaryContext.messages
       : await promptHistoryBuilder.loadRecentMessages(scenario, resolvedParams);
+    recentMessages.push(...(resolvedParams.runtimeContext?.mail?.history ?? []));
     const background = summaryContext ? await promptHistoryBuilder.loadBackgroundContext(resolvedParams) : '';
     // 先放跨会话背景；背景不变时，本会话新增摘要只接在末尾，保留已有前置 system。
     const summaryContent = [background, summaryContext?.summaryContent].filter(Boolean).join('\n\n');
@@ -218,6 +228,10 @@ export class PromptPackAssembler {
       { definitionId: 'context.host_cooldown', slot: 'dynamic_context' as const, sortOrder: 195, enabled: true, required: false, protection: 'locked' as const },
     ];
     if (params.runtimeContext?.groupChat) runtimeItems.push({ definitionId: 'context.group_chat', slot: 'persona', sortOrder: 38, enabled: true, required: true, protection: 'locked' });
+    if (params.additionalBlocks?.some(block => block.definitionId === 'output.chat_reply_decline')) {
+      runtimeItems.push({ definitionId: 'output.chat_reply_decline', slot: 'output_contract', sortOrder: 210,
+        enabled: true, required: true, protection: 'locked' });
+    }
     if (params.runtimeContext?.triggerSource === 'raven_cat_ai_schedule') {
       runtimeItems.push(
         { definitionId: 'scenario.raven_cat_ai_schedule', slot: 'output_contract', sortOrder: 210, enabled: true, required: true, protection: 'locked' },
@@ -248,6 +262,7 @@ export class PromptPackAssembler {
         enabled: !this.isDefinitionDisabled(params, 'context.moments_social_inbox'),
       });
     }
+    if (MAIL_SOCIAL_INBOX_SCENARIOS.includes(scenario)) runtimeItems.push(MAIL_SOCIAL_INBOX_PRESET_ITEM);
     const runtimeDefinitionIds = new Set(runtimeItems.map((item) => item.definitionId));
     return {
       ...preset,

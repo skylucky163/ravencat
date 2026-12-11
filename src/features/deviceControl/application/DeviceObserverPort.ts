@@ -19,10 +19,6 @@ export interface DeviceObserverWindowState {
   source: 'accessibility' | 'usage_events' | 'unknown';
 }
 
-export interface DeviceObserverSubscription {
-  remove(): void;
-}
-
 export interface DeviceObserverScreenshot {
   uri: string;
   width: number;
@@ -111,10 +107,41 @@ export class DeviceObserverInstalledAppsQueryError extends Error {
   }
 }
 
+/** 无障碍能力来源：内置服务（默认）或独立无障碍助手。 */
+export type AccessibilityProvider = 'builtin' | 'assistant';
+
+/** 无障碍双路事实；同一时刻只有 provider 选中的一路生效。 */
+export interface AccessibilityAssistantState {
+  provider: AccessibilityProvider;
+  builtin: {
+    enabled: boolean;
+    connected: boolean;
+  };
+  assistant: {
+    installed: boolean;
+    signatureMatch: boolean;
+    versionName: string | null;
+    versionCode: number | null;
+    expectedContractVersion: number;
+    contractVersion: number | null;
+    contractCompatible: boolean;
+    accessibilityEnabled: boolean;
+    accessibilityConnected: boolean;
+  };
+  companion: {
+    packageName: string;
+    version: string;
+    downloadUrl: string;
+    downloadAvailable: boolean;
+  };
+}
+
+export interface AssistantDownloadProgress {
+  receivedBytes: number;
+  totalBytes: number;
+}
+
 export interface DeviceObserverPort {
-  addConnectionStateListener(
-    listener: (state: DeviceObserverConnectionState) => void
-  ): DeviceObserverSubscription;
   getConnectionState(): Promise<DeviceObserverConnectionState>;
   getCurrentWindowState(): Promise<DeviceObserverWindowState>;
   getInstalledLaunchableApps(): Promise<DeviceObserverInstalledLaunchableApp[]>;
@@ -126,4 +153,15 @@ export interface DeviceObserverPort {
   recognizeScreenshotText(uri: string): Promise<DeviceObserverOcrSnapshot>;
   deleteScreenshot(uri: string): Promise<void>;
   openAccessibilitySettings(): Promise<void>;
+  getAccessibilityAssistantState(): Promise<AccessibilityAssistantState>;
+  setAccessibilityProvider(
+    provider: AccessibilityProvider,
+  ): Promise<AccessibilityAssistantState>;
+  downloadAssistantApk(): Promise<void>;
+  installDownloadedAssistantApk(): Promise<void>;
+  openAssistantUninstall(): Promise<void>;
+  discardAssistantDownload(): Promise<void>;
+  addAssistantDownloadProgressListener(
+    listener: (progress: AssistantDownloadProgress) => void,
+  ): { remove: () => void };
 }

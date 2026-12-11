@@ -92,6 +92,7 @@ export class AIAssistantRepository implements IAIAssistantRepository {
       temperature: row.temperature as number | null,
       topP: row.top_p as number | null,
       maxTokens: row.max_tokens as number | null,
+      maxTokensField: row.max_tokens_field as AIProfile['maxTokensField'],
       privateContextPrimaryLimit: row.private_context_primary_limit as number,
       privateContextSecondaryLimit: row.private_context_secondary_limit as number,
       groupContextPrimaryLimit: row.group_context_primary_limit as number,
@@ -373,8 +374,8 @@ export class AIAssistantRepository implements IAIAssistantRepository {
     const connection = await database.withExclusiveTransactionAsync(async (transaction) => {
       await transaction.runAsync(
         `INSERT INTO ai_assistants
-         (id, agent_id, name, nickname, avatar, avatar_media_asset_id, model, api_key, api_base_url, system_prompt, temperature, top_p, max_tokens, private_context_primary_limit, private_context_secondary_limit, group_context_primary_limit, group_context_secondary_limit, enable_tools, disable_thinking, reasoning_effort, enable_short_text_protocol, allow_multiple_bubbles, streaming_reply, show_token_usage, show_action_steps, manual_reply, supports_vision, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,      [
+         (id, agent_id, name, nickname, avatar, avatar_media_asset_id, model, api_key, api_base_url, system_prompt, temperature, top_p, max_tokens, max_tokens_field, private_context_primary_limit, private_context_secondary_limit, group_context_primary_limit, group_context_secondary_limit, enable_tools, disable_thinking, reasoning_effort, enable_short_text_protocol, allow_multiple_bubbles, streaming_reply, show_token_usage, show_action_steps, manual_reply, supports_vision, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,      [
           ai.id,
           ai.agentId,
           ai.name,
@@ -388,6 +389,7 @@ export class AIAssistantRepository implements IAIAssistantRepository {
           ai.temperature,
           ai.topP,
           ai.maxTokens,
+          ai.maxTokensField,
           ai.privateContextPrimaryLimit,
           ai.privateContextSecondaryLimit,
           ai.groupContextPrimaryLimit,
@@ -431,7 +433,7 @@ export class AIAssistantRepository implements IAIAssistantRepository {
   async updateModelSettings(assistantId: string, settings: AIModelSettingsUpdate): Promise<AIProfile> {
     const columns: Record<keyof AIModelSettingsUpdate, string> = {
       model: 'model', apiKey: 'api_key', apiBaseUrl: 'api_base_url', serviceConfigId: 'service_config_id',
-      temperature: 'temperature', topP: 'top_p', maxTokens: 'max_tokens',
+      temperature: 'temperature', topP: 'top_p', maxTokens: 'max_tokens', maxTokensField: 'max_tokens_field',
       enableTools: 'enable_tools', disableThinking: 'disable_thinking', reasoningEffort: 'reasoning_effort',
     };
     const fields: string[] = [];

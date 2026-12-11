@@ -22,18 +22,26 @@ export interface ChatSummarySnapshot {
 export interface ChatSummarySettings {
   generationEnabled: boolean; injectEnabled: boolean;
   secondaryEnabled: boolean; secondaryTokenThreshold: number; fixedMessageId: number | null;
+  /** AI 回复固定到源回合 run id；重写与版本切换只换 current_run_id，锚点不变。 */
+  fixedTurnId: string | null;
   requestTimeoutSeconds: number; maxOutputTokens: number | null;
   /** null 明确选择当前聊天模型／群管理员；非空值持续引用通用资产。 */
   modelConfigId: string | null; groupTriggerCount: number;
   /** 单聊每次整理的对话条数；null 跟随 AI 的单聊主视角条数，手动设置后固定不再跟随。 */
   primaryLimit: number | null;
 }
-export type ChatSummarySettingsPatch = Partial<Omit<ChatSummarySettings, 'fixedMessageId'>>;
+export type ChatSummarySettingsPatch = Partial<Omit<ChatSummarySettings, 'fixedMessageId' | 'fixedTurnId'>>;
 export const DEFAULT_CHAT_SUMMARY_SETTINGS: ChatSummarySettings = {
   generationEnabled: true, injectEnabled: true, secondaryEnabled: true, secondaryTokenThreshold: 8000, fixedMessageId: null,
+  fixedTurnId: null,
   requestTimeoutSeconds: 300, maxOutputTokens: null,
   modelConfigId: null, groupTriggerCount: 40, primaryLimit: null,
 };
+export function hasChatSummaryFixedStart(settings: ChatSummarySettings): boolean {
+  return settings.fixedMessageId != null || settings.fixedTurnId != null;
+}
+/** 固定起点的当前解析结果：turn 为用户展示中的当前 run，重写或切换版本后随之更新。 */
+export type ChatFixedStartTarget = { kind: 'user'; messageId: number } | { kind: 'turn'; runId: string };
 export type ChatSummaryLevel = 'primary' | 'secondary';
 export interface ChatSummaryRequestSettings { requestTimeoutSeconds: number; maxOutputTokens: number | null; modelConfigId: string | null }
 export interface ChatSummaryCallDiagnostics {
@@ -114,6 +122,8 @@ export interface ChatBackgroundContext {
 }
 export interface ChatSummaryContextOptions {
   importedHistoryLimit?: number;
+  includePrivateDeclineReason?: boolean;
+  consumedUserMessagesOnly?: boolean;
 }
 
 export interface ChatSummaryRepository {
@@ -122,6 +132,7 @@ export interface ChatSummaryRepository {
   invalidateServiceReferencesInTransaction(transaction: import('@platform/persistence').DatabaseTransactionExecutor, serviceConfigId: string): Promise<void>;
   readBackgroundContexts(assistantId: string, currentConversationId: string, options: ChatBackgroundContextOptions): Promise<ChatBackgroundContext[]>;
   readContext(conversationId: string, protectedMessageIds: readonly number[], options?: ChatSummaryContextOptions): Promise<ChatSummarySnapshot>;
+  clearToolHistory(assistantId: string): Promise<void>;
   prepareConversations(now: string, conversationIds?: readonly string[]): Promise<{ conversationIds: string[]; pausedConversationIds: string[] }>;
   readQueuedRevision(conversationId: string): Promise<number | null>;
   acknowledgeQueuedRevision(conversationId: string, revision: number): Promise<void>;
@@ -132,6 +143,7 @@ export interface ChatSummaryRepository {
   releaseClaim(claim: ChatSummaryClaim): Promise<void>;
   readSettings(conversationId: string): Promise<ChatSummarySettings>;
   updateSettings(conversationId: string, patch: ChatSummarySettingsPatch): Promise<void>;
+  readFixedStartTarget(conversationId: string): Promise<ChatFixedStartTarget | null>;
   setFixedStart(conversationId: string, messageId: number | null): Promise<void>;
   recordInvocation(claim: ChatSummaryTaskClaim, diagnostics: ChatSummaryCallDiagnostics, now: string): Promise<void>;
   failTask(claim: ChatSummaryTaskClaim, failure: ChatSummaryFailure, now: string): Promise<'failed' | 'waiting' | null>;

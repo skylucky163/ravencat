@@ -30,7 +30,7 @@ export function configureChatSummaryQueue(): void {
       || eventName === 'groupSpeechPlanChanged' || eventName === 'turnExecutionChanged') requestChatSummaryRun(payload.sessionId);
   } });
 }
-export function requestChatSummaryRun(conversationId?: string): void {
+function requestChatSummaryRun(conversationId?: string): void {
   if (!configured || !active) return;
   if (conversationId === undefined) scanPending = true;
   else requestedConversations.add(conversationId);

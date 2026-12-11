@@ -139,23 +139,6 @@ export function createMessageListPartsStyles(theme: PresentationTheme) {
       paddingVertical: 2,
       borderRadius: 4,
     },
-    retryButton: {
-      position: 'absolute',
-      right: 8,
-      top: '50%',
-      marginTop: -10,
-      width: 20,
-      height: 20,
-      borderRadius: 10,
-      backgroundColor: theme.colors.feedback.error,
-      justifyContent: 'center',
-      alignItems: 'center',
-    },
-    retryText: {
-      color: theme.colors.brand.onPrimary,
-      fontSize: 12,
-      fontWeight: 'bold',
-    },
     sendingIndicator: {
       position: 'absolute',
       right: 8,

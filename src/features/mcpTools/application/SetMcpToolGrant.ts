@@ -1,17 +1,12 @@
 /** 逐工具授权的查看与设置；连接成功后新发现工具默认开启，用户可按需关闭。 */
 
-import type { McpToolGrant } from '../domain/McpToolGrant';
 import { getMcpToolsRuntimeDependencies } from './McpToolsRuntimeDependencies';
 import { McpConfigError } from './McpConfigError';
-import {
-  parseMcpDiscoverySnapshot,
-} from './McpDiscoverySnapshot';
+import { parseMcpDiscoverySnapshot } from './McpDiscoverySnapshot';
 
 export interface McpDiscoveredToolGrantView {
   remoteToolName: string;
-  localToolName: string;
   description: string;
-  schemaFingerprint: string;
   enabled: boolean;
   /** schema 变化后旧授权指纹与当前快照不一致时标记为需要重新授权。 */
   stale: boolean;
@@ -27,7 +22,7 @@ export async function listMcpDiscoveredToolGrants(
   if (!server) {
     throw new McpConfigError('SERVER_NOT_FOUND', 'MCP Server 不存在');
   }
-  const snapshot = parseMcpDiscoverySnapshot(server.toolSnapshotJson);
+  const snapshot = parseMcpDiscoverySnapshot(server);
   const grants = await runtime.toolGrantRepository.listByServer(serverId);
   const grantByRemote = new Map(grants.map((grant) => [grant.remoteToolName, grant]));
 
@@ -36,9 +31,7 @@ export async function listMcpDiscoveredToolGrants(
     .filter((grant) => !snapshotTools.some((tool) => tool.remoteName === grant.remoteToolName))
     .map((grant) => ({
       remoteToolName: grant.remoteToolName,
-      localToolName: grant.localToolName,
       description: '',
-      schemaFingerprint: grant.schemaFingerprint,
       enabled: false,
       stale: true,
       canAuthorize: false,
@@ -49,9 +42,7 @@ export async function listMcpDiscoveredToolGrants(
       const grant = grantByRemote.get(tool.remoteName);
       return {
         remoteToolName: tool.remoteName,
-        localToolName: tool.localName,
         description: tool.description,
-        schemaFingerprint: tool.schemaFingerprint,
         enabled: grant?.enabled === true && grant.schemaFingerprint === tool.schemaFingerprint,
         stale: grant !== undefined && grant.schemaFingerprint !== tool.schemaFingerprint,
         canAuthorize: true,
@@ -65,20 +56,20 @@ export async function setMcpToolGrant(input: {
   serverId: string;
   remoteToolName: string;
   enabled: boolean;
-}): Promise<McpToolGrant> {
+}): Promise<void> {
   const runtime = getMcpToolsRuntimeDependencies();
   const server = await runtime.serverConfigRepository.getById(input.serverId);
   if (!server) {
     throw new McpConfigError('SERVER_NOT_FOUND', 'MCP Server 不存在');
   }
-  const snapshot = parseMcpDiscoverySnapshot(server.toolSnapshotJson);
+  const snapshot = parseMcpDiscoverySnapshot(server);
   const tool = snapshot?.tools.find((item) => item.remoteName === input.remoteToolName);
   if (!tool) {
     throw new McpConfigError('TOOL_NOT_DISCOVERED', '该工具不在最近一次发现结果中');
   }
 
   return runtime.toolGrantRepository.upsert({
-    serverId: input.serverId,
+    serverId: server.id,
     remoteToolName: tool.remoteName,
     localToolName: tool.localName,
     enabled: input.enabled,

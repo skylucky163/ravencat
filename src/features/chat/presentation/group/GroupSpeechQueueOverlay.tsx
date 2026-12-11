@@ -93,6 +93,7 @@ export default function GroupSpeechQueueOverlay({
     running: { label: '回复中', color: theme.colors.brand.primary },
     completed: { label: '已完成', color: theme.colors.feedback.success },
     partial: { label: '部分回复', color: theme.colors.feedback.warning },
+    declined: { label: '选择不发言', color: theme.colors.text.secondary },
     failed: { label: '失败', color: theme.colors.feedback.error },
     skipped: { label: '已跳过', color: theme.colors.text.secondary },
     superseded: { label: '已换代', color: theme.colors.text.secondary },

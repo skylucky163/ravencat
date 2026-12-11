@@ -5,6 +5,8 @@ import { getChatPresentationVariant, isPaperNoteTheme } from '@shared/theme';
 import type { PresentationTheme } from '@shared/theme';
 
 export function createMessageBubbleSupplementStyles(theme: PresentationTheme) {
+  const retryButtonSize = 20;
+  const retryGutterWidth = retryButtonSize + theme.spacing.sm;
   return StyleSheet.create({
     replyContainer: {
       marginTop: 6,
@@ -144,6 +146,43 @@ export function createMessageBubbleSupplementStyles(theme: PresentationTheme) {
       fontSize: 10,
       color: theme.colors.text.secondary,
     },
+    // 为重发按钮留出可点击的区域，定位范围只包含气泡，不包含头像或引用。
+    retryGutter: {
+      paddingLeft: retryGutterWidth,
+    },
+    // 纸条红点跟随正文宽度排列，不能绝对定位到屏幕边缘。
+    paperNoteRetryRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+    },
+    paperNoteRetryContent: {
+      flexShrink: 1,
+      minWidth: 0,
+    },
+    retryButton: {
+      position: 'absolute',
+      left: 0,
+      top: '50%',
+      marginTop: -retryButtonSize / 2,
+      width: retryButtonSize,
+      height: retryButtonSize,
+      borderRadius: retryButtonSize / 2,
+      backgroundColor: theme.colors.feedback.error,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    paperNoteRetryButton: {
+      position: 'relative',
+      top: 0,
+      marginTop: 0,
+      marginLeft: theme.spacing.sm,
+      flexShrink: 0,
+    },
+    retryText: {
+      color: theme.colors.brand.onPrimary,
+      fontSize: 12,
+      fontWeight: 'bold',
+    },
     selectedBubbleOverlay: {
       position: 'absolute',
       top: 0,
@@ -153,6 +192,9 @@ export function createMessageBubbleSupplementStyles(theme: PresentationTheme) {
       backgroundColor: theme.colors.surface.overlay,
       borderRadius: theme.radius.sm,
       zIndex: 2,
+    },
+    selectedBubbleOverlayWithRetry: {
+      left: retryGutterWidth,
     },
   });
 }

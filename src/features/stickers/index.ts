@@ -50,7 +50,6 @@ export {
 export {
   STICKER_EMBEDDING_BATCH_SIZE,
   generateStickerEmbeddingBatch,
-  getStickerEmbeddingIndexStatus,
   rebuildStickerEmbeddingIndex,
 } from './application/StickerEmbeddings';
 export {

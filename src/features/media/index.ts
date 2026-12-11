@@ -44,7 +44,6 @@ export {
   cleanupMediaAssetOrphans,
   collectChatSessionMediaAssetCandidatesInTransaction,
   collectAssistantMediaAssetCandidatesInTransaction,
-  getMediaAsset,
   releaseMediaAssetCandidates,
   resolveMediaAsset,
   resolveMediaAssetReferenceUri,

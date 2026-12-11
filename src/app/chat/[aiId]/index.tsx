@@ -8,6 +8,9 @@ export default function ChatConversationRoute() {
   const openAssistantProfile = useCallback((assistantId: string) => {
     router.push(`/assistants/${encodeURIComponent(assistantId)}` as Href);
   }, [router]);
+  const openMemory = useCallback((assistantId: string) => {
+    router.push({ pathname: '/memory', params: { assistantId, openPanel: '1' } } as Href);
+  }, [router]);
   const [routeFocused, setRouteFocused] = useState(false);
   useFocusEffect(useCallback(() => {
     setRouteFocused(true);
@@ -36,6 +39,7 @@ export default function ChatConversationRoute() {
       anchorMessageId={anchorMessageId}
       routeFocused={routeFocused}
       onOpenAssistantProfile={openAssistantProfile}
+      onOpenMemory={openMemory}
     />
   );
 }

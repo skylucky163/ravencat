@@ -41,7 +41,6 @@ export interface VoiceRecordingProgress {
 export interface VoiceRecordingPort {
   start(params: {
     onAudioChunk: (chunk: ArrayBuffer) => void;
-    onError: (error: VoiceRecordingError) => void;
     onProgress?: (progress: VoiceRecordingProgress) => void;
   }): Promise<VoiceRecordingSession>;
 }
@@ -65,7 +64,6 @@ export async function requestMicrophonePermission(): Promise<boolean> {
 class NativeVoiceRecordingPort implements VoiceRecordingPort {
   async start(params: {
     onAudioChunk: (chunk: ArrayBuffer) => void;
-    onError: (error: VoiceRecordingError) => void;
     onProgress?: (progress: VoiceRecordingProgress) => void;
   }): Promise<VoiceRecordingSession> {
     if (!(await requestMicrophonePermission())) {
@@ -74,35 +72,28 @@ class NativeVoiceRecordingPort implements VoiceRecordingPort {
 
     const sessionId = createRandomUUID();
     let recordedBytes = 0;
-    const subscriptions = [
-      addVoiceAudioListener('onRecordingChunk', (event) => {
-        if (event.sessionId !== sessionId) return;
-        const chunk = decodeBase64(event.base64);
-        params.onAudioChunk(chunk);
-        if (params.onProgress) {
-          recordedBytes += chunk.byteLength;
-          // 与 native 的 16 kHz、单声道、PCM16 契约一致，静音也计入实际录制时长。
-          const samples = new DataView(chunk);
-          let sumSquares = 0;
-          for (let offset = 0; offset < chunk.byteLength; offset += 2) {
-            const sample = samples.getInt16(offset, true) / 32768;
-            sumSquares += sample * sample;
-          }
-          const rms = Math.sqrt(sumSquares / (chunk.byteLength / 2));
-          const level = rms > 0 ? Math.max(0, Math.min(1, (20 * Math.log10(rms) + 60) / 60)) : 0;
-          params.onProgress({ durationMs: recordedBytes / 32, level });
+    const subscription = addVoiceAudioListener('onRecordingChunk', (event) => {
+      if (event.sessionId !== sessionId) return;
+      const chunk = decodeBase64(event.base64);
+      params.onAudioChunk(chunk);
+      if (params.onProgress) {
+        recordedBytes += chunk.byteLength;
+        // 与 native 的 16 kHz、单声道、PCM16 契约一致，静音也计入实际录制时长。
+        const samples = new DataView(chunk);
+        let sumSquares = 0;
+        for (let offset = 0; offset < chunk.byteLength; offset += 2) {
+          const sample = samples.getInt16(offset, true) / 32768;
+          sumSquares += sample * sample;
         }
-      }),
-      addVoiceAudioListener('onRecordingError', (event) => {
-        if (event.sessionId === sessionId) {
-          params.onError(new VoiceRecordingError('VOICE_RECORDING_FAILED', event.message));
-        }
-      }),
-    ];
+        const rms = Math.sqrt(sumSquares / (chunk.byteLength / 2));
+        const level = rms > 0 ? Math.max(0, Math.min(1, (20 * Math.log10(rms) + 60) / 60)) : 0;
+        params.onProgress({ durationMs: recordedBytes / 32, level });
+      }
+    });
     try {
       await startVoiceRecording({ sessionId, sampleRate: 16_000, chunkDurationMs: 200 });
     } catch (error) {
-      subscriptions.forEach((subscription) => subscription.remove());
+      subscription.remove();
       throw new VoiceRecordingError(
         'VOICE_RECORDING_START_FAILED',
         error instanceof Error ? error.message : '无法开始录音'
@@ -110,13 +101,11 @@ class NativeVoiceRecordingPort implements VoiceRecordingPort {
     }
 
     let active = true;
-    // detach 只移除事件订阅；stop() 必须先等 native stop barrier 完成再 detach，
-    // 否则录音线程在 barrier 内产生的最后一个 chunk 会被丢弃（腾讯实时 ASR 吞字）。
-    const detach = () => subscriptions.forEach((subscription) => subscription.remove());
+    // stop() 必须先等 native stop barrier 再移除订阅，保证最后一个 chunk 仍能交给转写。
     const close = () => {
       if (!active) return false;
       active = false;
-      detach();
+      subscription.remove();
       return true;
     };
     return {

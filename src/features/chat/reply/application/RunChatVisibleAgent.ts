@@ -1,10 +1,11 @@
 /** 日程只提供触发上下文；展示、工具检查点、正式提交与交付复用普通聊天。 */
-import { AgentRunEventQueue, type AgentRunEvent, type AgentRunModelGateway, type AgentRunResult,
+import { AgentRunEventQueue, AgentRuntimeTerminalError, type AgentRunEvent, type AgentRunModelGateway, type AgentRunResult,
   type AgentRuntimeRequest, type BaseAIClientAgentModelTurn } from '@platform/agentRuntime';
 import type { AgentToolExecutionContext, ToolContext } from '@shared/aiTools';
 import { getChatMessageRuntimeDependencies } from '../../messages/application/ChatMessageRuntime';
 import { emitChatMessagesUpdated } from '../../messages/events/ChatEvents';
 import { ChatAgentRunFailedError, ChatAgentRunProjector, type FinalAssistantPolicy } from '../agent/ChatAgentRunProjector';
+import { isInvalidPrivateChatSilence } from './AutonomousReplyContract';
 import { ChatReplyRunCancelledError } from './ChatReplyAbort';
 import { getChatReplyRuntimeDependencies } from './ChatReplyRuntimeDependencies';
 import { buildMessageMetadata } from './ChatReplyMetadata';
@@ -12,6 +13,10 @@ import { formatMessageTime } from './ChatReplyUtils';
 import { ChatTurnPresentation } from './ChatTurnPresentationRuntime';
 import { createSingleTransactionTurnCommit } from './SingleTransactionTurnCommit';
 import type { AIReplyConfig, AIReplyRuntimeContext } from './ChatReplyTypes';
+import { getDirectChatBlockForSession } from '../../conversation/application/DirectChatBlocking';
+import { describeDirectChatBlockForAssistant, isDirectChatBlocked } from '../../conversation/domain/DirectChatBlock';
+import type { ConversationTurnCommitItem } from '../domain/ConversationTurn';
+import type { CreateMessageInput } from '../../messages/domain/ChatMessage';
 
 export function listChatAgentActivityEvidence(runIds: readonly string[]) {
   return getChatMessageRuntimeDependencies().messages.listAgentActivityEvidence(runIds);
@@ -27,6 +32,7 @@ export async function interruptAbandonedChatAgentActivities(): Promise<void> {
 
 export interface ChatVisibleAgentModelGateway extends AgentRunModelGateway {
   takeCompletedTurn(stepIndex: number): BaseAIClientAgentModelTurn;
+  requireModelRequestError(): Error;
 }
 
 export interface PreparedChatVisibleAgent {
@@ -42,7 +48,7 @@ export interface RunChatVisibleAgentParams {
   runtimeContext: AIReplyRuntimeContext;
   finalAssistantPolicy: FinalAssistantPolicy;
   signal?: AbortSignal;
-  prepare(signal: AbortSignal): Promise<PreparedChatVisibleAgent>;
+  prepare(signal: AbortSignal, privateChatBlockNotice: string): Promise<PreparedChatVisibleAgent>;
 }
 
 export async function runChatVisibleAgent(params: RunChatVisibleAgentParams): Promise<AgentRunResult> {
@@ -51,6 +57,9 @@ export async function runChatVisibleAgent(params: RunChatVisibleAgentParams): Pr
   // 只将展示绑定到调用方的持久 owner；读取期间的接管仍由 open/T3 的事务 fence 裁决。
   const run = await turns.getActiveRun(params.sessionId);
   if (!run || run.runId !== params.runId) throw new ChatReplyRunCancelledError('superseded');
+  const block = await getDirectChatBlockForSession(params.sessionId);
+  const shieldedOutput = block.userAt !== null;
+  const suppressedOutput = isDirectChatBlocked(block);
   const cancellation = createProjectionCancellation(params.signal);
   const presentation = new ChatTurnPresentation(run, params.aiConfig.agentId, params.aiConfig.id, {
     signal: cancellation.signal, executionDeadlineAt: params.runtimeContext.executionDeadlineAt,
@@ -76,7 +85,16 @@ export async function runChatVisibleAgent(params: RunChatVisibleAgentParams): Pr
   };
   try {
     if (recordActivity) await recordTrigger();
-    const prepared = await params.prepare(cancellation.signal);
+    const privateChatBlockNotice = suppressedOutput ? [
+      describeDirectChatBlockForAssistant(block),
+      shieldedOutput
+        ? '私聊正文只会折叠为「屏蔽的消息」，不会作为普通私聊投递。'
+        : '本轮的私聊正文不会投递。',
+      '你可以继续处理日程，也可以选择保持沉默。',
+      ...(block.assistantAt !== null ? ['你可以直接解除自己设下的拉黑。'] : []),
+      ...(block.userAt !== null ? ['用户设下的拉黑只能由用户解除；若要请求解除，可以通过内置邮件工具联系。'] : []),
+    ].join('') : '';
+    const prepared = await params.prepare(cancellation.signal, privateChatBlockNotice);
     persistence.configureSegmentDelivery!({ aiConfig: params.aiConfig, runtimeContext: params.runtimeContext,
       callbacks: { notifyUI: emitChatMessagesUpdated } });
     const projector = new ChatAgentRunProjector({
@@ -87,11 +105,20 @@ export async function runChatVisibleAgent(params: RunChatVisibleAgentParams): Pr
         modelTransport: prepared.request.task.modelTransport, enableTools: prepared.request.task.allowedToolNames.length > 0,
       },
       projection: { kind: 'canonical', commit: {
-        commitAgentTimeline: input => persistence.commitAgentTimeline!(input),
-        commitAgentOutput: persistence.commitAgentOutput,
+        commitAgentTimeline: input => persistence.commitAgentTimeline!({
+          ...input, items: shieldedOutput ? input.items.map(shieldScheduleMessage) : suppressedOutput
+            ? input.items.filter(item => item.message.senderType !== 'assistant') : input.items,
+        }),
+        commitAgentOutput: suppressedOutput ? async () => ({ outcome: 'deferred', messages: [] }) : persistence.commitAgentOutput,
       } },
       stopRuntime: cancellation.stop, replyRunId: params.runId,
-      finalAssistantPolicy: params.finalAssistantPolicy, timelineSink: presentation.sink,
+      finalAssistantPolicy: params.finalAssistantPolicy,
+      timelineSink: suppressedOutput ? {
+        onDirty: read => presentation.sink.onDirty?.(() => read().flatMap(snapshot => {
+          if (snapshot.kind !== 'assistant') return [snapshot];
+          return shieldedOutput ? [{ ...snapshot, kind: 'reasoning', metadataJson: JSON.stringify({ blockedScheduleMessage: true }) }] : [];
+        })),
+      } : presentation.sink,
     });
     const projectEvent = async (event: AgentRunEvent): Promise<void> => {
       presentation.observeRunEvent(event);
@@ -105,10 +132,21 @@ export async function runChatVisibleAgent(params: RunChatVisibleAgentParams): Pr
     const result = await replyDependencies.agent.run({
       ...prepared.request, runId: params.runId, signal: cancellation.signal,
       eventSink: events ? events.enqueue.bind(events) : projectEvent,
-      modelGateway: prepared.modelGateway, createLegacyContext: prepared.createLegacyContext,
+      modelGateway: {
+        async runTurn(...args) {
+          const turn = await prepared.modelGateway.runTurn(...args);
+          if (recordActivity && isInvalidPrivateChatSilence(turn)) {
+            throw new AgentRuntimeTerminalError('MODEL_PROTOCOL_ERROR');
+          }
+          return turn;
+        },
+      },
+      createLegacyContext: prepared.createLegacyContext,
     });
     await events?.drain();
-    if (result.terminalCode === 'MODEL_REQUEST_FAILED') await projector.failRun(result);
+    const requestError = result.terminalCode === 'MODEL_REQUEST_FAILED'
+      ? prepared.modelGateway.requireModelRequestError() : null;
+    if (requestError) await projector.failRun(result);
     else {
       try { await projector.completeRun(result); }
       catch (error) {
@@ -117,7 +155,7 @@ export async function runChatVisibleAgent(params: RunChatVisibleAgentParams): Pr
     }
     // 非成功执行没有 T3；共享展示 owner 封闭已交付片段，不补发未完成正文。
     if (persistence.turnCommitOutcome!() !== 'committed') await presentation.stopFromHost(result.terminalCode);
-    return result;
+    return requestError ? { ...result, error: requestError } : result;
   } catch (error) {
     await presentation.stopFromHost(cancellation.signal.aborted ? 'CANCELLED_BY_USER' : 'EXECUTION_FAILED');
     throw error;
@@ -125,6 +163,19 @@ export async function runChatVisibleAgent(params: RunChatVisibleAgentParams): Pr
     try { await presentation.finish(); }
     finally { cancellation.dispose(); }
   }
+}
+
+function shieldScheduleMessage(item: ConversationTurnCommitItem): ConversationTurnCommitItem {
+  if (item.message.senderType !== 'assistant') return item;
+  const shield = (message: CreateMessageInput): CreateMessageInput => ({
+    ...message, senderType: 'system', isRead: true,
+    metadataJson: JSON.stringify({ ...JSON.parse(message.metadataJson ?? '{}'), blockedScheduleMessage: true }),
+  });
+  const materialize = item.materializeInTransaction;
+  return {
+    ...item, message: shield(item.message),
+    ...(materialize ? { materializeInTransaction: async (transaction, input) => shield(await materialize(transaction, input)) } : {}),
+  };
 }
 
 function createProjectionCancellation(source: AbortSignal | undefined) {

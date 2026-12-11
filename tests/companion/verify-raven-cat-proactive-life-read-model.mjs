@@ -6,10 +6,13 @@ import { loadSqliteModule } from '../helpers/sqlite-bootstrap-fixture.mjs';
 
 const schema = loadSqliteModule('ravenCatCompanionSchema');
 const timing = loadTypeScriptModule('src/features/companion/domain/AIScheduleTiming.ts');
+const schedules = loadTypeScriptModule('src/features/companion/domain/AISchedule.ts', { './AIScheduleTiming': timing });
 const db = new DatabaseSync(':memory:');
 db.exec(schema.RAVEN_CAT_AI_SCHEDULES_SCHEMA);
+db.exec(schema.RAVEN_CAT_AI_SCHEDULE_CONTEXT_SCHEMA);
 let inTransaction = false, mutation = null, injectMutation = false;
 const executor = {
+  getFirstAsync: async (sql, params = []) => db.prepare(sql).get(...params) ?? null,
   getAllAsync: async (sql, params = []) => {
     const rows = db.prepare(sql).all(...params);
     if (injectMutation) {
@@ -28,6 +31,7 @@ const executor = {
 };
 const { SQLiteProactiveLifeReadRepository } = loadTypeScriptModule('src/features/companion/infrastructure/SQLiteProactiveLifeReadRepository.ts', {
   '@platform/persistence': { databaseCoordinator: { openTaskExecutor: () => executor } },
+  '../domain/AISchedule': schedules,
   '../domain/AIScheduleTiming': timing,
 });
 const repository = new SQLiteProactiveLifeReadRepository();
@@ -82,6 +86,16 @@ const proof = new Map([
 const queries = loadTypeScriptModule('src/features/companion/application/ProactiveLifeReadQueries.ts', {
   './CompanionRuntimeDependencies':{ getCompanionRuntimeDependencies:()=>({ repositories:{proactiveLife:repository},chat:{listAgentActivityEvidence:async ids=>ids.flatMap(id=>proof.has(id)?[proof.get(id)]:[])}}) },
 });
+db.prepare(`INSERT INTO raven_cat_ai_schedule_context(schedule_id, reason, occurred_at, acknowledged_at)
+  VALUES ('history', 'MODEL_REQUEST_FAILED:network', ?, ?)`).run(now, now);
+const failedDetail = await queries.getProactiveLifeScheduleDetail({ scheduleId: 'history', ownerAIId: 'a' });
+assert.equal(failedDetail.schedule.claimedByRunId, 'history-run');
+assert.equal(failedDetail.resultReason, 'MODEL_REQUEST_FAILED:network', '聊天读过的结果仍属于原日程的历史');
+assert.equal(await queries.getProactiveLifeScheduleDetail({ scheduleId: 'history', ownerAIId: 'b' }), null);
+const oldDetail = await queries.getProactiveLifeScheduleDetail({ scheduleId: 'expired', ownerAIId: 'a' });
+assert.equal(oldDetail.resultReason, null);
+assert.equal(oldDetail.schedule.cancelledReason, 'expired');
+
 let enriched = await queries.loadProactiveLifeCalendar({...base,limit:25,days:[day]});
 assert.equal(enriched.page.items.find(row=>row.kind==='running').item.modelResponded,true);
 assert.equal(enriched.page.items.find(row=>row.item.sourceId==='history').item.completionDisposition,'completed');

@@ -49,6 +49,7 @@ module.exports = ({ config }) => {
       ["./plugins/withAndroidDevelopmentIcon", developmentIcon],
       "./plugins/withAndroidReleaseIcon",
       "./plugins/withAndroidReleaseSigning",
+      "./plugins/withAccessibilityAssistant",
       "./plugins/withFixedFontScale",
       "expo-router",
       "expo-font",

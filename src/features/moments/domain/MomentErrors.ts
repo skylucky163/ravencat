@@ -8,6 +8,7 @@ export type MomentDomainErrorCode =
   | 'malformed_audience_agent_id'
   | 'unknown_audience_agent_id'
   | 'moment_not_visible'
+  | 'moment_contact_blocked'
   | 'moment_not_found'
   | 'comment_not_found'
   | 'comment_moment_mismatch'

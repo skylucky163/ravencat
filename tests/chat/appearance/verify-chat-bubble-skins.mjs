@@ -1,5 +1,6 @@
 /** 验证皮肤编辑边界、同事务媒体引用、备份快照以及异步解码前的发布行为。 */
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -69,6 +70,7 @@ const deletedImages = [];
 let corruptedPngHeader = false;
 let imageReads = 0;
 let animatedImage = false;
+let bitmapOrientationSwapsAxes = false;
 const inspectedImages = load('src/platform/device/InspectLocalImage.ts', {
   'expo-file-system': { File: class {
     constructor(uri) { this.uri = uri; }
@@ -78,8 +80,19 @@ const inspectedImages = load('src/platform/device/InspectLocalImage.ts', {
       imageReads++;
       if (this.uri === 'file:///broken.png') throw new Error('PNG 解码失败');
       if (corruptedPngHeader) return Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
-      if (pickedImage.mimeType === 'image/jpeg') return Uint8Array.from([255, 216, 255]);
-      if (pickedImage.mimeType === 'image/webp') return Uint8Array.from([82, 73, 70, 70, 0, 0, 0, 0, 87, 69, 66, 80]);
+      if (pickedImage.mimeType === 'image/jpeg') {
+        const sof = Buffer.from([0xff, 0xc0, 0, 11, 8, 0, 0, 0, 0, 1, 1, 0x11, 0]);
+        sof.writeUInt16BE(pickedImage.height, 5);
+        sof.writeUInt16BE(pickedImage.width, 7);
+        return Uint8Array.from(Buffer.concat([Buffer.from([0xff, 0xd8]), sof]));
+      }
+      if (pickedImage.mimeType === 'image/webp') {
+        const vp8x = Buffer.from([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50,
+          0x56, 0x50, 0x38, 0x58, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        vp8x.writeUIntLE(pickedImage.width - 1, 24, 3);
+        vp8x.writeUIntLE(pickedImage.height - 1, 27, 3);
+        return Uint8Array.from(vp8x);
+      }
       const header = new Uint8Array(pickedImage.byteSize);
       header.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
       const view = new DataView(header.buffer);
@@ -87,16 +100,14 @@ const inspectedImages = load('src/platform/device/InspectLocalImage.ts', {
       return header;
     }
   } },
-  'react-native': { Image: { getSize: async () => pickedImage.mimeType === 'image/png'
-    ? { width: Math.floor(pickedImage.width / 2), height: Math.floor(pickedImage.height / 2) }
-    : { width: pickedImage.width, height: pickedImage.height } } },
+  '../../../modules/vision-image': { nativeVisionImage: { validateImageFile: async () => {} } },
   './ImageAnimation': { detectImageAnimation: () => animatedImage },
 });
 assert.deepEqual(await inspectedImages.inspectLocalImage('file:///original.png'), { ...pickedImage, isAnimated: false },
-  'Android 解码降采样为 1750×1250 时，检查结果仍应是 PNG 原始 3500×2500');
+  '采样检查不改变 PNG 原始的 3500×2500 尺寸');
 pickedImage = { ...pickedImage, width: 9000 };
-await assert.rejects(inspectedImages.inspectLocalImage('file:///too-wide.png'), /8192/,
-  '原始 PNG 超限时，不能因解码后宽度缩小而绕过文件边界');
+assert.deepEqual(await inspectedImages.inspectLocalImage('file:///too-wide.png'), { ...pickedImage, isAnimated: false },
+  '原始 PNG 尺寸按真实容器回报；供应商尺寸限制不属于文件边界');
 pickedImage = { ...pickedImage, width: 3500 };
 corruptedPngHeader = true;
 await assert.rejects(inspectedImages.inspectLocalImage('file:///truncated.png'), /PNG.*文件头损坏/);
@@ -111,14 +122,16 @@ const normalization = load('src/platform/device/MessageBubbleBackground.ts', {
     deleteAsync: async uri => { temporaryImages.delete(uri); deletedImages.push(uri); } },
   './InspectLocalImage': inspectedImages,
   'expo-image-manipulator': { SaveFormat: { PNG: 'png' }, ImageManipulator: { manipulate: () => {
-    let width = pickedImage.width;
-    let height = pickedImage.height;
+    let width = bitmapOrientationSwapsAxes ? pickedImage.height : pickedImage.width;
+    let height = bitmapOrientationSwapsAxes ? pickedImage.width : pickedImage.height;
     return {
       resize(size) {
         if (size.width) { height = Math.floor(height * size.width / width); width = size.width; }
         else { width = Math.floor(width * size.height / height); height = size.height; }
+        return this;
       },
       async renderAsync() { return {
+        width, height,
         async saveAsync(options) {
           const result = { uri: `file:///normalized-${++saveCount}.png`, width, height, format: options.format };
           temporaryImages.set(result.uri, result);
@@ -160,6 +173,12 @@ for (const mimeType of ['image/jpeg', 'image/webp']) {
     assert.equal(temporaryImages.size, 0, '格式转换中间图和草稿副本均被释放');
   }
 }
+pickedImage = { width: 4000, height: 2000, mimeType: 'image/jpeg', byteSize: 1024 };
+bitmapOrientationSwapsAxes = true;
+const rotatedBackdrop = await normalization.prepareBubbleSkinImport('file:///rotated.jpg');
+assert.deepEqual(temporaryImages.get(rotatedBackdrop.uri), { uri: rotatedBackdrop.uri, width: 512, height: 1024, format: 'png' });
+await rotatedBackdrop.dispose();
+bitmapOrientationSwapsAxes = false;
 await assert.rejects(normalization.prepareBubbleDraftImage('file:///broken.png', 'background'), /无法读取或已损坏/,
   '读取失败继续报告真实文件错误，不伪装成格式不符');
 pickedImage = { width: 3500, height: 2500, mimeType: 'image/png', byteSize: 2 * 1024 * 1024 };

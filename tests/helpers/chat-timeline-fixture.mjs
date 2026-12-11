@@ -17,14 +17,17 @@ function loadSource(url) {
 const compile = (url) => ts.transpileModule(fs.readFileSync(url, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const schema = { exports: {} };
-const schemaUrl = new URL('../../src/platform/persistence/sqlite/chatSummarySchema.ts', import.meta.url);
-new Function('require', 'module', 'exports', compile(schemaUrl))((id) => loadSource(new URL(`${id}.ts`, schemaUrl)), schema, schema.exports);
-const statements = [];
-await schema.exports.migrateChatSummary({ execAsync: async (sql) => { statements.push(sql); } });
 export function installChatTimelineSchema(database) {
-  for (const sql of statements) database.exec(sql);
   const { SCHEMAS } = loadSource(new URL('../../src/platform/persistence/sqlite/schema.ts', import.meta.url));
+  database.exec(SCHEMAS.chatSummary);
+  // 有些用例先写入消息，再装配时间线，此处补齐触发器建立前的回合锚点。
+  database.exec(`
+    INSERT OR IGNORE INTO chat_timeline_run_anchors (session_id, turn_run_id, id, created_at)
+    SELECT session_id, turn_run_id, id, created_at
+    FROM messages
+    WHERE turn_run_id IS NOT NULL AND turn_item_index = 1;
+  `);
+  database.exec(SCHEMAS.chatTimelineRunAnchor);
   database.exec(SCHEMAS.conversationTurnRuns);
   database.exec(SCHEMAS.conversationTurnState);
   const columns = database.prepare("PRAGMA table_info('conversation_turn_runs')").all();

@@ -7,7 +7,7 @@ import { ChevronDown, ChevronUp, Search, StarOff, X } from 'lucide-react-native'
 import { ThemedSurface, useTheme, useThemedStyles } from '@shared/theme';
 import { AppTextInput, KeyboardAvoidingContainer, showAppDialog } from '@shared/ui';
 import NavigationHeader from '@shared/ui/NavigationHeader';
-import { listChatFavorites, removeChatFavorite } from '../../favorites/application/ChatFavorites';
+import { listChatFavorites, readChatFavoriteGroup, removeChatFavorite, removeChatFavoriteGroup } from '../../favorites/application/ChatFavorites';
 import type { ChatFavoriteListItem, ChatFavoriteCategory, ChatFavoriteCursor } from '../../favorites/domain/ChatFavorite';
 import { voiceMessagePlaybackCoordinator } from '../../messages/application/VoiceMessagePlaybackCoordinator';
 import ImageAttachmentCard from '../messages/MessageBubble/ImageAttachmentCard';
@@ -32,10 +32,15 @@ export default function ChatFavoritesScreen({ onBack }: { onBack(): void }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<ChatFavoriteListItem | null>(null);
+  const [groupItems, setGroupItems] = useState<ChatFavoriteListItem[]>([]);
   const [reasoningExpanded, setReasoningExpanded] = useState(false);
   const [file, setFile] = useState<Parameters<PreviewFileHandler>[0] | null>(null);
   const requestVersion = useRef(0);
+  const detailRequest = useRef(0);
+  const detailScroll = useRef<ScrollView>(null);
+  const didPositionGroup = useRef(false);
   const busy = useRef(false);
+  const refreshFocusedList = useRef<(() => Promise<void>) | null>(null);
   const load = useCallback(async (nextCursor: ChatFavoriteCursor | null) => {
     if (nextCursor && busy.current) return;
     const version = nextCursor ? requestVersion.current : ++requestVersion.current;
@@ -53,8 +58,11 @@ export default function ChatFavoritesScreen({ onBack }: { onBack(): void }) {
     }
   }, [category, query]);
   useFocusEffect(useCallback(() => {
-    void load(null);
+    const refresh = () => load(null);
+    refreshFocusedList.current = refresh;
+    void refresh();
     return () => {
+      refreshFocusedList.current = null;
       ++requestVersion.current; busy.current = false;
       // 失焦时释放此页面持有的预览，避免原生 Modal 遮住新的宿主路由。
       setItems([]); setCursor(null); setSelected(null); setFile(null);
@@ -62,18 +70,36 @@ export default function ChatFavoritesScreen({ onBack }: { onBack(): void }) {
     };
   }, [load]));
 
-  const remove = (favorite: ChatFavoriteListItem) => showAppDialog({ title: '取消收藏', message: '确定要取消收藏这条消息吗？', buttons: [
+  const remove = (favorite: ChatFavoriteListItem) => showAppDialog({ title: '取消收藏',
+    message: favorite.group ? '确定要取消收藏这一整轮回复吗？' : '确定要取消收藏这条消息吗？', buttons: [
     { text: '取消', style: 'cancel' }, { text: '取消收藏', style: 'destructive', onPress: async () => {
       try {
         await voiceMessagePlaybackCoordinator.stop();
-        await removeChatFavorite(favorite.id);
-        setSelected(null);
-        await load(null);
+        if (favorite.group) await removeChatFavoriteGroup(favorite.group.id);
+        else await removeChatFavorite(favorite.id);
+        // 删除等待媒体清理期间，列表可能已切到其他关键词或分类。
+        const refresh = refreshFocusedList.current;
+        if (!refresh) return;
+        setSelected(current => current?.id === favorite.id ? null : current);
+        await refresh();
       } catch (failure) { showAppDialog({ title: '取消收藏失败', message: failure instanceof Error ? failure.message : '无法取消收藏', tone: 'error' }); }
     } },
   ] });
-  const closeDetails = () => { setSelected(null); void voiceMessagePlaybackCoordinator.stop(); };
-  const openDetails = (favorite: ChatFavoriteListItem) => { setReasoningExpanded(false); setSelected(favorite); };
+  const closeDetails = () => { ++detailRequest.current; setSelected(null); void voiceMessagePlaybackCoordinator.stop(); };
+  const openDetails = async (favorite: ChatFavoriteListItem) => {
+    const request = ++detailRequest.current;
+    try {
+      const entries = favorite.group ? await readChatFavoriteGroup(favorite.group.id) : [];
+      if (detailRequest.current !== request) return;
+      if (favorite.group && !entries.length) throw new Error('这组收藏已被移除');
+      didPositionGroup.current = false;
+      setGroupItems(entries);
+      setReasoningExpanded(false);
+      setSelected(favorite);
+    } catch (error) {
+      if (detailRequest.current === request) showAppDialog({ title: '无法打开收藏', message: error instanceof Error ? error.message : String(error), tone: 'error' });
+    }
+  };
   const audio = (favorite: ChatFavoriteListItem) => favorite.snapshot.voice ? <VoiceMessageCard
     playbackTarget={{ kind: 'favorite', id: favorite.id }} voice={favorite.snapshot.voice}
     transcript={favorite.snapshot.text} isTranscriptExpanded={false} isMe={false}
@@ -82,11 +108,11 @@ export default function ChatFavoritesScreen({ onBack }: { onBack(): void }) {
     <View style={styles.cardHeader}>
       <TouchableOpacity style={{ flex: 1 }} accessibilityRole="button" accessibilityLabel="查看收藏详情" onPress={() => openDetails(item)}>
         <Text style={styles.author}>{item.authorName} · {item.snapshot.authorKind === 'user' ? '用户' : 'AI'}</Text>
-        <Text style={styles.meta}>来自 {item.sourceName}</Text>
+        <Text style={styles.meta}>来自 {item.sourceName}{item.group ? item.group.summary ? ` · 整轮回复 · ${item.group.count} 条` : ' · 来自整轮收藏' : ''}</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={styles.remove} accessibilityRole="button" accessibilityLabel="取消收藏" onPress={() => remove(item)}>
+      {!item.group ? <TouchableOpacity style={styles.remove} accessibilityRole="button" accessibilityLabel="取消收藏" onPress={() => remove(item)}>
         <StarOff size={20} color={theme.colors.icon.secondary} />
-      </TouchableOpacity>
+      </TouchableOpacity> : null}
     </View>
     <Pressable onPress={() => openDetails(item)} accessibilityRole="button" accessibilityLabel="查看收藏内容">
       {item.snapshot.text ? <Text numberOfLines={4} style={styles.text}>{item.snapshot.text}</Text> : null}
@@ -123,29 +149,36 @@ export default function ChatFavoritesScreen({ onBack }: { onBack(): void }) {
     </KeyboardAvoidingContainer>
     <Modal visible={selected !== null} animationType="slide" onRequestClose={closeDetails}>
       <SafeAreaView edges={['top', 'left', 'right', 'bottom']} style={styles.page}>
-        <NavigationHeader title="收藏详情" onGoBack={closeDetails} />
-        {selected ? <ScrollView contentContainerStyle={styles.details}>
+        <NavigationHeader title={selected?.group ? '整轮收藏' : '收藏详情'} onGoBack={closeDetails} />
+        {selected ? <ScrollView ref={detailScroll} contentContainerStyle={styles.details}>
           <View style={styles.detailsHeader}>
             <Text style={styles.author} numberOfLines={1}>{selected.authorName} · 来自 {selected.sourceName}</Text>
-            <TouchableOpacity style={styles.remove} accessibilityRole="button" accessibilityLabel="取消收藏" onPress={() => remove(selected)}>
+            <TouchableOpacity style={styles.remove} accessibilityRole="button" accessibilityLabel={selected.group ? '取消整轮收藏' : '取消收藏'} onPress={() => remove(selected)}>
               <StarOff size={20} color={theme.colors.icon.secondary} />
             </TouchableOpacity>
           </View>
-          <Text style={styles.meta}>消息时间：{new Date(selected.snapshot.messageCreatedAt).toLocaleString()}</Text>
+          {!selected.group ? <Text style={styles.meta}>消息时间：{new Date(selected.snapshot.messageCreatedAt).toLocaleString()}</Text> : null}
           <Text style={styles.meta}>收藏时间：{new Date(selected.savedAt).toLocaleString()}</Text>
-          {selected.snapshot.replyToText ? <Text selectable style={[styles.meta, styles.quote]}>{selected.snapshot.replyToText}</Text> : null}
-          {selected.snapshot.reasoningText ? <View style={styles.reasoning}>
+          {(selected.group ? groupItems : [selected]).map(entry => <View key={entry.id} style={styles.detailEntry}
+            onLayout={selected.group && !selected.group.summary && entry.id === selected.id ? event => {
+              if (didPositionGroup.current) return;
+              didPositionGroup.current = true;
+              detailScroll.current?.scrollTo({ y: event.nativeEvent.layout.y, animated: false });
+            } : undefined}>
+          {entry.snapshot.replyToText ? <Text selectable style={[styles.meta, styles.quote]}>{entry.snapshot.replyToText}</Text> : null}
+          {entry.snapshot.reasoningText ? <View style={styles.reasoning}>
             <TouchableOpacity style={styles.reasoningHeader} accessibilityRole="button"
               accessibilityLabel={reasoningExpanded ? '收起思维链' : '展开思维链'} accessibilityState={{ expanded: reasoningExpanded }}
               onPress={() => setReasoningExpanded(value => !value)}>
               <Text style={styles.meta}>思维链</Text>
               {reasoningExpanded ? <ChevronUp size={18} color={theme.colors.icon.secondary} /> : <ChevronDown size={18} color={theme.colors.icon.secondary} />}
             </TouchableOpacity>
-            {reasoningExpanded ? <Text selectable style={styles.reasoningText}>{selected.snapshot.reasoningText}</Text> : null}
+            {reasoningExpanded ? <Text selectable style={styles.reasoningText}>{entry.snapshot.reasoningText}</Text> : null}
           </View> : null}
-          {selected.snapshot.text ? <Text selectable style={styles.text}>{selected.snapshot.text}</Text> : null}
-          {audio(selected)}
-          {selected.snapshot.attachments.map(attachment => <AttachmentCard key={attachment.id} attachment={attachment} isMe={false} onPreview={setFile} />)}
+          {entry.snapshot.text ? <Text selectable style={styles.text}>{entry.snapshot.text}</Text> : null}
+          {audio(entry)}
+          {entry.snapshot.attachments.map(attachment => <AttachmentCard key={attachment.id} attachment={attachment} isMe={false} onPreview={setFile} />)}
+          </View>)}
         </ScrollView> : null}
       </SafeAreaView>
     </Modal>

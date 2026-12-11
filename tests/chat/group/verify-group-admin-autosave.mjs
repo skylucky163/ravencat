@@ -129,6 +129,13 @@ try {
     assert.equal(testOptions.temperature, null);
     assert.equal(testOptions.topP, null);
     assert.equal(testOptions.maxTokens, null);
+    render().handleMaxTokensChange('300');
+    render().setMaxTokensField('max_completion_tokens');
+    await tick();
+    assert.deepEqual(writes.at(-1), { maxTokensField: 'max_completion_tokens' });
+    await render().handleTestConnection();
+    assert.equal(testOptions.maxTokensField, 'max_completion_tokens');
+    assert.equal(testOptions.maxTokens, 300);
     await render().back(); assert.equal(returned, 1);
   }
   // 数字区域把错误显示在输入下方，保留错误文本且边框变红。

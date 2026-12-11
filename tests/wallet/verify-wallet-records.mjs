@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
+import { mock } from 'node:test';
 import ts from 'typescript';
 import { agentToolSchemaDependencies } from '../helpers/agent-tool-schema-dependencies.mjs';
 import { createCoordinatedSqliteFixture, databaseErrors } from '../helpers/coordinated-sqlite-fixture.mjs';
@@ -30,7 +31,11 @@ const theme = { spacing: { lg: 16 }, colors: { text: { tertiary: '#888' }, brand
 const mocks = {
   '@platform/persistence': { databaseCoordinator: fixture.databaseCoordinator },
   '@shared/ui': { ModalSheet: 'ModalSheet', showAppDialog: (options) => dialogs.push(options) },
-  '@shared/theme': { useTheme: () => theme, useThemedStyles: () => ({}) },
+  '@shared/theme': {
+    useTheme: () => theme,
+    useThemedStyles: () => ({}),
+    getThemeById: (id) => load('src/shared/theme/themeRegistry.ts').getThemeById(id),
+  },
   'react-native': Object.fromEntries(['View', 'Text', 'TextInput', 'TouchableOpacity', 'ScrollView'].map((name) => [name, name])),
 };
 const cache = new Map();
@@ -45,7 +50,6 @@ function load(relative) {
     if (Object.hasOwn(mocks, id)) return mocks[id];
     if (Object.hasOwn(agentToolSchemaDependencies, id)) return agentToolSchemaDependencies[id];
     if (id === '@shared/runtime/abortSignal') return load('src/shared/runtime/abortSignal.ts');
-    if (id === '@shared/theme/constants') return load('src/shared/theme/constants.ts');
     if (id.startsWith('.')) {
       const base = path.posix.join(path.posix.dirname(relative), id);
       const extension = fs.existsSync(new URL(`../../${base}.tsx`, import.meta.url)) ? '.tsx' : '.ts';
@@ -531,9 +535,8 @@ mocks['../../composition'] = {
 const { useHistoryDetail } = load(`${wallet}presentation/HistoryDetailScreen/useHistoryDetail.ts`);
 const historic = await repository.insertRecord({ ...lunch, recordDate: '2026-09-28' });
 const timeRange = { startDate: '2026-09-28', endDate: '2026-09-28', label: '历史账单' };
-const initialData = { timeRange, ...await repository.getRangeSummary(timeRange.startDate, timeRange.endDate) };
 let history;
-function HistoryHarness() { history = useHistoryDetail({ timeRange, initialData }); return null; }
+function HistoryHarness() { history = useHistoryDetail(timeRange); return null; }
 await act(async () => { renderer = create(React.createElement(HistoryHarness)); });
 assert.equal(history.summary.totalExpense, 25);
 assert.deepEqual(history.categories, await getWalletCategories(presentationDeps));
@@ -573,9 +576,10 @@ function deferred() {
 }
 mocks['../../composition'] = {
   getLedgerRangeSummary: async (start, end) => {
-    rangeQueries.push(`${start}_${end}`);
+    const key = `${start}_${end}`;
+    rangeQueries.push(key);
+    const records = historyRecords.get(key) ?? [];
     if (rangeGate) await rangeGate.promise;
-    const records = historyRecords.get(`${start}_${end}`) || [];
     const totalExpense = records.filter((item) => item.type === 'expense').reduce((sum, item) => sum + item.amount, 0);
     const totalIncome = records.filter((item) => item.type === 'income').reduce((sum, item) => sum + item.amount, 0);
     return { totalExpense, totalIncome, balance: totalIncome - totalExpense, categoryStats: [], records };
@@ -660,30 +664,44 @@ assert.equal(emptyFill.stopped, true, '空库自动补齐必须停止');
 assert.ok(emptyFill.queries < 40, `空库补齐次数有界：${emptyFill.queries}`);
 await act(async () => { renderer.unmount(); });
 
-// 切换视图后迟到的旧响应不能覆盖新页面。
-rangeQueries.length = 0;
-const staleRecords = createWalletRecord({ ...lunch, id: 'stale', amount: 999 });
-historyRecords.set(firstWeekKeys[0], [staleRecords]);
-await mountHistory({ initialView: 'week' });
-await act(async () => { flatListOf().props.onContentSizeChange(0, firstWeekKeys.length * 100); });
-await act(async () => { flatListOf().props.onLayout({ nativeEvent: { layout: { height: 200 } } }); });
-const switchGate = deferred();
-rangeGate = switchGate;
-await act(async () => { flatListOf().props.onScrollBeginDrag(); flatListOf().props.onEndReached(); });
-rangeGate = null;
-await act(async () => {
-  const yearTab = renderer.root.findAllByType('TouchableOpacity').find(
-    (node) => node.findAllByType('Text').some((text) => text.props.children === '年'),
-  );
-  yearTab.props.onPress();
-});
-switchGate.resolve();
-await act(async () => {});
-const yearData = flatListOf().props.data;
-assert.equal(yearData.length, new Date().getMonth() + 1, '迟到响应没有把旧分页写进新视图');
-assert.ok(yearData.every((item) => typeof item.monthName === 'string'), '切换后展示年视图的月卡');
-assert.equal(renderedTexts().includes('-¥999.00'), false, '旧视图统计没有覆盖新视图');
-await act(async () => { renderer.unmount(); });
+// 月初当天的日卡和月卡查询同一日期范围。旧响应更晚到达时，仍应保留年视图查到的最新统计。
+{
+  rangeQueries.length = 0;
+  const monthStart = new Date(2026, 11, 1, 12);
+  const sharedKey = `${dayKey(monthStart)}_${dayKey(monthStart)}`;
+  const switchGate = deferred();
+  mock.timers.enable({ apis: ['Date'], now: monthStart });
+  try {
+    historyRecords.set(sharedKey, [createWalletRecord({ ...lunch, id: 'stale', amount: 999 })]);
+    rangeGate = switchGate;
+    await mountHistory({ initialView: 'week' });
+    assert.ok(rangeQueries.includes(sharedKey), '周视图必须已查当天');
+
+    const beforeSwitch = rangeQueries.length;
+    rangeGate = null;
+    historyRecords.set(sharedKey, [createWalletRecord({ ...lunch, id: 'current', amount: 37 })]);
+    await act(async () => {
+      const yearTab = renderer.root.findAllByType('TouchableOpacity').find(
+        (node) => node.findAllByType('Text').some((text) => text.props.children === '年'),
+      );
+      yearTab.props.onPress();
+    });
+    assert.ok(rangeQueries.slice(beforeSwitch).includes(sharedKey), '年视图必须重新查询同一范围');
+    assert.ok(renderedTexts().includes('-¥37.00'), '旧查询未结束时也能展示年视图统计');
+
+    await act(async () => { switchGate.resolve(); });
+    const yearData = flatListOf().props.data;
+    assert.equal(yearData.length, monthStart.getMonth() + 1, '迟到响应没有改变年视图的卡片数量');
+    assert.ok(yearData.every((item) => typeof item.monthName === 'string'), '切换后展示年视图的月卡');
+    assert.ok(renderedTexts().includes('-¥37.00'), '年视图保留最新统计');
+    assert.equal(renderedTexts().includes('-¥999.00'), false, '旧视图统计不能覆盖新视图');
+    await act(async () => { renderer.unmount(); });
+  } finally {
+    rangeGate = null;
+    historyRecords.delete(sharedKey);
+    mock.timers.reset();
+  }
+}
 
 // 从详情编辑返回时刷新已展示范围，不重新查询更早的范围。
 rangeQueries.length = 0;

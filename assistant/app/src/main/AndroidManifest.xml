@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+  <!-- 只有与助手同签名的应用才能绑定 Binder 服务；包名随 debug 的 .dev 后缀变化。 -->
+  <permission
+    android:name="${applicationId}.permission.BIND_ASSISTANT"
+    android:protectionLevel="signature" />
+
+  <application android:label="@string/app_name">
+
+    <!-- 组件类名一旦发布不再改动：系统无障碍开关绑定的是组件名字符串。 -->
+    <service
+      android:name=".service.RavenCatAccessibilityService"
+      android:description="@string/ravencat_accessibility_service_description"
+      android:exported="true"
+      android:label="@string/ravencat_accessibility_service_label"
+      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+      <intent-filter>
+        <action android:name="android.accessibilityservice.AccessibilityService" />
+      </intent-filter>
+      <meta-data
+        android:name="android.accessibilityservice"
+        android:resource="@xml/ravencat_accessibility_service" />
+    </service>
+
+    <service
+      android:name=".service.AssistantBinderService"
+      android:exported="true"
+      android:permission="${applicationId}.permission.BIND_ASSISTANT">
+      <intent-filter>
+        <action android:name="com.skylucky.kimiphone.accessibility.action.BIND_ASSISTANT" />
+      </intent-filter>
+    </service>
+
+  </application>
+</manifest>

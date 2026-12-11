@@ -28,6 +28,7 @@ export interface ChatDetailAIAssistantLike {
   disableThinking?: boolean;
   reasoningEffort?: import('@platform/ai').ReasoningEffort;
   maxTokens?: number | null;
+  maxTokensField?: import('@platform/ai').MaxTokensField | null;
   privateContextPrimaryLimit?: number;
   privateContextSecondaryLimit?: number;
   groupContextPrimaryLimit?: number;
@@ -130,6 +131,7 @@ export function buildAIRequestConfig(
     disableThinking: aiAssistant.disableThinking,
     reasoningEffort: aiAssistant.reasoningEffort,
     maxTokens: aiAssistant.maxTokens,
+    maxTokensField: aiAssistant.maxTokensField,
     privateContextPrimaryLimit: aiAssistant.privateContextPrimaryLimit,
     privateContextSecondaryLimit: aiAssistant.privateContextSecondaryLimit,
     groupContextPrimaryLimit: aiAssistant.groupContextPrimaryLimit,

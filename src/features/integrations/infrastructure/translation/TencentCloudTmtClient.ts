@@ -1,10 +1,5 @@
 import { createTencentCloudTc3Headers } from './tencentCloudSignatureV3';
-import type {
-  TencentCloudTmtCredentials,
-  TencentCloudTmtOptions,
-  TranslateTextInput,
-  TranslateTextResult,
-} from './types';
+import type { TencentCloudTmtCredentials, TencentCloudTmtOptions } from './types';
 
 const TMT_HOST = 'tmt.tencentcloudapi.com';
 const TMT_SERVICE = 'tmt';
@@ -23,10 +18,6 @@ interface TencentCloudTmtResponsePayload {
   Response?: {
     Error?: TencentCloudTmtErrorPayload;
     TargetText?: string;
-    Source?: string;
-    Target?: string;
-    UsedAmount?: number;
-    RequestId?: string;
   };
 }
 
@@ -61,14 +52,11 @@ export class TencentCloudTmtClient {
     this.projectId = Number.isFinite(options.projectId) ? Number(options.projectId) : 0;
   }
 
-  async translateText(input: TranslateTextInput): Promise<TranslateTextResult> {
-    const text = normalizeRequiredText(input.text, 'Source text');
-    const source = normalizeOptionalText(input.source) || this.source;
-    const target = normalizeOptionalText(input.target) || this.target;
+  async translateText(text: string): Promise<string> {
     const payload = JSON.stringify({
-      SourceText: text,
-      Source: source,
-      Target: target,
+      SourceText: normalizeRequiredText(text, 'Source text'),
+      Source: this.source,
+      Target: this.target,
       ProjectId: this.projectId,
     });
     const headers = createTencentCloudTc3Headers({
@@ -108,14 +96,6 @@ export class TencentCloudTmtClient {
       throw new Error('腾讯云翻译返回为空');
     }
 
-    return {
-      translatedText,
-      source: responsePayload?.Source || source,
-      target: responsePayload?.Target || target,
-      usedAmount: typeof responsePayload?.UsedAmount === 'number'
-        ? responsePayload.UsedAmount
-        : null,
-      requestId: responsePayload?.RequestId || null,
-    };
+    return translatedText;
   }
 }

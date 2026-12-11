@@ -36,7 +36,7 @@ const RULE_NAMES: Record<RuleDefinitionId, string> = {
   'internal.vision_ocr': '图片识别提示词',
   'scenario.group_admin_schedule': '群聊管理员调度提示词',
 };
-const PACKAGE_NAMES: Record<string, string> = { kimiOfficial: 'Kimi 官方工具', deepseekOfficial: 'DeepSeek 官方工具', webTools: '联网工具包', media: '图片', assistants: '人机关系工具', applicationSettings: '应用设置工具', groupChat: '群聊', protocol: '协议空间', moments: '时刻', wallet: '羽库记账', calls: '通话', memory: '记忆', chat: '语音', stickers: '表情包', togetherListening: '一起听', host: '主理 AI 专属' };
+const PACKAGE_NAMES: Record<string, string> = { kimiOfficial: 'Kimi 官方工具', deepseekOfficial: 'DeepSeek 官方工具', webTools: '联网工具包', media: '图片', assistants: '人机关系工具', applicationSettings: '应用设置工具', groupChat: '群聊', protocol: '协议空间', moments: '时刻', wallet: '羽库记账', calls: '通话', memory: '记忆', chat: '聊天', mail: '邮箱', stickers: '表情包', togetherListening: '一起听', host: '主理 AI 专属' };
 
 /** 展示按产品用途分包；摘要工具仍由 Chat 拥有，主理工具统一在专属包管理。 */
 function getToolPackageId(tool: Snapshot['tools'][number]): string {
@@ -88,6 +88,7 @@ export default function PromptCenterScreen({ assistants, assistantListError, onS
   const [legacyGroupPrompts, setLegacyGroupPrompts] = useState<LegacyGroupAdminPrompt[]>([]);
   const [legacyGroupSelectorOpen, setLegacyGroupSelectorOpen] = useState(false);
   const [directToolsExpanded, setDirectToolsExpanded] = useState(false);
+  const [directToolBusy, setDirectToolBusy] = useState(false);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -213,6 +214,25 @@ export default function PromptCenterScreen({ assistants, assistantListError, onS
   function toggleTool(toolName: string, enabled: boolean) {
     void mutate(() => assistantId ? setAssistantToolPermission(assistantId, toolName, enabled)
       : setDefaultPromptSwitch(`tool:${toolName}`, enabled));
+  }
+  async function toggleDirectTool(toolName: string) {
+    if (!assistantId || busy || directToolBusy) return;
+    const exposed = !directToolNames.has(toolName);
+    setDirectToolBusy(true);
+    try {
+      await setAssistantDirectToolExposure(assistantId, toolName, exposed);
+      if (!mounted.current) return;
+      setDetails((current) => current ? {
+        ...current,
+        directToolNames: exposed
+          ? [...current.directToolNames.filter((name) => name !== toolName), toolName]
+          : current.directToolNames.filter((name) => name !== toolName),
+      } : current);
+    } catch (error) {
+      if (mounted.current) showAppDialog({ title: '保存失败', message: errorMessage(error), tone: 'error' });
+    } finally {
+      if (mounted.current) setDirectToolBusy(false);
+    }
   }
   const tools = snapshot?.tools.filter((tool) => !tool.cooldownOnly || assistant?.isInHostCooldown).map((tool) => {
     const selected = details?.tools.find((item) => item.name === tool.name);
@@ -365,7 +385,7 @@ export default function PromptCenterScreen({ assistants, assistantListError, onS
   const rightButton = page.kind === 'custom' ? <HeaderAddButton accessibilityLabel="添加自定义提示词" disabled={busy} onPress={() => openUser(null)} /> : undefined;
   const assistantSelector = <TouchableOpacity accessibilityRole="button"
     accessibilityLabel={assistant ? `切换编辑的 AI，当前：${getAssistantDisplayName(assistant)}` : '暂无 AI'}
-    accessibilityState={{ disabled: !assistants.length || busy }} disabled={!assistants.length || busy}
+    accessibilityState={{ disabled: !assistants.length || busy || directToolBusy }} disabled={!assistants.length || busy || directToolBusy}
     onPress={() => setSelectorOpen(true)} activeOpacity={0.7}
     style={[theme.effects.glass.enabled ? styles.glassRowInner : styles.row, !assistants.length && styles.muted]}>
     <View style={styles.copy}>
@@ -502,9 +522,9 @@ export default function PromptCenterScreen({ assistants, assistantListError, onS
           <ToggleField layout="inline" rowStyle={styles.cardHeader} label={tool.name} accessibilityLabel={`启用 ${tool.name}`}
             disabled={toolIsReadOnly(tool)} value={!toolIsUnavailable(tool) && tool.enabled} onValueChange={(enabled) => toggleTool(tool.name, enabled)}>
             <Text style={[styles.title, styles.copy]}>{tool.name}</Text>
-            {assistantId && <TouchableOpacity accessibilityRole="switch" accessibilityLabel={`直接暴露 ${tool.name}`} accessibilityState={{ checked: !toolIsUnavailable(tool) && directToolNames.has(tool.name), disabled: toolIsReadOnly(tool) }}
-              disabled={toolIsReadOnly(tool)} style={styles.starButton}
-              onPress={() => { void mutate(() => setAssistantDirectToolExposure(assistantId, tool.name, !directToolNames.has(tool.name))); }}>
+            {assistantId && <TouchableOpacity accessibilityRole="switch" accessibilityLabel={`直接暴露 ${tool.name}`} accessibilityState={{ checked: !toolIsUnavailable(tool) && directToolNames.has(tool.name), disabled: toolIsReadOnly(tool) || directToolBusy }}
+              disabled={toolIsReadOnly(tool) || directToolBusy} style={styles.starButton}
+              onPress={() => { void toggleDirectTool(tool.name); }}>
               <Star size={22} color={!toolIsUnavailable(tool) && directToolNames.has(tool.name) ? theme.colors.brand.primary : theme.colors.text.tertiary} fill={!toolIsUnavailable(tool) && directToolNames.has(tool.name) ? theme.colors.brand.primary : 'none'} />
             </TouchableOpacity>}
           </ToggleField>

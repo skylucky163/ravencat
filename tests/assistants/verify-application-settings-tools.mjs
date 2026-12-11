@@ -24,7 +24,8 @@ const slot = load('src/shared/runtime/RuntimeSlot.ts');
 const abort = load('src/shared/runtime/abortSignal.ts');
 const conflict = load('src/shared/errors/SettingChangeConflictError.ts');
 const access = load('src/features/assistants/domain/ApplicationSettingsAccess.ts');
-const { MediaAssetNotFoundError } = load('src/features/media/application/MediaAssetResolver.ts', { './MediaAssetBacking': {} });
+const assetErrors = load('src/features/media/application/MediaAssetResolver.ts', { './MediaAssetBacking': {} });
+const { MediaAssetNotFoundError } = assetErrors;
 const { SQLiteMediaAssetRepository } = load('src/features/media/infrastructure/SQLiteMediaAssetRepository.ts');
 const mediaRepository = new SQLiteMediaAssetRepository(executor);
 const backing = load('src/features/media/application/MediaAssetBacking.ts');
@@ -150,35 +151,70 @@ const fence = load('src/host/composition/agent/assertImageToolRunCurrent.ts', {
 });
 const viewed = [];
 let visionRoute = 'direct_vision', pauseVision = null, unreadableImageUri = null;
-class BrokenGroupImage extends Error {}
+const { ImageFileReadError } = load('src/platform/device/InspectLocalImage.ts', {
+  'expo-file-system': {}, '../../../modules/vision-image': {}, './ImageAnimation': {},
+});
+const mediaResult = load('src/features/media/application/MediaImageToolResult.ts', {
+  '@platform/device': { ImageFileReadError }, './MediaAssetResolver': assetErrors,
+});
+const bundledImages = ['default-cover.png', 'default-group.png', 'default-stars.jpg', 'default-user.png', 'default-ai.png'];
+let unreadableBundledImage = null;
+const device = load('src/platform/device/ResolveBundledImageUri.ts', {
+  'expo-asset': { ANDROID_EMBEDDED_URL_BASE_RESOURCE: 'file:///android_res/', Asset: {
+    fromModule(moduleId) {
+      const [name, type] = bundledImages[moduleId - 1].split('.');
+      // Android 安装包中，Expo 把 drawable 名称直接作为已下载的 localUri 返回。
+      const asset = { localUri: `assets_${name.replaceAll('-', '_')}`, type, hash: `hash${moduleId}` };
+      return { ...asset, downloadAsync: async () => asset };
+    },
+    fromURI(uri) {
+      const resource = new URL(uri);
+      const filename = resource.pathname.split('/').at(-1).slice('assets_'.length).replaceAll('_', '-');
+      return { async downloadAsync() {
+        if (filename === unreadableBundledImage) throw new Error('无法打开 drawable');
+        return { localUri: `file:///${filename}` };
+      } };
+    },
+  } },
+  './InspectLocalImage': { ImageFileReadError },
+});
 const imageRuntime = load('src/features/media/application/AIImageRuntime.ts', { '@shared/runtime/RuntimeSlot': slot });
 const imageTools = load('src/features/media/application/AIImageTools.ts', {
   'expo-file-system': {}, '@platform/device': { inspectLocalImage: async uri => {
-    if (uri === 'file:///broken-group.png' || uri === unreadableImageUri) throw new BrokenGroupImage();
+    if (!uri.startsWith('file://') || uri === 'file:///broken-group.png' || uri === unreadableImageUri) {
+      throw new ImageFileReadError('图片文件无法读取');
+    }
     return { mimeType: 'image/png', isAnimated: false };
   } },
   '@platform/web': {}, '@shared/runtime/abortSignal': abort, './AIImageRuntime': imageRuntime,
-  './MediaImageToolResult': {}, './MediaAssetRuntime': mediaRuntime, './MediaAssetBacking': backing,
+  './MediaImageToolResult': mediaResult, './MediaAssetRuntime': mediaRuntime, './MediaAssetBacking': backing,
 });
-imageRuntime.configureAIImageRuntime({ view: async input => {
+const view = async input => {
   viewed.push(input);
   if (pauseVision) await pauseVision();
   return { route: visionRoute, ocrSucceeded: visionRoute === 'ocr' ? true : null,
     parts: visionRoute === 'ocr' ? [{ type: 'text', text: '辅助视觉转述群头像' }]
       : [{ type: 'text', text: '原图已提供' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } }] };
-}, resolveAvatar: async (target, _actor, selector) => ({ status: 'found', imageUri: 'file:///default-avatar.png', label: `${selector ?? target}的头像` }) });
+};
+const avatarRegistry = { getDefaultGroupAvatarAsset: () => 2, getDefaultUserAvatarAsset: () => 4, getDefaultAIAvatarAsset: () => 5 };
+const { configureAIImageTools } = load('src/host/composition/configureAIImageTools.ts', {
+  '@platform/device': device, '@features/profile': profile,
+  '@features/assistants': { ...assistants, subscribeAuxiliaryModelsChanged() {} },
+  '@features/chat/composition': { resolveChatImageModelInput: view },
+  '@features/media/composition': { ...imageRuntime, configureImageGenerationModels() {},
+    SQLiteAIDownloadedImageRepository: class {}, SQLiteAIGeneratedImageRepository: class {}, SQLiteImageGenerationSettingsRepository: class {} },
+  '@shared/avatar/avatarRegistry': avatarRegistry, './agent/assertImageToolRunCurrent': fence,
+});
+configureAIImageTools();
 const { applicationSettingsTools } = load('src/host/composition/agent/ApplicationSettingsTools.ts', {
   '@platform/persistence': persistence,
   'react-native': { Dimensions: { get: () => ({ width: 1080, height: 2400 }) } },
-  'expo-asset': { Asset: { fromModule: assetId => ({ downloadAsync: async () => ({ localUri: assetId === 3 ? 'file:///default-stars.jpg'
-    : assetId === 2 ? 'file:///default-group.png' : 'file:///default-cover.png' }) }) } },
-  '@shared/avatar/avatarRegistry': { getDefaultGroupAvatarAsset: () => 2 },
+  '@platform/device': device,
+  '@shared/avatar/avatarRegistry': avatarRegistry,
   '@features/chat': groupQueries,
   '@features/moments': { DEFAULT_MOMENTS_COVER_SOURCE: 1 },
   '@features/assistants': { ...assistants, ...access, DEFAULT_ASSISTANT_SPACE_COVER_SOURCE: 3 }, '@features/profile': { ...profile, ...wallpapers }, '@features/calls': calls,
-  '@features/media': { ...imageTools, mediaImageFailure: error => error instanceof MediaAssetNotFoundError
-    ? { status: 'error', code: 'IMAGE_NOT_FOUND', retryable: false, modelContent: '图片不存在' }
-    : error instanceof BrokenGroupImage ? { status: 'error', code: 'IMAGE_UNREADABLE', retryable: false, modelContent: '群头像文件已损坏' } : null },
+  '@features/media': { ...imageTools, ...mediaResult },
   '@shared/errors/SettingChangeConflictError': conflict, '@shared/runtime/abortSignal': abort,
   '@shared/theme/themeStorage': { loadStoredThemeId: async () => themeId }, './assertImageToolRunCurrent': fence,
 });
@@ -273,7 +309,17 @@ assert.equal(defaultCover.data.mediaAssetId, null);
 assert.equal(defaultCover.data.source, 'default_space_cover');
 assert.equal(viewed.at(-1).imageUri, 'file:///default-stars.jpg');
 assert.equal(defaultCover.modelImages[0].url, 'data:image/png;base64,AA==');
+for (const [name, uri] of [['get_ai_avatar', 'file:///default-ai.png'], ['get_user_avatar', 'file:///default-user.png']]) {
+  const avatar = await execute(name);
+  assert.equal(avatar.status, 'success');
+  assert.equal(avatar.data.mediaAssetId, null);
+  assert.equal(avatar.modelImages[0].url, 'data:image/png;base64,AA==');
+  assert.equal(viewed.at(-1).imageUri, uri);
+}
 assert.equal(db.prepare('SELECT COUNT(*) AS n FROM media_assets').get().n, mediaCountBeforeCoverRead);
+unreadableBundledImage = 'default-stars.jpg';
+assert.equal((await execute('get_own_space_cover', {}, 'b')).code, 'IMAGE_UNREADABLE');
+unreadableBundledImage = null;
 const ignoredTarget = await tools.get('get_own_space_cover').execute({ agent_id: 'agent-a' }, context('b'));
 assert.equal(ignoredTarget.data.mediaAssetId, null, '即使绕过参数校验，目标仍取调用者身份');
 const viewCountBeforeMissingActor = viewed.length;
@@ -315,9 +361,10 @@ assert.ok(updates.some(([kind]) => kind === 'ai') && updates.some(([kind]) => ki
   && updates.some(([kind]) => kind === 'wallpaper') && updates.some(([kind]) => kind === 'call'));
 assert.ok(!JSON.stringify((await execute('set_ai_name', { name: '公开名称', agent_id: 'agent-b' }, 'host'))).includes('用户私密备注'));
 
-for (const name of ['get_chat_background', 'get_call_background', 'get_moments_cover', 'get_user_avatar']) {
+for (const name of ['get_chat_background', 'get_call_background', 'get_moments_cover', 'get_user_avatar', 'get_ai_avatar']) {
   const result = await execute(name);
   assert.equal(result.status, 'success');
+  assert.ok(result.data.mediaAssetId, '自定义图片返回实际媒体 ID');
   assert.equal(result.modelImages[0].url, 'data:image/png;base64,AA==', '设置查询复用真实视觉 observation');
 }
 assert.equal((await execute('get_global_background', {}, 'host')).status, 'success');

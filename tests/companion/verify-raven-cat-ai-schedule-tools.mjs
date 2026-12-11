@@ -243,7 +243,7 @@ const removalPending=await tools[5].execute({scope:'all'},context);
 assert.equal(removalPending.status,'success');
 assert.equal(removalPending.data.calendar,'permission_required');
 assert.match(removalPending.modelContent,/尚未全部移除/);
-assert.match(removalPending.modelContent,/不要取消内部日程/);
+assert.match(removalPending.modelContent,/未取消任何内部日程/);
 
 currentHostAIId = 'other-ai';
 const denied = await tools[1].execute({

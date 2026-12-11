@@ -1,6 +1,6 @@
 import { repoRoot as ROOT } from '../../helpers/repo-root.mjs';
 import { sharedChatRecordModuleUrl, sharedMomentModuleUrl } from '../../helpers/chat-sharing-fixture.mjs';
-import { prepareConsumedTurnFixture } from '../../helpers/sqlite-bootstrap-fixture.mjs';
+import { prepareConsumedTurnFixture, SCHEMAS } from '../../helpers/sqlite-bootstrap-fixture.mjs';
 import { chatCodeBlockModuleUrl, chatCodePreviewRepositoryModuleUrl, chatReplyVersionModuleUrl, chatMutationModuleUrl, chatTimelineModuleUrl, installChatTimelineSchema } from '../../helpers/chat-timeline-fixture.mjs';
 /**
  * Phase 5A ConversationTurnCoordinator 第一片：当前回合 fixture 与 T1～T4 行为验证。
@@ -55,11 +55,12 @@ const separatorModuleUrl = transpileToModuleUrl(
 const turnDomainModuleUrl = transpileToModuleUrl(
   read('src/features/chat/reply/domain/ConversationTurn.ts'),
 );
-const messageDomainModuleUrl = transpileToModuleUrl(`
-  export function buildSessionPreviewTextFromMessage(message) {
-    return String(message?.text ?? '').trim();
-  }
-`);
+// 消息域替身直接复用真实领域模块，生产新增导出时不再失配。
+const messageDomainModuleUrl = transpileToModuleUrl(
+  read('src/features/chat/messages/domain/chatMessageMetadata.ts').replaceAll("from './SharedMoment'", `from '${sharedMomentModuleUrl}'`)
+    .replaceAll("from './ChatSticker'", `from '${transpileToModuleUrl(read('src/features/chat/messages/domain/ChatSticker.ts'))}'`)
+    .replaceAll("from './SharedChatRecord'", `from '${sharedChatRecordModuleUrl}'`),
+);
 
 const coordinatorStub = `const databaseCoordinator = {
   transaction(meta, task) {
@@ -83,11 +84,7 @@ const coordinatorStub = `const databaseCoordinator = {
 const chatMessageActionsModuleUrl = transpileToModuleUrl('export function getChatMessageActions() { return { favorite: false }; }');
 const messageRepoSource = read('src/features/chat/messages/infrastructure/SQLiteMessageRepository.ts').replaceAll("from '../domain/ChatCodeBlock'", `from '${chatCodeBlockModuleUrl}'`).replaceAll("from './SQLiteChatCodePreviewRepository'", `from '${chatCodePreviewRepositoryModuleUrl}'`).replaceAll("from './ChatTimelineSql'", `from '${chatTimelineModuleUrl}'`).replaceAll("from './ChatMessageMutationSql'", `from '${chatMutationModuleUrl}'`).replaceAll("from '../../reply/infrastructure/ChatReplyVersionSql'", `from '${chatReplyVersionModuleUrl}'`);
 const stubbedMessageRepoSource = messageRepoSource
-  .replaceAll("from '../domain/chatMessageMetadata'", `from '${transpileToModuleUrl(
-    read('src/features/chat/messages/domain/chatMessageMetadata.ts').replaceAll("from './SharedMoment'", `from '${sharedMomentModuleUrl}'`)
-      .replaceAll("from './ChatSticker'", `from '${transpileToModuleUrl(read('src/features/chat/messages/domain/ChatSticker.ts'))}'`)
-      .replaceAll("from './SharedChatRecord'", `from '${sharedChatRecordModuleUrl}'`),
-  )}'`)
+  .replaceAll("from '../domain/chatMessageMetadata'", `from '${messageDomainModuleUrl}'`)
   .replaceAll("from '../domain/ChatMessageActions'", `from '${chatMessageActionsModuleUrl}'`)
   .replace(
     /import\s*\{[\s\S]*?\}\s*from\s*['"]@platform\/persistence['"];/,
@@ -192,6 +189,7 @@ function createBaseDatabase() {
       last_time TEXT,
       is_active INTEGER DEFAULT 1,
       is_pinned INTEGER DEFAULT 0,
+      ${SCHEMAS.sessions.match(/blocked_by_(?:user|assistant)_at TEXT/g).join(', ')},
       visible_after_message_id INTEGER,
       visible_after_at TEXT,
       created_at TEXT NOT NULL,

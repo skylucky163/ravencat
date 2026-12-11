@@ -19,7 +19,7 @@ const identity = {
 };
 
 const mocks = {
-  '@platform/persistence': { databaseCoordinator: { openTaskExecutor: () => currentExecutor } },
+  '@platform/persistence': { databaseCoordinator: { openTaskExecutor: () => currentExecutor }, CoordinatedDatabaseError: class extends Error {} },
   '@features/profile': {
     getCurrentUserProfile: async () => identity.profile,
     SELF_USER_PROFILE_ID: 'self',
@@ -311,7 +311,7 @@ db.prepare(`INSERT INTO moment_social_inbox_deliveries
    target_comment_id, actor_type, actor_id, actor_name_snapshot, created_at, read_at)
   VALUES ('after-cutoff', 'agent-a', 'like_on_your_moment', ?, NULL, NULL, 'user', 'self', '用户', ?, NULL)`)
   .run(aiMoment.id, new Date().toISOString());
-await repository.markMomentSocialDeliveriesReadThrough('agent-a', aiMoment.id, captured.unreadCutoffSeq);
+await repository.markMomentSocialDeliveriesReadThrough('agent-a', aiMoment.id, captured.unreadCutoffSeq, captured.includeUserSocialDeliveries);
 assert.deepEqual(
   db.prepare(`SELECT delivery_id, read_at IS NULL AS unread FROM moment_social_inbox_deliveries
     WHERE recipient_agent_id = 'agent-a' AND source_moment_id = ? ORDER BY delivery_seq`).all(aiMoment.id)
@@ -417,5 +417,27 @@ assert.equal(committedReply.momentId, laterMoment.id);
 assert.equal(committedReply.parentCommentId, laterTarget.id);
 assert.equal(committedReply.content, '好，我们一起去');
 assert.equal((await unread('agent-a')).length, 0, '回复不重新制造已消费事件');
+
+const pendingBeforeBlock = await userCommands.commentMomentAsUser(repository, laterMoment.id, '这条旧提醒先积压');
+const assistantId = db.prepare("SELECT id FROM ai_assistants WHERE agent_id = 'agent-a'").get().id;
+const blockStamp = new Date().toISOString();
+db.prepare(`INSERT INTO sessions (id, ai_assistant_id, name, created_at, updated_at, blocked_by_user_at)
+  VALUES (?, ?, ?, ?, ?, ?)`).run('direct-moment-block', assistantId, '会话', blockStamp, blockStamp, blockStamp);
+const restricted = await inboxTool.execute({}, contextA);
+assert.equal(restricted.data.totalUnreadCount, 0);
+assert.equal(restricted.data.entries.some(entry => entry.commentId === pendingBeforeBlock.id), false);
+assert.equal((await detailTool.execute({ momentId: userMoment.id }, contextA)).error, '用户已拉黑你');
+const blockedDetail = await detailTool.execute({ momentId: laterMoment.id }, contextA);
+assert.equal(blockedDetail.success, true);
+assert.ok(!blockedDetail.data.comments.some(comment => comment.id === pendingBeforeBlock.id));
+assert.deepEqual((await searchTool.execute({ commentKeyword: '这条旧提醒先积压' }, contextA)).data, []);
+await assert.rejects(userCommands.commentMomentAsUser(repository, laterMoment.id, '拦截前不写入'), /无法互动/);
+await assert.rejects(access.replyMomentCommentAsAgent(repository, actorA, pendingBeforeBlock.id, ['拦住这条回复']), /用户已拉黑你/);
+db.prepare('UPDATE sessions SET blocked_by_user_at = NULL, blocked_by_assistant_at = ? WHERE id = ?')
+  .run(blockStamp, 'direct-moment-block');
+assert.equal((await detailTool.execute({ momentId: userMoment.id }, contextA)).error, '你已拉黑用户');
+db.prepare('UPDATE sessions SET blocked_by_assistant_at = NULL WHERE id = ?').run('direct-moment-block');
+assert.ok((await inboxTool.execute({}, contextA)).data.entries.some(entry => entry.commentId === pendingBeforeBlock.id));
+assert.equal((await searchTool.execute({ commentKeyword: '这条旧提醒先积压' }, contextA)).data.length, 1);
 
 console.log('Moments M3 Social Inbox / cutoff 验证通过。');

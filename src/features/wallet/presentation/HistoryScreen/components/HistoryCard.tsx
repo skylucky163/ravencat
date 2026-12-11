@@ -7,12 +7,12 @@
 import React from 'react';
 import { View, Text, TouchableOpacity } from 'react-native';
 import { useHistoryStyles } from '../styles';
-import type { SummaryData } from '../../historyTypes';
+import type { LedgerRangeSummary } from '../../../domain/LedgerRepository';
 
 interface HistoryCardProps {
   title: string;
   subtitle: string;
-  summary?: SummaryData;
+  summary?: LedgerRangeSummary;
   onPress: () => void;
 }
 

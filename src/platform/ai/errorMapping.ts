@@ -21,18 +21,30 @@ function hasErrorCode(message: string, code: number): boolean {
   return new RegExp(`(?:^\\s*|\\bhttp\\s+|\\b(?:status|code)\\s*[:=]\\s*)${code}(?=\\s|$|[:,;)])`, 'i').test(message);
 }
 
+const THINKING_FIELD_NAME = String.raw`(?:reasoning_effort|reasoning(?:\.(?:effort|exclude))?)`;
+const THINKING_FIELD = String.raw`[\\'"\x60]*\b${THINKING_FIELD_NAME}(?!\w|\.\w)[\\'"\x60]*`;
+// 服务商有时会把请求体附在报错里。只识别明确指向该字段的拒绝或结构化字段归属。
+const THINKING_PARAMETER_ERROR = new RegExp([
+  String.raw`"(?:param|parameter)"\s*:\s*"${THINKING_FIELD_NAME}"`,
+  String.raw`\b(?:unsupported|invalid|unknown|unrecognized|unexpected)(?:\s+(?:(?:request\s+)?argument(?:\s+supplied)?|parameter|field))?\s*[:：]?\s*${THINKING_FIELD}`,
+  String.raw`\b(?:does not|doesn't) support(?:\s+the)?(?:\s+(?:parameter|field))?\s*[:：]?\s*${THINKING_FIELD}`,
+  String.raw`不支持\s*(?:参数|字段)?\s*[:：]?\s*${THINKING_FIELD}`,
+  String.raw`\b(?:unsupported|invalid)\s+value\s+[^;\r\n]{1,60}\s+for\s+(?:(?:parameter|field)\s+)?${THINKING_FIELD}`,
+  String.raw`${THINKING_FIELD}\s*(?:(?:parameter|field|参数|字段)\s*)?(?:is\s+)?(?:not supported|not allowed|not permitted|invalid|must be|only (?:supports|accepts)|不支持|不允许|无效|必须|仅支持)`,
+].join('|'), 'i');
+
 /**
  * 检测模型请求的参数错误，保留字段归属供设置页引导调整。
  * @param message - 错误消息
  * @returns 参数错误信息
  */
-export function detectParamError(message: string): ParamErrorInfo {
+function detectParamError(message: string): ParamErrorInfo {
   const rawMessage = typeof message === 'string' ? message : String(message || '');
   const lowerMsg = rawMessage.toLowerCase();
 
-  if (lowerMsg.includes('reasoning_effort') || lowerMsg.includes('reasoning.effort')) {
+  if (THINKING_PARAMETER_ERROR.test(rawMessage)) {
     return { isParamError: true, paramName: 'reasoningEffort', allowedValue: null,
-      message: '该接口不支持当前思考强度，请调整强度或思维链开关' };
+      message: '服务商拒绝了当前思考参数。请在模型设置中改为「自动」，或关闭「启用思维链」后重试。' };
   }
 
   if (
@@ -74,22 +86,25 @@ export function detectParamError(message: string): ParamErrorInfo {
     };
   }
 
-  if (
-    lowerMsg.includes('invalid max_tokens') ||
-    lowerMsg.includes('max_tokens is not supported') ||
-    lowerMsg.includes('max_tokens must be')
-  ) {
+  const rejectedField = lowerMsg.match(/"param"\s*:\s*"(max_(?:completion_)?tokens)"/)?.[1]
+    ?? lowerMsg.match(/(?:unsupported|unknown|unrecognized|invalid|不支持)\s*(?:(?:request\s+)?(?:parameter|field|argument)(?:\s+supplied)?|参数|字段)?\s*[:：]?\s*['"`]*(max_(?:completion_)?tokens)\b/)?.[1]
+    ?? lowerMsg.match(/\b(max_(?:completion_)?tokens)\b['"`]*\s+(?:is\s+)?(?:unsupported|not supported|invalid|must be|not allowed|exceeds|不支持|无效|必须)/)?.[1]
+    ?? lowerMsg.match(/\bmax_(?:completion_)?tokens\b\s+(?:and|or)\s+\bmax_(?:completion_)?tokens\b\s+(?:are|is)\s+(?:both\s+)?(?:unsupported|not supported|invalid)/)?.[0]
+      ?.match(/\bmax_(?:completion_)?tokens\b/g)?.join(' 和 ');
+  if (rejectedField) {
     return {
       isParamError: true,
       paramName: 'maxTokens',
       allowedValue: null,
-      message: '该模型不支持当前 Max Tokens 设置',
+      message: `服务商拒绝了 ${rejectedField}。请在模型设置的「Max Tokens」里核对上限和输出上限字段。留空可使用服务商默认上限。`,
     };
   }
 
   if (
-    lowerMsg.includes('is not supported') ||
-    lowerMsg.includes('unsupported parameter')
+    (lowerMsg.includes('is not supported') ||
+      /\b(?:unsupported|unknown|unrecognized|invalid)[_ ](?:parameter|argument)\b/.test(lowerMsg))
+    // 仅拒绝流式标志时，非流式请求会发送不同的传输参数。
+    && !/"param"\s*:\s*"stream(?:_options)?(?:\.[a-z_]+)?"|(?:unsupported|unknown|invalid)\s+(?:parameter|field)\s*:?\s*['"`]?stream(?:_options)?\b|\bstream(?:_options)?['"`]?\s+is not supported/.test(lowerMsg)
   ) {
     return {
       isParamError: true,
@@ -112,7 +127,7 @@ export function detectParamError(message: string): ParamErrorInfo {
  * @param message - 错误消息
  * @returns 配额错误信息
  */
-export function detectQuotaError(message: string): QuotaErrorInfo {
+function detectQuotaError(message: string): QuotaErrorInfo {
   const rawMessage = typeof message === 'string' ? message : String(message || '');
   const lowerMsg = rawMessage.toLowerCase();
 
@@ -145,7 +160,7 @@ export function detectQuotaError(message: string): QuotaErrorInfo {
  * @param message - 错误消息
  * @returns 服务繁忙错误信息
  */
-export function detectServiceBusyError(message: string): ServiceBusyErrorInfo {
+function detectServiceBusyError(message: string): ServiceBusyErrorInfo {
   const rawMessage = typeof message === 'string' ? message : String(message || '');
   const lowerMsg = rawMessage.toLowerCase();
 
@@ -226,13 +241,14 @@ function mapErrorDisplayInfo(error: Error | string, httpStatus?: number | null):
   }
 
   if (paramErrorInfo.isParamError) {
+    if (paramErrorInfo.paramName === 'reasoningEffort' || paramErrorInfo.paramName === 'maxTokens') {
+      return { ...paramErrorInfo, title: paramErrorInfo.paramName === 'maxTokens' ? '输出上限设置错误' : '思考参数设置错误', type: 'param' };
+    }
     const paramDisplayName = paramErrorInfo.paramName === 'topP'
       ? 'Top P'
       : paramErrorInfo.paramName === 'temperature'
         ? 'Temperature'
-        : paramErrorInfo.paramName === 'maxTokens'
-          ? 'Max Tokens'
-          : '参数';
+        : '参数';
     const allowedText = paramErrorInfo.allowedValue
       ? `该模型只允许设置为 ${paramErrorInfo.allowedValue}`
       : '该模型不支持此参数设置';

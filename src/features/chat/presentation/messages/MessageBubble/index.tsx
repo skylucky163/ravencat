@@ -2,10 +2,9 @@
 
 import type { SharedMoment } from '../../../messages/domain/SharedMoment';
 import SharedMomentCard from '../components/SharedMomentCard';
-import React, { memo, useCallback, useMemo, useRef } from 'react';
+import React, { memo, useCallback, useMemo } from 'react';
 import { useRecyclingState } from '@shopify/flash-list';
 import { useReasoningExpansion } from '../components/reasoningExpansionState';
-import { releaseTextSelectionFocus } from '@platform/device';
 import {
   View,
   Text,
@@ -20,6 +19,7 @@ import { TokenInfo } from './TokenInfo';
 import { ReasoningHeader } from './ReasoningHeader';
 import OfficialReplicaProcessCard from './OfficialReplicaProcessCard';
 import PaperNoteMessageFrame from './PaperNoteMessageFrame';
+import { areMessageBubbleRenderStatesEquivalent, type MessageBubbleRenderState } from '../components/chatMessageRenderUtils';
 import { useChatBubbleSkins } from '../../../appearance/presentation/useChatBubbleSkins';
 import { BubbleSkinDrawing, bubbleSkinFrameStyle } from '../../../appearance/presentation/BubbleSkinDrawing';
 import type { BubbleAppearancePreview } from '../../../appearance/presentation/BubbleSkinDrawing';
@@ -35,22 +35,14 @@ import type { MessageProcessCardState } from './messageBubbleTypes';
 import StickerMessageCard from './StickerMessageCard';
 import VoiceMessageCard from './VoiceMessageCard';
 import {
-  createLayoutProbeHandler,
-  createPlainTextLayoutProbeHandler,
-  isLayoutProbeEnabled,
-} from './layoutProbe';
-import {
   BubbleAttachmentList,
   BubbleTextContent,
   COMMON_PLAIN_TEXT_STYLE,
   MOON_KIMI_AI_PARAGRAPH_SPACING,
   TranslationBlock,
   createMarkdownStylePreset,
-  getBubbleVariant,
-  shouldRenderMarkdownText,
   shouldUseWideMarkdownLayout,
   type BubbleTranslation,
-  type BubbleVariant,
 } from './MessageBubbleContent';
 
 import type { SharedChatRecord } from '../../../messages/domain/SharedChatRecord';
@@ -82,6 +74,7 @@ interface MessageBubbleProps {
   showAssistantName?: boolean;
   userName?: string;
   messageStatus?: MessageStatus;
+  onRetry?: () => void;
   attachments?: ChatAttachment[];
   sticker?: StickerMessageSnapshot | null;
   messageId: number;
@@ -99,22 +92,8 @@ interface MessageBubbleProps {
   onAttachmentLongPress?: (position: { x: number; y: number }) => void;
   translation?: BubbleTranslation | null;
   onHideTranslation?: () => void;
-  renderState?: {
-    variant: BubbleVariant;
-    hasTextContent: boolean;
-    hasAttachments: boolean;
-    hasSticker: boolean;
-    hasVoice: boolean;
-    shouldUseMarkdown: boolean;
-    isStandaloneAttachmentMessage: boolean;
-    isStandaloneStickerMessage: boolean;
-    isReasoning: boolean;
-    isSystem: boolean;
-    isToolStatusMessage: boolean;
-  };
+  renderState: MessageBubbleRenderState;
   processCard?: MessageProcessCardState | null;
-  /** 该消息所属 presentation run 键；仅供开发态布局探针诊断。 */
-  presentationRunKey?: string | null;
   reasoningSurface?: 'default' | 'official-replica';
   processCardSurface?: 'none' | 'official-replica';
   onNestedScrollActiveChange?: (isActive: boolean) => void;
@@ -125,33 +104,6 @@ interface MessageBubbleProps {
 /** legacy 单条 reasoning 的 official-replica 标题；现代 Agent 过程由 ActionGroup 承载。 */
 function buildReasoningProcessCardTitle(isInProgress: boolean): string {
   return isInProgress ? '思考中...' : '思考已完成';
-}
-
-function areRenderStatesEquivalent(
-  previousState: MessageBubbleProps['renderState'],
-  nextState: MessageBubbleProps['renderState']
-) {
-  if (previousState === nextState) {
-    return true;
-  }
-
-  if (!previousState || !nextState) {
-    return previousState === nextState;
-  }
-
-  return (
-    previousState.variant === nextState.variant &&
-    previousState.hasTextContent === nextState.hasTextContent &&
-    previousState.hasAttachments === nextState.hasAttachments &&
-    previousState.hasSticker === nextState.hasSticker &&
-    previousState.hasVoice === nextState.hasVoice &&
-    previousState.shouldUseMarkdown === nextState.shouldUseMarkdown &&
-    previousState.isStandaloneAttachmentMessage === nextState.isStandaloneAttachmentMessage &&
-    previousState.isStandaloneStickerMessage === nextState.isStandaloneStickerMessage &&
-    previousState.isReasoning === nextState.isReasoning &&
-    previousState.isSystem === nextState.isSystem &&
-    previousState.isToolStatusMessage === nextState.isToolStatusMessage
-  );
 }
 
 function MessageBubble({
@@ -174,6 +126,7 @@ function MessageBubble({
   showAssistantName = false,
   userName,
   messageStatus = 'sent',
+  onRetry,
   attachments = [],
   sharedRecord = null,
   sharedMoment = null,
@@ -191,7 +144,6 @@ function MessageBubble({
   onHideTranslation,
   renderState,
   processCard,
-  presentationRunKey,
   reasoningSurface = 'default',
   processCardSurface = 'none',
   onNestedScrollActiveChange,
@@ -238,45 +190,23 @@ function MessageBubble({
   }), [bubbleStyles]);
 
   // 展开意图跨回收保留；滚动尺寸必须由当前实例重新测量。
-  const [isExpanded, setIsExpanded] = useReasoningExpansion(messageId);
+  const [isExpanded, handleToggleExpanded] = useReasoningExpansion(messageId);
   // 用户长文本的折叠状态同理归 messageId 所有。
   const [isUserTextExpanded, setIsUserTextExpanded] = useRecyclingState(false, [messageId]);
-  const currentMessageId = useRef(messageId);
-  currentMessageId.current = messageId;
-  const toggleRequest = useRef(0);
   const [reasoningBodyHeight, setReasoningBodyHeight] = useRecyclingState(0, [messageId]);
   const [reasoningContentHeight, setReasoningContentHeight] = useRecyclingState(0, [messageId]);
-  const fallbackIsReasoning = senderType === 'reasoning';
-  const fallbackIsSystem = senderType === 'system';
-  const fallbackHasTextContent = Boolean(String(text || '').trim());
-  const fallbackHasAttachments = Array.isArray(attachments) && attachments.length > 0;
-  const fallbackHasSticker = sticker !== null;
-  const fallbackShouldUseMarkdown = !sharedRecord && !sharedMoment && fallbackHasTextContent && shouldRenderMarkdownText(text);
-  const fallbackIsStandaloneAttachmentMessage =
-    !sharedRecord && !sharedMoment &&
-    !fallbackIsReasoning &&
-    !fallbackIsSystem &&
-    !fallbackHasTextContent &&
-    attachments.length === 1 &&
-    !replyQuote && !replyToText;
-  const fallbackIsStandaloneStickerMessage =
-    !fallbackIsReasoning &&
-    !fallbackIsSystem &&
-    !replyQuote && !replyToText &&
-    !fallbackHasTextContent &&
-    fallbackHasSticker;
-  const variant = renderState?.variant || getBubbleVariant(isMe, senderType);
-  const isReasoning = renderState?.isReasoning ?? fallbackIsReasoning;
-  const isSystem = renderState?.isSystem ?? fallbackIsSystem;
-  const isToolStatusMessage = renderState?.isToolStatusMessage ?? false;
-  const hasTextContent = renderState?.hasTextContent ?? fallbackHasTextContent;
-  const hasAttachments = renderState?.hasAttachments ?? fallbackHasAttachments;
-  const hasSticker = renderState?.hasSticker ?? fallbackHasSticker;
-  const shouldUseMarkdown = !codeBlock && (renderState?.shouldUseMarkdown ?? fallbackShouldUseMarkdown);
-  const isStandaloneAttachmentMessage =
-    renderState?.isStandaloneAttachmentMessage ?? fallbackIsStandaloneAttachmentMessage;
-  const isStandaloneStickerMessage =
-    renderState?.isStandaloneStickerMessage ?? fallbackIsStandaloneStickerMessage;
+  const {
+    variant,
+    isReasoning,
+    isSystem,
+    isToolStatusMessage,
+    hasTextContent,
+    hasAttachments,
+    hasSticker,
+    isStandaloneAttachmentMessage,
+    isStandaloneStickerMessage,
+  } = renderState;
+  const shouldUseMarkdown = !codeBlock && renderState.shouldUseMarkdown;
   const useWideMarkdownLayout = (
     !isMoonKimi
     && !isPaperNote
@@ -336,43 +266,6 @@ function MessageBubble({
     !isStandaloneStickerMessage &&
     (variant === 'me' || variant === 'ai');
 
-  // 开发态布局探针：默认关闭；关闭时不生成任何 handler，不产生额外渲染开销。
-  const layoutProbeHandlers = useMemo(() => {
-    if (!isLayoutProbeEnabled()) {
-      return null;
-    }
-    const context = {
-      messageId: messageId ?? -1,
-      senderType,
-      isMe,
-      themeId: theme.id,
-      isWideMarkdown: useWideMarkdownLayout,
-      presentationRunKey: presentationRunKey ?? null,
-    };
-    return {
-      container: createLayoutProbeHandler(context, 'container'),
-      bubbleWrapper: createLayoutProbeHandler(context, 'bubbleWrapper'),
-      bubbleWithArrow: createLayoutProbeHandler(context, 'bubbleWithArrow'),
-      middleView: createLayoutProbeHandler(context, 'middleView'),
-      bubble: createLayoutProbeHandler(context, 'bubble'),
-      tokenInfo: createLayoutProbeHandler(context, 'tokenInfo'),
-      // 纯文本路径的行数/文本高度；Markdown 路径拿不到（见 layoutProbe 注释）。
-      plainTextLines: createPlainTextLayoutProbeHandler(context),
-      listOuter: createLayoutProbeHandler(context, 'listOuter'),
-      listItemContent: createLayoutProbeHandler(context, 'listItemContent'),
-    };
-  }, [isMe, messageId, presentationRunKey, theme.id, useWideMarkdownLayout, senderType]);
-
-  const handleToggleExpanded = useCallback(async () => {
-    const request = ++toggleRequest.current;
-    if (isExpanded) {
-      await releaseTextSelectionFocus();
-      if (currentMessageId.current !== messageId || request !== toggleRequest.current) return;
-    }
-    // 连点收起和迟到的原生响应都不能把后来请求的展开状态反转。
-    setIsExpanded(!isExpanded);
-  }, [isExpanded, messageId, setIsExpanded]);
-
   const handleReasoningBodyLayout = useCallback((event: LayoutChangeEvent) => {
     setReasoningBodyHeight(event.nativeEvent.layout.height);
   }, [setReasoningBodyHeight]);
@@ -390,11 +283,6 @@ function MessageBubble({
       markdownStyles={markdownStyles}
       plainTextStyle={plainTextStyle}
       paragraphSpacing={paragraphSpacing}
-      probeHandlers={layoutProbeHandlers ? {
-        plainTextLines: layoutProbeHandlers.plainTextLines,
-        listOuter: layoutProbeHandlers.listOuter,
-        listItemContent: layoutProbeHandlers.listItemContent,
-      } : undefined}
     />
   ) : null;
 
@@ -450,6 +338,27 @@ function MessageBubble({
     </>
   );
 
+  const decorationSpacing = drawableSkin && drawableSkin.decorations.length > 0
+    ? { marginTop: decorationOverflow.top, marginBottom: decorationOverflow.bottom }
+    : undefined;
+  // 自定义装饰可能在气泡上下占用不同的留白，重发按钮仍对齐气泡正文的中心。
+  const retryVerticalOffset = (decorationOverflow.top - decorationOverflow.bottom) / 2;
+  const retryButton = isMe && messageStatus === 'failed' && onRetry ? (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="重新发送消息"
+      hitSlop={8}
+      onPress={onRetry}
+      style={[
+        bubbleStyles.retryButton,
+        isPaperNote && !isSharedCard && bubbleStyles.paperNoteRetryButton,
+        decorationSpacing && { transform: [{ translateY: retryVerticalOffset }] },
+      ]}
+    >
+      <Text style={bubbleStyles.retryText}>!</Text>
+    </Pressable>
+  ) : null;
+
   if (isPaperNote) {
     const speakerName = isSystem
       ? '系统'
@@ -468,8 +377,11 @@ function MessageBubble({
         ) : null}
         {(!isReasoning || isExpanded) ? (
           isSharedCard ? bubbleContent : (
-            <View style={bubbleStyles.paperNoteContent}>
-              {bubbleContent}
+            <View style={[bubbleStyles.paperNoteContent, retryButton && bubbleStyles.paperNoteRetryRow]}>
+              {retryButton ? (
+                <View style={bubbleStyles.paperNoteRetryContent}>{bubbleContent}</View>
+              ) : bubbleContent}
+              {retryButton}
             </View>
           )
         ) : null}
@@ -489,27 +401,29 @@ function MessageBubble({
     );
 
     // 卡片保留独立表面，但消息行仍归纸条布局，不能恢复头像和左右气泡对齐。
-    if (isSharedCard) {
-      return (
-        <View style={bubbleStyles.paperNoteCard}>
-          {content}
-          {isSelected ? <View style={bubbleStyles.selectedBubbleOverlay} /> : null}
-        </View>
-      );
-    }
-
-    return (
+    const paperNote = isSharedCard ? (
+      <View style={bubbleStyles.paperNoteCard}>
+        {content}
+        {isSelected ? <View style={bubbleStyles.selectedBubbleOverlay} /> : null}
+      </View>
+    ) : (
       <PaperNoteMessageFrame speakerName={speakerName} isSelected={isSelected}>
         {content}
       </PaperNoteMessageFrame>
     );
+    return retryButton && isSharedCard ? (
+      <View style={bubbleStyles.retryGutter}>
+        {paperNote}
+        {retryButton}
+      </View>
+    ) : paperNote;
   }
 
   // 普通系统提醒以整行居中；不能套用带头像气泡的收缩、箭头和百分比宽度层。
   if (isSystem && !isToolStatusMessage && !shouldRenderToolProcessCard) {
     return (
-      <View style={bubbleStyles.systemContainer} onLayout={layoutProbeHandlers?.container}>
-        <View style={bubbleStyles.systemBubble} onLayout={layoutProbeHandlers?.bubble}>
+      <View style={bubbleStyles.systemContainer}>
+        <View style={bubbleStyles.systemBubble}>
           {bubbleContent}
         </View>
       </View>
@@ -523,7 +437,6 @@ function MessageBubble({
         containerStyle,
         useFullWidthLayout && !isMoonKimi ? bubbleStyles.fullWidthContainer : undefined,
       ]}
-      onLayout={layoutProbeHandlers?.container}
     >
       {!isMe && !isReasoning && !isSystem && !isMoonKimi && (
         <View style={bubbleStyles.avatarWrapper}>
@@ -545,7 +458,6 @@ function MessageBubble({
           shouldUseMoonKimiUserWidth ? bubbleStyles.moonKimiUserBubbleWrapper : undefined,
           shouldUseMoonKimiAssistantWidth ? bubbleStyles.moonKimiAssistantBubbleWrapper : undefined,
         ]}
-        onLayout={layoutProbeHandlers?.bubbleWrapper}
       >
         {showAssistantName && variant === 'ai' && aiName ? (
           <Text style={bubbleStyles.assistantNameLabel} numberOfLines={1}>{aiName}</Text>
@@ -589,13 +501,13 @@ function MessageBubble({
         {(!shouldRenderToolProcessCard && (!isReasoning || (isReasoning && !shouldRenderOfficialReplicaReasoning && isExpanded))) && (
           <View
             // 卡片需要从消息行取得明确宽度，不能在这里重新按短正文收缩。
-            style={[isSelected && { position: 'relative' }, sharedMoment && bubbleStyles.fullWidthBubble]}
-            onLayout={layoutProbeHandlers?.middleView}
+            style={[
+              isSelected && { position: 'relative' },
+              sharedMoment && bubbleStyles.fullWidthBubble,
+              retryButton && bubbleStyles.retryGutter,
+            ]}
           >
-            <View
-              style={bubbleStyles.bubbleWithArrow}
-              onLayout={layoutProbeHandlers?.bubbleWithArrow}
-            >
+            <View style={bubbleStyles.bubbleWithArrow}>
               {!isMe && shouldRenderBubbleArrow && <View style={bubbleStyles.arrowLeft} />}
 
               {isSharedCard && !theme.effects.glass.enabled ? bubbleContent : shouldUseNativeBubbleGlass ? (
@@ -603,7 +515,6 @@ function MessageBubble({
                   bordered={false}
                   material={{ cornerRadius: theme.radius.lg }}
                   style={[bubbleStyle, isSharedCard && bubbleStyles.sharedCardGlassSurface, sharedMoment && bubbleStyles.fullWidthBubble]}
-                  onLayout={layoutProbeHandlers?.bubble}
                 >
                   {bubbleContent}
                 </GlassSurface>
@@ -614,9 +525,7 @@ function MessageBubble({
                   collapsable={false}
                   style={(isStandaloneAttachmentMessage || isStandaloneStickerMessage)
                     ? bubbleStyles.framelessAttachmentBubble
-                    : [bubbleStyle, drawableSkin && bubbleSkinFrameStyle(drawableSkin.config),
-                      drawableSkin && drawableSkin.decorations.length > 0 && { marginTop: decorationOverflow.top, marginBottom: decorationOverflow.bottom }]}
-                  onLayout={layoutProbeHandlers?.bubble}
+                    : [bubbleStyle, drawableSkin && bubbleSkinFrameStyle(drawableSkin.config), decorationSpacing]}
                 >
                   {drawableSkin && <BubbleSkinDrawing skin={drawableSkin} />}
                   {bubbleContent}
@@ -627,18 +536,13 @@ function MessageBubble({
 
               {isMe && shouldRenderBubbleArrow && <View style={bubbleStyles.arrowRight} />}
             </View>
-            {isSelected && <View style={bubbleStyles.selectedBubbleOverlay} />}
+            {isSelected && <View style={[bubbleStyles.selectedBubbleOverlay, retryButton && bubbleStyles.selectedBubbleOverlayWithRetry]} />}
+            {retryButton}
           </View>
         )}
         
         {!isSystem ? (
-          layoutProbeHandlers?.tokenInfo ? (
-            <View onLayout={layoutProbeHandlers.tokenInfo}>
-              <TokenInfo tokensUsed={tokensUsed} promptTokens={promptTokens} completionTokens={completionTokens} cachedTokens={cachedTokens} isMe={isMe} />
-            </View>
-          ) : (
-            <TokenInfo tokensUsed={tokensUsed} promptTokens={promptTokens} completionTokens={completionTokens} cachedTokens={cachedTokens} isMe={isMe} />
-          )
+          <TokenInfo tokensUsed={tokensUsed} promptTokens={promptTokens} completionTokens={completionTokens} cachedTokens={cachedTokens} isMe={isMe} />
         ) : null}
         {!isSystem && !isReasoning && translation ? (
           <TranslationBlock
@@ -682,6 +586,7 @@ function areEqual(prevProps: MessageBubbleProps, nextProps: MessageBubbleProps):
     prevProps.showAssistantName === nextProps.showAssistantName &&
     prevProps.userName === nextProps.userName &&
     prevProps.messageStatus === nextProps.messageStatus &&
+    prevProps.onRetry === nextProps.onRetry &&
     prevProps.attachments === nextProps.attachments &&
     prevProps.sharedRecord === nextProps.sharedRecord &&
     prevProps.sharedMoment === nextProps.sharedMoment &&
@@ -698,7 +603,7 @@ function areEqual(prevProps: MessageBubbleProps, nextProps: MessageBubbleProps):
     prevProps.translation?.text === nextProps.translation?.text &&
     prevProps.translation?.sourceLabel === nextProps.translation?.sourceLabel &&
     prevProps.onHideTranslation === nextProps.onHideTranslation &&
-    areRenderStatesEquivalent(prevProps.renderState, nextProps.renderState) &&
+    areMessageBubbleRenderStatesEquivalent(prevProps.renderState, nextProps.renderState) &&
     prevProps.processCard?.kind === nextProps.processCard?.kind &&
     prevProps.processCard?.title === nextProps.processCard?.title &&
     prevProps.processCard?.status === nextProps.processCard?.status &&

@@ -39,6 +39,7 @@ export interface SessionTimelineCacheEntry {
  * 超出容量时淘汰最前面的（最久未使用）会话。
  */
 const CACHE = new Map<string, SessionTimelineCacheEntry>();
+const PRELOAD_REQUESTS = new Map<string, Promise<void>>();
 
 function evictOverflowSessions(): void {
   while (CACHE.size > SESSION_TIMELINE_CACHE_SESSION_CAPACITY) {
@@ -105,16 +106,44 @@ export function getSessionTimelineCache(
 
 export function setSessionTimelineCache(entry: SessionTimelineCacheEntry): SessionTimelineCacheEntry {
   const normalizedEntry = normalizeSessionTimelineCacheEntry(entry);
+  PRELOAD_REQUESTS.delete(entry.sessionId);
   CACHE.delete(normalizedEntry.sessionId);
   CACHE.set(normalizedEntry.sessionId, normalizedEntry);
   evictOverflowSessions();
   return normalizedEntry;
 }
 
+/** 预热仅在请求仍拥有写入权时填充缓存。前台写入与失效都会撤销旧请求。 */
+export function preloadSessionTimelineCache(
+  sessionId: string,
+  read: (sessionId: string) => Promise<Omit<SessionTimelineCacheEntry, 'sessionId'> | null>,
+): Promise<void> {
+  const existing = PRELOAD_REQUESTS.get(sessionId);
+  if (existing) return existing;
+  if (getSessionTimelineCache(sessionId)) return Promise.resolve();
+
+  const request = Promise.resolve()
+    .then(() => read(sessionId))
+    .then((entry) => {
+      if (entry && PRELOAD_REQUESTS.get(sessionId) === request) {
+        setSessionTimelineCache({ sessionId, ...entry });
+      }
+    })
+    .finally(() => {
+      if (PRELOAD_REQUESTS.get(sessionId) === request) {
+        PRELOAD_REQUESTS.delete(sessionId);
+      }
+    });
+  PRELOAD_REQUESTS.set(sessionId, request);
+  return request;
+}
+
 export function clearSessionTimelineCache(sessionId?: string | null): void {
   if (sessionId) {
+    PRELOAD_REQUESTS.delete(sessionId);
     CACHE.delete(sessionId);
   } else {
+    PRELOAD_REQUESTS.clear();
     CACHE.clear();
   }
 }

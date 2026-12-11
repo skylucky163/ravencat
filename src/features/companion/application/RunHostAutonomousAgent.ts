@@ -1,6 +1,5 @@
 /** 自主唤醒复用普通单聊，Chat 保存过程并提交最终正文或静默结果。 */
 
-import type { AIProfile } from '@features/assistants';
 import { createAIClient } from '@platform/ai';
 import {
   BaseAIClientAgentModelGateway,
@@ -13,11 +12,11 @@ import {
   type AIToolsConfig,
 } from '@shared/aiTools';
 import type {
-  PromptPackAIConfig,
   PromptPackBlock,
   PromptScenarioId,
 } from '@shared/prompt';
 import { getCompanionRuntimeDependencies } from './CompanionRuntimeDependencies';
+import { buildCompanionAIRequestConfig } from './CompanionConversationTarget';
 
 const AUTONOMOUS_TASK_BUDGET = {
   maxSteps: 10,
@@ -41,7 +40,6 @@ export interface RunHostAutonomousAgentInput {
   additionalPromptBlocks: PromptPackBlock[];
   signal?: AbortSignal;
 }
-
 /**
  * 公共 Host autonomous bootstrap：assistant lookup、canonical session、latest
  * 单聊摘要与原文、MCP/tool exposure、runPreparation、AI config、model gateway、task
@@ -56,7 +54,7 @@ export async function runHostAutonomousAgent(
     throw new Error(`autonomous owner ${input.ownerAIId} 不存在`);
   }
 
-  const aiConfig = toAutonomousAIConfig(assistant);
+  const aiConfig = { ...buildCompanionAIRequestConfig(assistant), enableTools: assistant.enableTools };
   return dependencies.chat.runVisibleAgent({
     sessionId: input.sessionId,
     runId: input.runId,
@@ -73,7 +71,7 @@ export async function runHostAutonomousAgent(
     },
     finalAssistantPolicy: 'autonomous_reply',
     signal: input.signal,
-    prepare: async (signal) => {
+    prepare: async (signal, privateChatBlockNotice) => {
       const mcpExposure = assistant.enableTools
         ? await dependencies.tools.resolveMcpExposure(assistant.id)
         : { allowedToolNames: [], services: [] };
@@ -121,8 +119,10 @@ export async function runHostAutonomousAgent(
         toolContext: createToolContext(),
         sessionId: input.sessionId,
         currentInput: '',
+        recentWindowLimit: aiConfig.privateContextPrimaryLimit,
         runtimeContext: {
           inputSource: 'application',
+          privateChatBlockNotice,
           forceAppendUserText: true,
           triggerSource: input.triggerSource,
           triggerReason: input.triggerReason,
@@ -149,7 +149,9 @@ export async function runHostAutonomousAgent(
         disableThinking: assistant.disableThinking,
         reasoningEffort: assistant.reasoningEffort,
         maxTokens: assistant.maxTokens ?? undefined,
+        maxTokensField: assistant.maxTokensField,
         systemPrompt: promptPack.systemPrompt,
+        omitHttpDiagnosticBodies: promptPack.omitHttpDiagnosticBodies,
       });
       const modelGateway = new BaseAIClientAgentModelGateway({
         client,
@@ -199,32 +201,5 @@ function createAutonomousTask(input: {
     modelTransport: 'stream',
     ...AUTONOMOUS_TASK_BUDGET,
     createdAt: input.createdAt,
-  };
-}
-
-function toAutonomousAIConfig(assistant: AIProfile): PromptPackAIConfig & {
-  agentId: string;
-  apiKey: string;
-  apiBaseUrl: string;
-  model: string;
-  temperature: number | null;
-  topP: number | null;
-  maxTokens: number | null;
-} {
-  return {
-    id: assistant.id,
-    agentId: assistant.agentId,
-    name: assistant.name,
-    model: assistant.model,
-    apiKey: assistant.apiKey || '',
-    apiBaseUrl: assistant.apiBaseUrl || '',
-    systemPrompt: assistant.systemPrompt || undefined,
-    temperature: assistant.temperature,
-    topP: assistant.topP,
-    maxTokens: assistant.maxTokens,
-    enableTools: assistant.enableTools,
-    allowMultipleBubbles: assistant.allowMultipleBubbles,
-    isHostAI: assistant.isHostAI,
-    isBlocked: assistant.isBlocked,
   };
 }

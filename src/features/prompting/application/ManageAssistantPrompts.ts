@@ -1,13 +1,11 @@
-/** 管理每 AI 的语言、内置覆盖和用户提示词，并为 Host 解析本轮有效配置。 */
+/** 管理每 AI 的内置覆盖和用户提示词，并为 Host 解析本轮有效配置。 */
 
 import type { PromptScenarioId } from '@shared/prompt';
 import type { PromptDefaults } from '../domain/PromptDefaults';
 import type {
   AssistantPromptDefinitionOverride,
   AssistantPromptDefinitionState,
-  AssistantPromptSettings,
   AssistantUserPrompt,
-  PromptLanguageMode,
   UserPromptCondition,
 } from '../domain/Prompting';
 import { getPromptingRuntimeDependencies } from './PromptingRuntimeDependencies';
@@ -25,7 +23,6 @@ export interface AssistantPromptEditorDetails {
   userStateEnabled: boolean;
   /** 第 12 项「时刻社交信息」注入开关，默认开启。 */
   socialEnabled: boolean;
-  settings: AssistantPromptSettings;
   states: AssistantPromptDefinitionState[];
   overrides: AssistantPromptDefinitionOverride[];
   userPrompts: AssistantUserPrompt[];
@@ -67,24 +64,15 @@ export async function getAssistantPromptEditorDetails(
   defaults?: PromptDefaults,
 ): Promise<AssistantPromptEditorDetails> {
   const dependencies = getPromptingRuntimeDependencies();
-  const [storedSettings, states, overrides, userPrompts, tools, directToolNames] = await Promise.all([
-    dependencies.assistantPrompts.getAssistantSettings(assistantId),
+  const [states, overrides, userPrompts, tools, directToolNames] = await Promise.all([
     dependencies.assistantPrompts.listDefinitionStates(assistantId),
     dependencies.assistantPrompts.listDefinitionOverrides(assistantId),
     dependencies.assistantPrompts.listAssistantUserPrompts(assistantId),
     getAssistantToolPermissions(assistantId, defaults),
     dependencies.assistantPrompts.listDirectToolNames(assistantId),
   ]);
-  const now = new Date().toISOString();
-  const settings = storedSettings ?? {
-    assistantId,
-    languageMode: 'system' as const,
-    createdAt: now,
-    updatedAt: now,
-  };
   return {
     directToolNames,
-    settings,
     paragraphBreaksEnabled: states.find((state) => state.definitionId === 'output.paragraph_breaks')?.enabled ?? false,
     actionDescriptionEnabled: states.find((state) => state.definitionId === 'output.action_description')?.enabled ?? false,
     formatGuidelinesEnabled: states.find((state) => state.definitionId === 'output.format_guidelines')?.enabled ?? false,
@@ -212,14 +200,6 @@ export async function resolveChatSummaryPromptOverride(
 
 export function getSummaryPromptGenerationState(assistantId: string) {
   return getPromptingRuntimeDependencies().summary.getGenerationState(assistantId);
-}
-
-export function setAssistantPromptLanguage(
-  assistantId: string,
-  languageMode: PromptLanguageMode
-): Promise<AssistantPromptSettings> {
-  return getPromptingRuntimeDependencies().assistantPrompts
-    .saveAssistantLanguageMode(assistantId, languageMode);
 }
 
 export function saveAssistantDefinitionState(params: {

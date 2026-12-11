@@ -29,7 +29,6 @@ import type {
 } from '@shared/aiTools';
 import type {
   AssemblePromptPackParams,
-  AssembleStandalonePromptPackParams,
   PromptPack,
 } from '@shared/prompt';
 import { createRuntimeSlot } from '@shared/runtime/RuntimeSlot';
@@ -71,9 +70,6 @@ export interface CompanionRuntimeDependencies {
   notifications: CompanionNotificationPort;
   prompt: {
     assembleChatPromptPack(params: AssemblePromptPackParams): Promise<PromptPack>;
-    assembleStandalonePromptPack(
-      params: AssembleStandalonePromptPackParams
-    ): Promise<PromptPack>;
   };
   native: {
     companion: CompanionNativePort;

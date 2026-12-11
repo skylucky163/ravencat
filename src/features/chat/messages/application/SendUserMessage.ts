@@ -40,6 +40,7 @@ function formatMessageTime(date: Date | string): string {
 }
 
 export interface SendUserMessageParams {
+  retryBlockedMessageId?: number;
   requestReply?: boolean;
   sessionId: string;
   text: string;
@@ -162,6 +163,7 @@ export async function sendUserMessageInternal(
       ...getReplyQuoteAttachments(params.replyQuote),
     ]);
     const result = await commitAndDispatchCanonicalUserMessage({
+      retryBlockedMessageId: params.retryBlockedMessageId,
       requestReply: params.requestReply,
       ...tail,
       precedingMessages: inputs.slice(0, -1),

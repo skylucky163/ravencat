@@ -37,7 +37,7 @@ object ApplicationExecutionHost {
   }
 
   fun ensureRuntime(context: Context) {
-    if (reactContext != null) { updatePresence(); return }
+    if (reactContext != null) return
     // ReactHost 自己保证单次初始化；不开 Activity，不为请求创建 Service 或 Headless 任务。
     try { checkNotNull((context.applicationContext as ReactApplication).reactHost).start() }
     catch (failure: RuntimeException) { Log.e("RavenCatExecutionHost", "无法初始化应用执行环境", failure) }
@@ -47,19 +47,10 @@ object ApplicationExecutionHost {
     reactContext?.takeIf { it !== context }?.let(::disconnect)
     reactContext = context
     notify = listener
-    updatePresence()
-  }
-
-  /** 总服务或实际通话媒体持有运行资格；多条消息共用同一个 RN 身份，空闲不获取 CPU 锁。 */
-  fun updatePresence() {
-    val connected = reactContext ?: return
-    val tasks = HeadlessJsTaskContext.getInstance(connected)
-    if (BackgroundRuntime.isRunning || media.isNotEmpty()) {
-      if (runtimeTask == null) runtimeTask = tasks.startTask(
+    // React 实例存活期间保留后台执行能力，常驻服务只提高 Android 对进程的保障。
+    if (runtimeTask == null) {
+      runtimeTask = HeadlessJsTaskContext.getInstance(context).startTask(
         HeadlessJsTaskConfig("RavenCatApplicationExecution", Arguments.createMap(), 0L, true))
-    } else {
-      runtimeTask?.let(tasks::finishTask)
-      runtimeTask = null
     }
   }
 
@@ -84,12 +75,10 @@ object ApplicationExecutionHost {
   fun attachMedia(context: Context, id: String) {
     check(!media.containsKey(id))
     media[id] = ExecutionWakeLocks.acquire(context, null)
-    updatePresence()
   }
 
   fun detachMedia(id: String) {
     media.remove(id)?.let(ExecutionWakeLocks::release)
-    updatePresence()
   }
 
   @Synchronized

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">RavenCat 无障碍助手</string>
+  <string name="ravencat_accessibility_service_label">RavenCat 无障碍助手</string>
+  <string name="ravencat_accessibility_service_description">RavenCat 的配套助手；在用户明确启用后，为 RavenCat 提供窗口识别、页面读取、截屏与已授权步骤的执行能力。</string>
+</resources>

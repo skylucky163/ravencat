@@ -9,7 +9,6 @@ export interface ChatConversationRuntimeDependencies {
   assistantDirectory: Pick<ChatAssistantDirectory, 'list'>;
   database: {
     clear: () => Promise<boolean>;
-    getInfo: () => Promise<unknown>;
   };
 }
 

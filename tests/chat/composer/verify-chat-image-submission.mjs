@@ -25,6 +25,7 @@ const runtime = {
   turnPresentation: { freeze: async () => async () => {}, interrupt: async () => {} },
   assistantDirectory: { getBlockState: async () => ({ isBlocked: false }) },
   messages: {
+    isDirectChatBlockedInTransaction: async () => false,
     async commitMessageInTransaction(_transaction, { message, previewText }) {
       state.writes += 1;
       if (state.writes === state.failAt) throw new Error('write failed');
@@ -298,6 +299,7 @@ let sourceSequence = 0;
 const deviceMedia = {
   PERSISTENT_MEDIA_CATEGORY: { chatImage: 'chatImage' },
   pickChatImagesFromDevice: async () => [image, anotherImage].map(item => ({ ...item, uri: item.localUri })),
+  captureChatPhotoFromDevice: async () => null,
   pickChatDocumentFromDevice: async () => ({ type: 'image', source: 'document', uri: 'file:///document-photo.png',
     fileName: 'document-photo.png', mimeType: 'image/png', fileSize: 20 * 1024 * 1024 }),
   persistDeviceMedia: async () => {
@@ -348,7 +350,7 @@ function Composer() {
   const [messages, setMessages] = React.useState([]);
   const [error, setError] = React.useState(null);
   const lastMessageIdRef = React.useRef(null);
-  const attachments = useAttachmentDraft();
+  const attachments = useAttachmentDraft('s1');
   const flow = useChatSendFlow({
     sessionId: 's1', aiAssistant: { id: 'ai-1' }, aiRequestConfig: { id: 'ai-1' },
     messages, setMessages, setError, setIsTyping() {}, lastMessageIdRef,
@@ -509,19 +511,87 @@ try {
 }
 assert.equal(sourceFiles.size, 0, '退出后释放未发送的下一批图片');
 
+// 原生选择器可能在退出或切换会话后才完成，草稿从打开选择器时起就属于原会话。
+{
+  let draft;
+  function PickerComposer({ sessionId }) {
+    draft = useAttachmentDraft(sessionId);
+    return null;
+  }
+  const photo = { source: 'camera', uri: 'file:///photo.png', fileName: 'photo.png', mimeType: 'image/png' };
+  const document = { type: 'file', source: 'document', uri: 'file:///notes.txt', fileName: 'notes.txt', mimeType: 'text/plain' };
+  const pickers = [
+    ['selectImageAttachment', 'pickChatImagesFromDevice', [{ ...photo, source: 'gallery' }]],
+    ['capturePhotoAttachment', 'captureChatPhotoFromDevice', photo],
+    ['selectDocumentAttachment', 'pickChatDocumentFromDevice', document],
+  ];
+  for (const [action, picker, result] of pickers) {
+    const originalPicker = deviceMedia[picker];
+    const pending = Promise.withResolvers();
+    deviceMedia[picker] = () => pending.promise;
+    let view;
+    try {
+      await act(async () => { view = create(React.createElement(PickerComposer, { sessionId: 'leaving' })); });
+      const selection = draft[action]();
+      const copiesBeforeExit = sourceSequence;
+      await act(async () => view.unmount());
+      pending.resolve(result);
+      assert.equal(await selection.catch(() => 'error'), false, `${action} 晚到时静默结束`);
+      assert.equal(sourceSequence, copiesBeforeExit, `${action} 晚到时不复制文件`);
+    } finally {
+      deviceMedia[picker] = originalPicker;
+    }
+  }
+
+  let view;
+  await act(async () => { view = create(React.createElement(PickerComposer, { sessionId: 'previous' })); });
+  const originalGallery = deviceMedia.pickChatImagesFromDevice;
+  const originalDocument = deviceMedia.pickChatDocumentFromDevice;
+  try {
+    const oldGallery = Promise.withResolvers();
+    deviceMedia.pickChatImagesFromDevice = () => oldGallery.promise;
+    const oldSelection = draft.selectImageAttachment();
+    await act(async () => view.update(React.createElement(PickerComposer, { sessionId: 'current' })));
+    deviceMedia.pickChatImagesFromDevice = originalGallery;
+    await act(async () => { await draft.selectImageAttachment(); });
+    const activeFiles = draft.readyAttachments.map(item => item.localUri);
+
+    await act(async () => {
+      oldGallery.resolve([{ ...photo, source: 'gallery' }]);
+      assert.equal(await oldSelection, false);
+    });
+    assert.deepEqual(draft.readyAttachments.map(item => item.localUri), activeFiles, '旧会话选择不能顶掉新草稿');
+    assert.ok(activeFiles.every(uri => sourceFiles.has(uri)));
+
+    const olderDocument = Promise.withResolvers();
+    deviceMedia.pickChatDocumentFromDevice = () => olderDocument.promise;
+    const olderSelection = draft.selectDocumentAttachment();
+    deviceMedia.pickChatImagesFromDevice = async () => null;
+    assert.equal(await draft.selectImageAttachment(), false);
+    olderDocument.reject(new Error('旧选择器读取失败'));
+    assert.equal(await olderSelection, false, '旧请求的失败不能到达输入栏');
+    assert.deepEqual(draft.readyAttachments.map(item => item.localUri), activeFiles, '取消重选保留草稿');
+
+    deviceMedia.pickChatDocumentFromDevice = async () => ({ ...document, fileName: 'invalid.pdf' });
+    await assert.rejects(draft.selectDocumentAttachment(), /TXT 和 MD/, '当前请求仍报告无效文件');
+  } finally {
+    deviceMedia.pickChatImagesFromDevice = originalGallery;
+    deviceMedia.pickChatDocumentFromDevice = originalDocument;
+    await act(async () => view.unmount());
+  }
+  assert.equal(sourceFiles.size, 0, '新会话的草稿仍由新会话释放');
+}
+
 // 共用输入组件的召唤、停止与发送行为，以及玻璃主题的独立表面布局。
 const defaultTheme = load('src/shared/theme/themes/defaultLight.ts').defaultLightTheme;
 const glassTheme = load('src/shared/theme/themes/liquidGlass.ts').liquidGlassTheme;
 let theme = defaultTheme;
 let moonKimi = false;
 const pasteDialogs = [];
-const chatInputLimits = loadTypeScriptModule('src/features/chat/presentation/messages/components/chatInputLimits.ts', {
-  '../../../messages/domain/ChatAttachment': attachmentDomain,
-});
 const storedPreferences = new Map();
 const longPastePreference = loadTypeScriptModule('src/features/chat/presentation/messages/components/longPastePreference.ts', {
   react: React,
-  './chatInputLimits': chatInputLimits,
+  '../../../messages/domain/ChatAttachment': attachmentDomain,
   '@react-native-async-storage/async-storage': { default: {
     getItem: async (key) => storedPreferences.get(key) ?? null,
     setItem: async (key, value) => { storedPreferences.set(key, value); },
@@ -533,7 +603,6 @@ const { LongPasteToggle } = loadComposerModule('../components/LongPasteToggle', 
   '@shared/ui': { SliderField: 'SliderField', ToggleField: 'ToggleField',
     showAppDialog: (dialog) => pasteDialogs.push(dialog) },
   '../../../messages/domain/ChatAttachment': attachmentDomain,
-  './chatInputLimits': chatInputLimits,
   './longPastePreference': longPastePreference,
 }, 'tsx');
 const composerInput = loadComposerModule('../components/ChatComposerTextInput', {
@@ -623,6 +692,22 @@ for (const { isMoon, isGlass } of [
   else assert.equal(invoke(), undefined, '生成时原位置切换为停止按钮');
   await act(async () => renderer.unmount());
 }
+
+// Moon Kimi 快捷入口只展示真实可用能力，群聊等没有 handler 的场景不留假按钮。
+moonKimi = true;
+const quickActionCalls = [];
+const quickActionProps = { value: '', onChangeText() {}, onSend() {}, activeSurface: 'none', onActiveSurfaceChange() {}, surfaceHeight: 200 };
+let quickActionRenderer;
+await act(async () => { quickActionRenderer = create(React.createElement(InputArea, quickActionProps)); });
+assert.equal(quickActionRenderer.root.findByType('MoonKimiComposer').props.shouldShowQuickActions, false);
+const onMoonKimiQuickActionPress = action => quickActionCalls.push(action.id);
+await act(async () => quickActionRenderer.update(React.createElement(InputArea, { ...quickActionProps, onMoonKimiQuickActionPress })));
+assert.equal(quickActionRenderer.root.findByType('MoonKimiComposer').props.shouldShowQuickActions, true);
+quickActionRenderer.root.findByType('MoonKimiComposer').props.onQuickActionPress({ id: 'memory' });
+assert.deepEqual(quickActionCalls, ['memory']);
+await act(async () => quickActionRenderer.update(React.createElement(InputArea, { ...quickActionProps, onMoonKimiQuickActionPress, activeSurface: 'tools' })));
+assert.equal(quickActionRenderer.root.findByType('MoonKimiComposer').props.shouldShowQuickActions, false, '工具面板打开时让出快捷行');
+await act(async () => quickActionRenderer.unmount());
 
 theme = defaultTheme;
 moonKimi = false;

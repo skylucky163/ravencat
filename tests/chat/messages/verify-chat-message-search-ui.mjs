@@ -51,21 +51,23 @@ const createDefault = async input => {
   return favorite;
 };
 let createFavorite = createDefault;
+const readStoredRefs = messageIds => [...saved].filter(([messageId]) => messageIds.includes(messageId))
+  .map(([messageId, favorite]) => ({ id: favorite.id, sourceMessageId: messageId }));
+let readFavoriteRefs = async ids => readStoredRefs(ids);
 const { useSearchResultFavorites } = load('src/features/chat/presentation/messages/components/useSearchResultFavorites.ts', {
   'react-native': { ToastAndroid: { show() {}, SHORT: 0 } },
   '@shared/ui': { showAppDialog: value => dialogs.push(value) },
   '../../../favorites/application/ChatFavorites': {
     listChatFavoriteRefs: async messageIds => {
       refReads.push([...messageIds]);
-      return [...saved].filter(([messageId]) => messageIds.includes(messageId))
-        .map(([messageId, favorite]) => ({ id: favorite.id, sourceMessageId: messageId }));
+      return readFavoriteRefs(messageIds);
     },
     createChatFavorite: input => createFavorite(input),
     removeChatFavorite: async id => { for (const [messageId, favorite] of saved) if (favorite.id === id) saved.delete(messageId); },
   },
 });
 const calls = [], opened = [];
-let execute = async () => ({ entries: [record(2)], nextOffset: 20 });
+let execute = async () => ({ entries: [record(2)], nextCursor: { messageId: 2, createdAt: '2026-10-01T00:00:00Z' } });
 const SearchScreen = load('src/features/chat/presentation/messages/ChatMessageSearchScreen.tsx', {
   ...shared,
   '../../messages/application/SearchChatMessages': {
@@ -85,13 +87,13 @@ await submit();
 assert.equal(calls.length, 0);
 await change(' 蓝鲸 ');
 await submit();
-assert.deepEqual(calls.at(-1), { conversationId: 'direct', keywords: ['蓝鲸'], offset: 0 });
+assert.deepEqual(calls.at(-1), { conversationId: 'direct', keywords: ['蓝鲸'], after: undefined });
 assert.deepEqual(refReads.at(-1), [2], '结果行出现后批量读取收藏身份，不逐行查询');
 await act(async () => { view.root.findByProps({ accessibilityLabel: '查看助手的消息上下文' }).props.onPress(); });
 assert.deepEqual(opened, [2]);
-execute = async () => ({ entries: [record(1)], nextOffset: null });
+execute = async () => ({ entries: [record(1)], nextCursor: null });
 await act(async () => { button('加载更多').props.onPress(); });
-assert.equal(calls.at(-1).offset, 20);
+assert.deepEqual(calls.at(-1).after, { messageId: 2, createdAt: '2026-10-01T00:00:00Z' });
 assert.equal(view.root.findAllByProps({ accessibilityLabel: '查看助手的消息上下文' }).length, 2);
 assert.deepEqual(refReads.at(-1), [1], '分页只读取新出现的行');
 
@@ -125,20 +127,35 @@ assert.equal(dialogs.at(-1).title, '收藏失败');
 assert.ok(dialogs.at(-1).message.includes('这条消息不能收藏'));
 createFavorite = createDefault;
 
-execute = async () => ({ entries: [record(6, '不可收藏的消息', { canFavorite: false })], nextOffset: null });
+execute = async () => ({ entries: [record(6, '不可收藏的消息', { canFavorite: false })], nextCursor: null });
 await change('不可收藏');
 await submit();
 assert.equal(view.root.findAllByProps({ accessibilityLabel: '查看助手的消息上下文' }).length, 1);
 assert.equal(stars('收藏助手的这条消息').length, 0, '不可收藏的消息不展示星号');
+
+let finishFirstFavoriteRead;
+saved.set(40, { id: 'saved-from-first-page' });
+readFavoriteRefs = ids => ids.includes(40)
+  ? new Promise(resolve => { finishFirstFavoriteRead = () => resolve(readStoredRefs(ids)); })
+  : Promise.resolve(readStoredRefs(ids));
+execute = async () => ({ entries: [record(40)], nextCursor: { messageId: 40, createdAt: record(40).createdAt } });
+await change('跨页收藏');
+await submit();
+assert.equal(stars('收藏助手的这条消息')[0].props.disabled, true);
+execute = async () => ({ entries: [record(39)], nextCursor: null });
+await act(async () => { button('加载更多').props.onPress(); });
+await act(async () => { finishFirstFavoriteRead(); });
+assert.equal(stars('取消收藏助手的这条消息').length, 1, '翻页不得取消仍在显示的旧页收藏读取');
+readFavoriteRefs = async ids => readStoredRefs(ids);
 
 let resolveOld;
 execute = () => new Promise(resolve => { resolveOld = resolve; });
 await change('旧查询');
 await submit();
 await change('新查询');
-execute = async () => ({ entries: [record(3, '新查询命中')], nextOffset: null });
+execute = async () => ({ entries: [record(3, '新查询命中')], nextCursor: null });
 await submit();
-await act(async () => { resolveOld({ entries: [record(9, '旧查询不应出现')], nextOffset: null }); });
+await act(async () => { resolveOld({ entries: [record(9, '旧查询不应出现')], nextCursor: null }); });
 assert.ok(textOf(view.root).includes('新查询命中'));
 assert.ok(!textOf(view.root).includes('旧查询不应出现'));
 
@@ -147,7 +164,7 @@ await change('失败');
 await submit();
 assert.ok(textOf(view.root).includes('数据库读取失败'));
 assert.ok(!textOf(view.root).includes('没有找到相关聊天记录'));
-execute = async () => ({ entries: [], nextOffset: null });
+execute = async () => ({ entries: [], nextCursor: null });
 await act(async () => { button('重试').props.onPress(); });
 assert.ok(textOf(view.root).includes('没有找到相关聊天记录'));
 await act(async () => { view.root.findByProps({ accessibilityLabel: '清空关键词' }).props.onPress(); });
@@ -156,7 +173,7 @@ await act(async () => { view.unmount(); });
 
 await act(async () => { view = create(React.createElement(SearchScreen, { conversationId: 'group', sourceName: '测试群', onBack() {}, onOpenMessage() {} })); });
 const groupDialogs = dialogs.length;
-execute = async () => ({ entries: [record(8)], nextOffset: null });
+execute = async () => ({ entries: [record(8)], nextCursor: null });
 await change('蓝鲸');
 await submit();
 await act(async () => { stars('收藏助手的这条消息')[0].props.onPress(); });
@@ -172,7 +189,7 @@ await act(async () => { view = create(React.createElement(SearchScreen, {
 execute = async () => ({ entries: [{
   source: 'call', callId: 'history-call', entryId: 'history-entry', conversationId: 'direct',
   author: { role: 'user', name: '用户', assistantId: null }, text: '蓝鲸计划', createdAt: '2026-10-01T00:00:00Z',
-}], nextOffset: null });
+}], nextCursor: null });
 await change('蓝鲸');
 await submit();
 assert.ok(textOf(view.root).includes('通话内容'));

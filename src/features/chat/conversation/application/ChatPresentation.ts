@@ -46,7 +46,3 @@ export async function getChatDetailAvailableAssistants(
 
   return [...assistants, currentAssistant];
 }
-
-export async function getChatDatabaseInfo() {
-  return getChatConversationRuntimeDependencies().database.getInfo();
-}

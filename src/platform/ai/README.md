@@ -10,13 +10,13 @@ Android 流式传输失败时保留 React Native 返回的原生网络原因。�
 
 自定义生图使用显式的 OpenAI Images 兼容配置，在用户填写的 HTTP(S) 基础地址后拼接 `/images/generations`。同步请求使用 Bearer Key，默认只发送 `model`、`prompt` 和 `n: 1`。响应接受单项 HTTPS `data[].url` 或 `data[].b64_json`。参数检测共用单次 POST 和诊断脱敏。用户选择的比例通过像素值 `size` 发送，使用实际文件尺寸验收同一宽高比。格式取自实际文件，画质根据响应顶层 `quality` 字段确认。Android 请求显式关闭重定向及底层重放。协议依据见 [OpenAI Images 创建图片](https://developers.openai.com/api/reference/resources/images/methods/generate)和 [New API 创建图片](https://docs.newapi.ai/en/docs/api/ai-model/images/openai/post-v1-images-generations)。
 
-Seedream 4.5 使用 `sequential_image_generation: disabled` 限定单图，5.0 Flash 原生只生成单图，不发送不支持的组图字段。新建 Seedream 配置默认使用 Flash，已有 4.5 资产保留原选择。GPT Image 文生图与编辑分别解析 `image_generation.*`、`image_edit.*` 流式事件，只接受对应接口的最终图片。上传限制由 `validateImageGenerationReference` 按供应商检查；Media 传入 Device 已检查的真实格式、尺寸与字节数，不重复读取或解码。当前支持模型的逐项核对与验证范围见[供应商核对记录](../../../docs/tasks/image-generation-provider-review-2026-11-14.md)。
+Seedream 4.5 使用 `sequential_image_generation: disabled` 限定单图，5.0 Flash 原生只生成单图，不发送不支持的组图字段。新建 Seedream 配置默认使用 Flash，已有 4.5 资产保留原选择。GPT Image 文生图与编辑分别解析 `image_generation.*`、`image_edit.*` 流式事件，只接受对应接口的最终图片。上传限制由 `validateImageGenerationReference` 按供应商检查；Media 传入 Device 已检查的真实格式、尺寸与字节数，不重复读取或解码。模型支持与上传限制以 `imageGenerationConfig.ts` 和定向行为验证为准。
 
 ## 职责
 
 - `BaseAIClient.ts`：普通、流式、工具调用与向量请求的公共实现；
 - `OpenAIMessageDecoder.ts`：Chat Completions 的思考／正文分类、首段 think 标签状态机及本次工具续轮的原始思考载荷；非流式和两种 SSE 传输共用，业务层继续消费已有模型事件。
-- `OpenAIClient.ts`：统一的 OpenAI 兼容客户端与创建工厂；
+- `OpenAIClient.ts`：统一的 OpenAI 兼容客户端创建工厂；
 - `imageGenerationConfig.ts` / `ImageGenerationRequest.ts`：固定生图供应商、已适配模型与能力契约。硅基流动按完整模型 ID 映射：Z-Image 和 Qwen-Image 仅文生图，Kolors 允许可选参考图，两个 Qwen 编辑模型必须参考图且不发送 `image_size`；各自映射推荐尺寸，统一解析 `images[].url`。Qwen-Image 使用官方推荐的 50 步与 CFG 4。MiniMax 使用原生 `image_generation`，Seedream 使用 Images 契约，百炼千问使用 DashScope 原生同步契约，官方 GPT Image 参考图使用 multipart edits。配置读取边界确认供应商、官方地址和模型匹配。`ImageGenerationClient.ts` 拥有 HTTP 请求、取消、180 秒等待、响应校验与脱敏，不重试提交、换模型或换协议。上传使用 Expo `File`，不用 `expo/fetch` 不支持的 RN `{ uri }` 文件对象。
 - `ImageGenerationStream.ts`：只解析 GPT Image 的真实中间预览和最终图片，网络中断、服务端错误及无最终结果分别暴露；预览不等于完成百分比，不能作为最终图片提交。诊断仅保留脱敏后的请求形状与结果分类，省略提示词、参考图、图片字节与签名结果 URL。
 - `officialToolsEndpoint.ts` / `OfficialToolsHttpClient.ts`：识别 Moonshot、DeepSeek 官方 API 根地址，共用凭据边界、HTTP 超时、取消、响应上限和脱敏错误；
@@ -29,13 +29,19 @@ Seedream 4.5 使用 `sequential_image_generation: disabled` 限定单图，5.0 F
 
 HTTP 诊断默认关闭，开关和最近 10 次已结束请求的完整正文持久保存在应用私有目录，超过 10 条时淘汰最旧记录；重启、覆盖更新和系统清理缓存均保留开关与记录。首次读取时将旧缓存中尚存的已提交文件迁入长期目录。关闭只停止新增采集，已有记录仍可查看；手动清空保留当前开关，全局数据重置删除记录并关闭开关。不自动上传、不进入应用备份。鉴权头不进入采集接口，已知 API key 和 URL 凭据在保存前脱敏；因此这是「正文原文（凭据除外）」而非含鉴权的完整网络报文。用户可分页查看原文，并分别复制完整请求正文或完整响应正文，正文仍可能含提示词、思考、聊天与工具内容。流式记录保留客户端实际收到的 SSE 原文，取消时保留取消前文本；已丢失的历史响应不会补录。清空、关闭以及全局数据重置会失效在途捕获，迟到响应不能重新填入已清空的记录。诊断写入失败在页面显示，不把旁路存储错误升级为聊天失败。
 
+按本轮私有上下文关闭正文采集时，诊断保留 HTTP 状态、模型、时间等元数据。请求和响应正文以及可能复述私有输入的供应商错误统一省略，实际模型请求不受影响。
+
 HTTP 拒绝保留状态与 Provider 错误码/描述，非 JSON 错误保留正文；HTTP 200 中的流式 `error` 帧同样按失败返回，不误判为空回复或成功。Android XHR 在接收过程中遇到流内错误时即进入失败收尾，保留此前收到的响应原文并释放连接。对话错误离开客户端前脱敏当前 API Key。
+
+视觉请求的图片准备在请求组装时统一处理。尺寸裁决只信任文件边界随图传来的 `sourceMetadata`（真实容器格式、原始像素尺寸、字节数），不再解析 Base64 文件头；元数据只服务本次组装，出站报文一律剥离。接口限制按实际接收主机计算：官方 api.deepseek.com 少于 15 张图时单边上限 8192 像素，15 张及以上 4096 像素，当前附图、历史附图与工具续轮附图都计入，外链也占图片数；中转与未知接口不套用任何供应商规则。只对超尺寸图片等比生成请求用副本，缩到约 1300 × 1300 的像素总量以内，原图仍由媒体存储持有；同一张图在一次请求里只缩放一次。缩放执行是 Host 装配的设备能力，原生解码阶段用采样率控制内存。普通请求和两种流式传输共用此逻辑。规格见 [DeepSeek 图像理解](https://api-docs.deepseek.com/zh-cn/guides/vision/)。
 
 模型列表失败保留 HTTP 状态与响应正文，由模型设置层完成一次展示映射，不在底层先转换成中文通用提示。模型列表、对话与向量请求在各自接口边界统一脱敏当前密钥及其 JSON／URL 转义形式，下游直接消费错误契约。连接测试的参数专用提示同时保留接口原因与调整建议。
 
 业务代码统一从 `@platform/ai` 导入。TTS、STT 客户端属于 `@features/speech`，不与文本模型客户端混放。
 
 Temperature / Top P 未配置或为 null 时，普通、流式、工具请求与连接测试均不发送对应字段，由服务商决定默认值；显式数值（包括 0）原样发送。客户端不补充本地采样默认值，也不根据模型名自动覆盖参数。
+
+输出上限留空时同样省略。设置数值时，`api.openai.com` 默认使用 `max_completion_tokens`，通用兼容地址默认使用 `max_tokens`，模型配置中的显式字段优先。字段在构造请求时统一选择，服务商拒绝生成参数时直接返回可调整的错误；同一参数错误不会触发切换流式模式后重发。
 
 聊天用量来自服务商的 `usage`，流式请求显式要求 `stream_options.include_usage`。缓存命中读取 `prompt_tokens_details.cached_tokens` 或 DeepSeek 的 `prompt_cache_hit_tokens`，在 Provider 边界归一化为可选的 `cachedTokens`；缺失与 0 分开表达。缓存量已包含在输入 token 中，不再次加到总量；流式累计帧按服务商最新统计更新，不把各帧相加。
 
@@ -51,7 +57,7 @@ Temperature / Top P 未配置或为 null 时，普通、流式、工具请求与
 
 开关标签可跨任意传输和 SSE delta 分片；未闭合的完整开标签后内容保留为思考，EOF 时不足以构成开标签的前缀仍作为正文。首段正文一旦开始，不再提取其中的标签；代码围栏、行内代码及 Markdown 缩进代码保持原文。不支持嵌套、大小写变体、`<thinking>` 或正文中再次出现的思考标签。已声明标签协议的接口若输出完全相同的裸标签示例，协议自身无法消除歧义；不应为这种接口开启提取。无标记 content 不做语义猜测。
 
-一个流只选择第一个可读思考通道，同帧按原生字段、结构化块、details、标签的顺序选择，避免镜像通道重复展示。迟到的镜像字段不重新分类已经交付的事件；其原始协议载荷仍保留。相互矛盾的多个通道没有可证明的全局优先级，流式展示遵循先到通道，不承诺与一次性返回所有冲突字段时的优先级等价。
+一个流只选择第一个可读思考通道，同帧按原生字段、结构化块、details、标签的顺序选择，避免镜像通道重复展示。纯空白分片不抢占展示通道，选中通道此前的空白作为该通道的原文前缀交付。迟到的镜像字段不重新分类已经交付的事件；其原始协议载荷仍保留。相互矛盾的多个通道没有可证明的全局优先级，流式展示遵循先到通道，不承诺与一次性返回所有冲突字段时的优先级等价。
 
 可读文本继续使用既有 `reasoning_delta`／`answer_delta`、ModelTurnCollector 和消息提交链。`reasoningReplay` 仅随现有本次执行的模型历史传递，在下一轮 HTTP 请求边界展开：标签／结构化块回放原始 content，details 回放其完整对象，原生思考存在时保留其原文。内部包装字段不发给服务商；不把加密数据变成展示文本，也不把结构化思考再次伪造为 reasoning_content。不新增表、持久化系统或历史聊天迁移。Fetch 与 Android XHR 共用同一 SSE parser，DONE 后停止事件交付，取消后不发布排队中的迟到事件；HTTP 诊断仍捕获解析前原文。
 
@@ -65,9 +71,15 @@ DeepSeek 官方接口默认启用思考。带工具请求在首次发送前为�
 
 `reasoningEffort` 保存 `auto / minimal / low / medium / high / xhigh / max`，其中 auto 或未提供表示省略强度字段；它不等于关闭思考，也不是各模型通用的自适应模式。开关关闭优先于强度。`reasoning.ts` 独占能力识别与映射，普通、流式、工具请求和连接测试共用；不新增请求重试或按档位猜测 token 预算。页面展示所保存的统一偏好与当前模型实际强度，切换模型不丢失偏好。
 
-直连 OpenAI 兼容协议使用 `reasoning_effort`；较弱偏好低于模型最小档时取最小档，较强偏好高于模型上限时取最高档。DeepSeek V4／Flash／Pro 按官方映射将 minimal/low 转为 low、medium/high/xhigh 转为 high、max 转为 max；GLM-5.2 将 minimal/low/medium/high 转为 high、xhigh/max 转为 max，避免 minimal 意外关闭思考；GLM-5.3 支持 low/high/max。Gemini 2.5 使用 low/medium/high，Gemini 3 Flash 支持 minimal/low/medium/high；Gemini 3 Pro 使用 low/high，Gemini 4 使用 low/medium/high，Hydrogen 另支持 xhigh。OpenRouter 发送 `reasoning.effort`，由路由服务换算；显式强度不与会隐含 medium 的 `reasoning.enabled: true` 混用。未确认支持强度的模型省略参数，不能将 Qwen 或 Kimi K2 的思考开关当成强度接口。
+直连 OpenAI 兼容协议使用 `reasoning_effort`；较弱偏好低于模型最小档时取最小档，较强偏好高于模型上限时取最高档。DeepSeek V4／Flash／Pro 按官方映射将 minimal/low 转为 low、medium/high/xhigh 转为 high、max 转为 max；GLM-5.2 将 minimal/low/medium/high 转为 high、xhigh/max 转为 max，避免 minimal 意外关闭思考；GLM-5.3 支持 low/high/max。Gemini 2.5 使用 low/medium/high，Gemini 3 Flash 支持 minimal/low/medium/high；Gemini 3 Pro 使用 low/high，Gemini 4 使用 low/medium/high，Hydrogen 另支持 xhigh。OpenRouter 发送 `reasoning.effort`，由路由服务换算；显式强度不与会隐含 medium 的 `reasoning.enabled: true` 混用。
+
+没有已知强度协议的模型默认开放手动档，按所选档位发送原值，保留完整模型 ID。已明确没有档位的官方端点与模型组合使用服务商默认策略。角色已保存的手动偏好在切换到未知模型后也会发送。响应成功即沿原有流程处理，不根据回复内容或用量判断服务商采用了哪个档位。
+
+「启用思维链」也表达希望接收接口公开返回的思考文字。OpenRouter 开启时发送 `reasoning.exclude: false`。其他中转站在开启且使用手动档时随 `reasoning_effort` 一起发送此字段，以兼容 [New API 转发 Gemini 的实现](https://github.com/QuantumNous/new-api/blob/81c1fd20efade39a5d5692c8018dfef4cfb30e1d/relaykit/relayconvert/internal/shared/gemini/request.go#L159-L235)。未知中转站的自动档沿用站方默认，官方直连接口继续使用各自的字段。明确拒绝思考参数时提示调整设置并保留脱敏错误原文。仅返回正文的成功响应照常处理。
 
 协议依据：[OpenAI 思考强度](https://developers.openai.com/api/docs/guides/reasoning)、[OpenRouter 推理参数](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)、[DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/)、[GLM 深度思考](https://docs.z.ai/guides/capabilities/thinking)、[Gemini OpenAI 兼容协议](https://ai.google.dev/gemini-api/docs/openai)。第三方中转或自部署接口仍须实现相应模型契约；客户端不自动删除被拒绝的强度参数重试。
+
+月之暗面官方 Chat Completions 的 `kimi-k3`、`kimi-k3.1-pro` 和 `kimi-k3.1-pro-highspeed` 固定开启思考，接受 `reasoning_effort: low / high / max`。自动使用服务商默认的 `max`。已有关闭偏好继续保存在角色配置里，切到这些模型时仍可调强度，请求不发送 `thinking`。协议见 [Kimi 模型参数参考](https://platform.kimi.com/docs/api/models-overview)。
 
 纯历史补空是已验证的接口兼容行为，不恢复历史思考，也不代表服务商对所有型号的承诺。适用条件只由客户端请求构造判断，不向业务或 Agent 请求暴露修补开关，不根据错误文案补字段重试。工具续轮的真实思考（包括空串）在 complete、stream 与通话链路中原样传递，不做正文清洗；缺失时不制造占位，由服务端返回协议错误。这里仍是 OpenAI 兼容 Chat Completions 客户端，不声明支持其他厂商原生签名或 Responses 消息项协议。
 

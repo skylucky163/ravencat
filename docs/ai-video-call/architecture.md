@@ -25,7 +25,7 @@ SQL 留在 Calls infrastructure，经 databaseCoordinator 执行。UI 与工具�
 
 已有通话时再次点击拨号入口只返回占线结果，不挂断或替换当前通话。用户挂断由通话页或持续通知的明确挂断操作发起。
 
-AI 通过 `requestVideoCall` 请求来电；来电本身是邀请，用户接听/拒绝完成真实交互，不再弹通用 Agent 确认。无人接听按 ringing timeout 结算 missed，不解释为用户主动挂断。
+AI 通过 `requestVideoCall` 请求来电。Calls 在创建会话前读取 Android 锁屏及设备交互状态，锁屏、熄屏或休眠时把原因直接返回给本轮工具，跳过通话事实、铃振和通知。已发出的邀请由用户接听、拒绝或按响铃窗口结算未接。
 
 每 AI 的来电铃声与拨出等待音由 Calls 独立管理，入口在对话设置；原生播放生命周期见 [Calls README](../../src/features/calls/README.md)。aiTool 来源拒接/未接后的即时 AI 跟进和定时自动截帧不属于当前已实现契约。用户结束已接通通话的既有跟进仍严格解析 JSON，send_message/stay_silent；非法输出不交付，失败不反转挂断或阻塞清理。
 
@@ -95,12 +95,12 @@ ProcessCallAIReply 使用当前角色主模型与 resolved Chat Pack，通过 Ho
 ## 7. 原生执行与媒体
 
 ```text
-Calls commit → CallExecutionService → CallExecutionHeadlessTask
+Calls commit → CallExecutionService → 应用共享执行宿主的 call 请求
 → ensureHostDatabaseReady → 唯一 CallMediaRuntime
-→ 终态 → ASR/相机/TTS/窗口/通知释放 → Headless completion
+→ 终态 → ASR/相机/TTS/窗口/通知释放 → 执行请求完成
 ```
 
-Calls 执行独立于 Overlay FGS 和 Companion 服务。CameraX 与窗口由 service 持有，React 卸载/切后台只改变展示；Core-Telecom 是音频 route 的唯一 owner。来电 ringing 由 IncomingCallActivity/CallStyle 通知承担，RN 不创建第二个来电状态机。
+Calls 执行独立于 Overlay FGS 和 Companion 服务。CameraX 与窗口由 service 持有，React 卸载或切后台只改变展示。Core-Telecom 拥有音频路由。响铃、正在接通和通话共用 RN `/calls/:callId`，持久状态由 Calls 输出。来电在前台交给 Host 直接导航，在后台发布来电横幅，并在已有悬浮窗授权时尝试自动打开同一页面。通知拒接经共享执行宿主收口。
 
 系统小窗使用唯一窗口，交互、主线程销毁和设备验收见原生契约。通话期间共享可见性抑制隐藏普通悬浮球，终态恢复，不关闭独立产品功能。
 
@@ -110,7 +110,7 @@ Calls 执行独立于 Overlay FGS 和 Companion 服务。CameraX 与窗口由 se
 
 Calls 背景是 SQLite 持有的稳定 MediaAsset 选择，角色绑定、旧全局迁移和 revision/CAS 由 Calls 管理。AI 头像供小窗与通知共享，不与全屏背景混用。模型选择见[辅助模型契约](../architecture/auxiliary-model-selection.md)，文件边界见[媒体契约](../ravencat-media-asset-refactor-plan.md)。
 
-系统通知、全屏来电、录音、相机、悬浮窗口与前台媒体服务按实际能力准入；权限中心只负责系统状态与引导。AI 是否请求来电由上下文与用户工具授权决定，不追加另一套通用可打扰决策。
+系统通知、录音、相机、悬浮窗口与前台媒体服务按实际能力准入。权限中心引导用户设置来电铃振、后台横幅和厂商后台弹出权限。用户接听前的全屏展示权限与接通后的媒体服务分别管理。
 
 ## 9. 验证范围
 

@@ -1,21 +1,28 @@
 /** 为业务 Feature 提供与具体 Expo 模块名解耦的设备观察能力。 */
 
 import {
-  addDeviceObserverConnectionStateListener,
-  addDeviceObserverWindowStateListener,
+  addAssistantDownloadProgressListener,
   captureDeviceObserverScreenshot,
   clearDeviceObserverDataForFactoryReset as clearDeviceObserverNativeDataForFactoryReset,
   clearInstalledAppIconCache,
   deleteDeviceObserverScreenshot,
+  discardAssistantDownload,
+  downloadAssistantApk,
+  getAccessibilityAssistantState,
   getDeviceObserverConnectionState,
   getDeviceObserverCurrentWindowState,
   getInstalledLaunchableApps,
+  installDownloadedAssistantApk,
   InstalledAppsQueryError,
+  openAssistantUninstall,
   openDeviceObserverAccessibilitySettings,
   readDeviceObserverSemanticSnapshot,
   recognizeDeviceObserverScreenshotText,
+  setAccessibilityProvider,
+  type AccessibilityAssistantState,
+  type AccessibilityProvider,
+  type AssistantDownloadProgress,
   type DeviceObserverConnectionState,
-  type DeviceObserverEventSubscription,
   type DeviceObserverWindowState,
   type DeviceOcrSnapshot,
   type DeviceScreenshot,
@@ -27,12 +34,6 @@ import {
 } from '../../../modules/device-observer';
 
 export interface DeviceObserver {
-  addConnectionStateListener(
-    listener: (state: DeviceObserverConnectionState) => void
-  ): DeviceObserverEventSubscription;
-  addWindowStateListener(
-    listener: (state: DeviceObserverWindowState) => void
-  ): DeviceObserverEventSubscription;
   getConnectionState(): Promise<DeviceObserverConnectionState>;
   getCurrentWindowState(): Promise<DeviceObserverWindowState>;
   getInstalledLaunchableApps(): Promise<InstalledLaunchableApp[]>;
@@ -45,18 +46,6 @@ export interface DeviceObserver {
 }
 
 class NativeDeviceObserver implements DeviceObserver {
-  addConnectionStateListener(
-    listener: (state: DeviceObserverConnectionState) => void
-  ): DeviceObserverEventSubscription {
-    return addDeviceObserverConnectionStateListener(listener);
-  }
-
-  addWindowStateListener(
-    listener: (state: DeviceObserverWindowState) => void
-  ): DeviceObserverEventSubscription {
-    return addDeviceObserverWindowStateListener(listener);
-  }
-
   getConnectionState(): Promise<DeviceObserverConnectionState> {
     return getDeviceObserverConnectionState();
   }
@@ -102,8 +91,10 @@ export function clearDeviceObserverDataForFactoryReset(): Promise<void> {
 }
 
 export type {
+  AccessibilityAssistantState,
+  AccessibilityProvider,
+  AssistantDownloadProgress,
   DeviceObserverConnectionState,
-  DeviceObserverEventSubscription,
   DeviceObserverWindowState,
   DeviceOcrSnapshot,
   DeviceScreenshot,
@@ -115,3 +106,38 @@ export type {
 };
 
 export { InstalledAppsQueryError };
+
+/** 无障碍双路事实：内置服务与独立助手的安装、签名、授权与连接状态。 */
+export function getDeviceAccessibilityAssistantState(): Promise<AccessibilityAssistantState> {
+  return getAccessibilityAssistantState();
+}
+
+/** 用户显式切换无障碍能力来源；切换会结束旧来源的在途请求并清空窗口事实。 */
+export function setDeviceAccessibilityProvider(
+  provider: AccessibilityProvider,
+): Promise<AccessibilityAssistantState> {
+  return setAccessibilityProvider(provider);
+}
+
+/** 从 Gitee 发行附件下载并校验配套助手 APK；进度经事件推送。 */
+export function downloadDeviceAssistantApk(): Promise<void> {
+  return downloadAssistantApk();
+}
+
+export function installDownloadedDeviceAssistantApk(): Promise<void> {
+  return installDownloadedAssistantApk();
+}
+
+export function openDeviceAssistantUninstall(): Promise<void> {
+  return openAssistantUninstall();
+}
+
+export function discardDeviceAssistantDownload(): Promise<void> {
+  return discardAssistantDownload();
+}
+
+export function addDeviceAssistantDownloadProgressListener(
+  listener: (progress: AssistantDownloadProgress) => void,
+): { remove: () => void } {
+  return addAssistantDownloadProgressListener(listener);
+}

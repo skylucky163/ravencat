@@ -14,6 +14,10 @@ const { createLocalBackupUseCase } = await importTypeScriptModule(
 
 function createDependencies(overrides = {}) {
   const calls = [];
+  const preparedArtifact = {
+    fileName: 'RavenCat-Backup-test.ravenbackup',
+    locator: 'file://prepared',
+  };
   return {
     calls,
     dependencies: {
@@ -38,24 +42,14 @@ function createDependencies(overrides = {}) {
       archiveBuilder: {
         prepare: async () => {
           calls.push('prepare-artifact');
-          return {
-            artifactId: 'prepared',
-            fileName: 'RavenCat-Backup-test.ravenbackup',
-            byteLength: 10,
-            locator: 'file://prepared',
-          };
+          return preparedArtifact;
         },
       },
       localTarget: {
-        publish: async () => {
+        publish: async (artifact) => {
           calls.push('publish-downloads');
+          assert.deepEqual(artifact, preparedArtifact);
           if (overrides.publishError) throw overrides.publishError;
-          return {
-            artifactId: '42',
-            fileName: 'RavenCat-Backup-test.ravenbackup',
-            byteLength: 10,
-            locator: 'content://downloads/42',
-          };
         },
       },
       appVersion: '2.0.0',

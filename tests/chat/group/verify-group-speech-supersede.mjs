@@ -160,6 +160,7 @@ function createSpeechPlanDatabase() {
   db.exec('PRAGMA foreign_keys=OFF');
   db.exec('CREATE TABLE ai_assistants(id TEXT PRIMARY KEY, deleted_at TEXT);');
   db.exec(SCHEMAS.groupChatMembers);
+  db.exec(SCHEMAS.sessions);
   for (const id of [...'123456789ABCDEFGH'.split('').map(letter => `ai-${letter}`)]) {
     db.prepare('INSERT INTO ai_assistants(id) VALUES(?)').run(id);
     db.prepare(`INSERT INTO group_chat_members (id, group_id, ai_assistant_id, agent_id, enabled, created_at, updated_at)
@@ -325,6 +326,7 @@ function buildTurnCommitUrl(groupRuntimeUrl) {
   const appendSource = read('src/features/chat/group/application/GroupSpeechTaskAppend.ts')
     .replace(/from ['"]\.\/ChatGroupRuntime['"]/g, `from '${groupRuntimeUrl}'`);
   const source = read('src/features/chat/group/application/GroupAssistantTurnCommit.ts')
+    .replace("from '../../reply/application/AutonomousReplyContract'", `from '${transpileToModuleUrl(read('src/features/chat/reply/application/AutonomousReplyContract.ts'))}'`)
     .replace(/from ['"]\.\.\/\.\.\/messages\/domain\/chatMessageMetadata['"]/g,
       `from '${transpileToModuleUrl('export function buildSessionPreviewTextFromMessage(message) { return message.text; }')}'`)
     .replace(/from ['"]\.\.\/\.\.\/reply\/application\/CommittedAssistantSegmentDelivery['"]/g,
@@ -374,6 +376,7 @@ function loadGroupTaskExecution(groupRuntimeUrl, turnCommitUrl, abortRegistryUrl
             await script.gate;
           }
           await persistence.commitAgentTimeline({
+            response: { success: true, text },
             items: [{message:{sessionId:runtimeContext.groupChat.groupId,text,senderType:'assistant',metadataJson:JSON.stringify({groupChat:runtimeContext.groupChat})}}],
             response: {
               text,
@@ -400,6 +403,9 @@ function loadGroupTaskExecution(groupRuntimeUrl, turnCommitUrl, abortRegistryUrl
     }
   `);
   const source = read('src/features/chat/group/application/GroupSpeechTaskExecution.ts').replace("from '../../reply/domain/UserSummonIntent'", `from '${transpileToModuleUrl(read('src/features/chat/reply/domain/UserSummonIntent.ts'))}'`)
+    .replace("from '../../reply/application/AutonomousReplyContract'", `from '${transpileToModuleUrl(read('src/features/chat/reply/application/AutonomousReplyContract.ts'))}'`)
+    .replace("from '../../conversation/application/DirectChatBlocking'", `from '${transpileToModuleUrl('export const getDirectChatBlock = async () => ({ userAt: null, assistantAt: null });')}'`)
+    .replace("from '../../conversation/domain/DirectChatBlock'", `from '${transpileToModuleUrl(read('src/features/chat/conversation/domain/DirectChatBlock.ts'))}'`)
     .replace(
       /from ['"]\.\.\/\.\.\/messages\/domain\/chatMessageMetadata['"]/g,
       `from '${metadataUrl}'`,
@@ -607,7 +613,7 @@ function loadPrepareGroupSpeechPlan() {
     export function getChatMessageRuntimeDependencies() {
       return {
         messages: {
-          async getMessages() { return { messages: [] }; },
+          async getRecentPreviewMessages() { return []; },
         },
       };
     }

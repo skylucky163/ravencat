@@ -15,7 +15,7 @@ import { getChatMessageActions } from '../../../messages/domain/ChatMessageActio
 import ChatContentShareSheet from '../components/ChatContentShareSheet';
 import { ChatSelectionHeader, ChatSelectionFooter } from '../components/ChatSelectionBars';
 import ChatMessageList from '../components/ChatMessageList';
-import ChatInputArea from '../components/ChatInputArea';
+import ChatInputArea, { type MoonKimiQuickAction } from '../components/ChatInputArea';
 import ChatMessageActionMenu from '../components/ChatMessageActionMenu';
 import ChatMessageEditor from '../components/ChatMessageEditor';
 import ChatMessageTextSelectionSheet from '../components/ChatMessageTextSelectionSheet';
@@ -32,7 +32,7 @@ import { useChatRegeneration } from './useChatRegeneration';
 import { cancelChatReply } from '../../../reply/application/CancelChatReply';
 import { useAttachmentDraft } from './useAttachmentDraft';
 import { translateMessageText } from '@features/integrations';
-import { deleteChatMessage } from '../../../messages/application/DeleteChatMessage';
+import { confirmChatMessageDeletion, confirmChatReplyTurnDeletion } from '../components/confirmChatMessageDeletion';
 import { voiceMessagePlaybackCoordinator } from '../../../messages/application/VoiceMessagePlaybackCoordinator';
 import {
   getMessageVoice,
@@ -50,12 +50,13 @@ import type { UserProfile } from '@features/profile';
 import { createChatDetailStyles } from '../components/chatStyles';
 import { useTheme } from '@shared/theme';
 import { useChatComposerSurface } from '../components/useChatComposerSurface';
-import { getChatSummarySettings, setFixedChatContextStart } from '../../../summary/application/ChatSummary';
+import { getChatFixedContextStartTarget, setFixedChatContextStart } from '../../../summary/application/ChatSummary';
 import { subscribeChatSummaryChanged } from '../../../summary/application/ChatSummaryRuntime';
 import { setChatEventBus } from '../../../messages/events/ChatEvents';
+import { useChatReplyTurnActions } from '../components/useChatReplyTurnActions';
 import { projectChatContextMessage } from '../../../summary/domain/ChatContext';
 import { useChatTextDraft } from '../../shell/ChatTextDraftProvider';
-import type { ChatSummarySettings } from '../../../summary/domain/ChatSummaryRepository';
+import type { ChatFixedStartTarget } from '../../../summary/domain/ChatSummaryRepository';
 
 type ChatDetailCurrentUser = Pick<UserProfile, 'name' | 'avatar'>;
 
@@ -70,6 +71,7 @@ interface ChatDetailModuleProps {
   aiAssistants: ChatDetailAIAssistantLike[];
   onOpenMenu?: () => void;
   onOpenAssistantProfile?: (aiId: string) => void;
+  onOpenMemory?: (aiId: string) => void;
   onOpenFilePreview?: (params: { fileUri: string; fileName: string; mimeType?: string | null }) => void;
   onGoBack?: () => void;
   onCallCreated?: (call: ChatCallSession) => void;
@@ -84,6 +86,7 @@ export default function ChatDetailModule({
   aiAssistants,
   onOpenMenu,
   onOpenAssistantProfile,
+  onOpenMemory,
   onOpenFilePreview,
   onGoBack,
   onCallCreated,
@@ -120,27 +123,30 @@ export default function ChatDetailModule({
   const [replyTo, setReplyTo] = useState<ChatReplyTarget | null>(null);
   const [actionMenuVisible, setActionMenuVisible] = useState(false);
   const [selectedMessage, setSelectedMessage] = useState<ChatMessage | null>(null);
+  const [selectedTurnRunId, setSelectedTurnRunId] = useState<string | null>(null);
   const [textSelectionText, setTextSelectionText] = useState<string | null>(null);
-  const [regenerationPrompt, setRegenerationPrompt] = useState<ChatMessage | null>(null);
+  const [regenerationPrompt, setRegenerationPrompt] = useState<Pick<ChatMessage, 'id' | 'turnRunId'> | null>(null);
   const [historyRunId, setHistoryRunId] = useState<string | null>(null);
   const activeConversation = useRef({ sessionId, isActive });
   activeConversation.current = { sessionId, isActive };
   useEffect(() => {
+    setActionMenuVisible(false);
+    setSelectedTurnRunId(null);
     setRegenerationPrompt(null);
     setHistoryRunId(null);
     setTextSelectionText(null);
   }, [sessionId, isActive]);
-  const [summarySettings, setSummarySettings] = useState<ChatSummarySettings | null>(null);
+  const [fixedStartTarget, setFixedStartTarget] = useState<ChatFixedStartTarget | null | undefined>(undefined);
   useEffect(() => {
-    setSummarySettings(null);
+    setFixedStartTarget(undefined);
     if (!sessionId || !isActive) return;
     let active = true;
     let revision = 0;
     const load = async () => {
       const current = ++revision;
       try {
-        const settings = await getChatSummarySettings(sessionId);
-        if (active && current === revision) setSummarySettings(settings);
+        const target = await getChatFixedContextStartTarget(sessionId);
+        if (active && current === revision) setFixedStartTarget(target);
       } catch (error) { console.error('[ChatDetail] 读取固定起点失败', error); }
     };
     void load();
@@ -187,9 +193,8 @@ export default function ChatDetailModule({
     capturePhotoAttachment,
     selectDocumentAttachment,
     attachPastedText,
-    clearAttachment,
     removeAttachment,
-  } = useAttachmentDraft();
+  } = useAttachmentDraft(sessionId);
   const previousSessionIdRef = useRef(sessionId);
 
   // 页面退出时停止当前语音播放；输入面板 hook 负责收起键盘。
@@ -213,9 +218,8 @@ export default function ChatDetailModule({
     setMenuPosition(null);
     setMessageTranslations({});
     setExpandedVoiceTranscriptIds(new Set());
-    clearAttachment();
     dismissInputSurface();
-  }, [sessionId, clearAttachment, dismissInputSurface]);
+  }, [sessionId, dismissInputSurface]);
 
   const {
     messages,
@@ -278,9 +282,18 @@ export default function ChatDetailModule({
   const { open: openShare } = share;
   // 仍在生成的投影可复制和选字；回合结束后正文已由消息 owner 封存，沿用全部消息操作。
   const selectedCanonicalMessage = selectedMessage && selectedMessage.id > 0 ? selectedMessage : null;
+  const turnActions = useChatReplyTurnActions(sessionId, selectedTurnRunId, headerTitle, aiAssistant?.id);
+  const turnSelectionAnchor = turnActions.speech.find(message => selection.availableKeys.has(getChatSelectionKey(message)));
+  const turnFixedStart = turnActions.speech.find(message => projectChatContextMessage(message,
+    [message.createdAt, message.id, 0, message.id])?.kind === 'dialogue');
+  const turnMenuFixed = fixedStartTarget?.kind === 'turn' ? fixedStartTarget.runId === selectedTurnRunId
+    : fixedStartTarget?.kind === 'user' && fixedStartTarget.messageId === turnFixedStart?.id;
+  const messageMenuFixed = selectedCanonicalMessage !== null && fixedStartTarget != null && (fixedStartTarget.kind === 'turn'
+    ? fixedStartTarget.runId === selectedCanonicalMessage.turnRunId
+    : fixedStartTarget.messageId === selectedCanonicalMessage.id);
   const favoriteMessage = useChatFavoriteAction(selectedCanonicalMessage, headerTitle, aiAssistant?.id);
   const stickerAction = useChatStickerAction(selectedMessage);
-  const saveImages = useChatSaveImagesAction(selectedMessage, isActive);
+  const saveImages = useChatSaveImagesAction(selectedMessage, isActive, selectedTurnRunId ? turnActions.speech : undefined);
   const messageActions = selectedMessage ? getChatMessageActions(selectedMessage) : null;
   const handleShareMessage = useCallback((messageId: number) => {
     dismissInputSurface();
@@ -293,16 +306,25 @@ export default function ChatDetailModule({
     selection.enter(selectedMessage!);
   }, [dismissInputSurface, selection, selectedMessage]);
 
-  const handleRegenerateMessage = useCallback(() => {
+  const selectedReplyRunId = selectedTurnRunId ?? (selectedCanonicalMessage?.senderType === 'user'
+    ? regeneration.replyRunByInputMessageId[selectedCanonicalMessage.id]
+    : selectedCanonicalMessage?.senderType === 'assistant' && selectedCanonicalMessage.turnItemIndex != null
+      ? selectedCanonicalMessage.turnRunId : null);
+  const canRegenerate = selectedReplyRunId && selectedReplyRunId === regeneration.eligibleRunId
+    && regeneration.eligibleMessageId !== null && !isTyping && !isChatSendBlockedByActiveCall;
+  const handleRegenerateMessage = useCallback((message: Pick<ChatMessage, 'id' | 'turnRunId'>) => {
     dismissInputSurface();
     void voiceMessagePlaybackCoordinator.stop();
-    const message = selectedMessage!;
     void shouldConfirmChatRegeneration().then(confirm => {
-      if (activeConversation.current.sessionId !== message.sessionId || !activeConversation.current.isActive) return;
+      if (activeConversation.current.sessionId !== sessionId || !activeConversation.current.isActive) return;
       if (confirm) setRegenerationPrompt(message);
       else void regeneration.regenerate(message, messages);
     }).catch(error => showAppDialog({ title: '无法读取重写提示设置', message: error instanceof Error ? error.message : '请重试', tone: 'error' }));
-  }, [dismissInputSurface, regeneration, selectedMessage, messages]);
+  }, [dismissInputSurface, regeneration, sessionId, messages]);
+  const regenerateSelectedReply = canRegenerate
+    ? () => handleRegenerateMessage({ id: regeneration.eligibleMessageId!, turnRunId: selectedReplyRunId }) : undefined;
+  const showSelectedReplyHistory = selectedReplyRunId && regeneration.versionedRunIds.includes(selectedReplyRunId)
+    ? () => { dismissInputSurface(); setHistoryRunId(selectedReplyRunId); } : undefined;
 
   const handleTogetherListeningInvite = useCallback(async () => {
     const result = await inviteTogetherListening();
@@ -341,6 +363,11 @@ export default function ChatDetailModule({
     await sendSticker(sticker);
   }, [sendSticker]);
 
+  const handleMoonKimiQuickAction = useCallback((action: MoonKimiQuickAction) => {
+    if (action.id !== 'memory' || !aiAssistant || !onOpenMemory) return;
+    onOpenMemory(aiAssistant.id);
+  }, [aiAssistant, onOpenMemory]);
+
   // 语音校对通过后发送。这里只负责“提交成功后通知外层有新消息”，
   // 提交失败时 hook 内部会保留 reviewing draft，用户可以继续修改重试。
   const handleVoiceReviewSend = useCallback(async () => {
@@ -351,9 +378,20 @@ export default function ChatDetailModule({
   }, [commitVoiceReviewDraft]);
 
   const handleMessageLongPress = useCallback((msg: ChatMessage, position: { x: number; y: number }) => {
+    if (msg.senderType === 'system' && msg.id > 0) {
+      confirmChatMessageDeletion(msg.id, handleSelectionDeleted);
+      return;
+    }
     if (msg.senderType !== 'user' && msg.senderType !== 'assistant') return;
 
     setSelectedMessage(msg);
+    setMenuPosition(position);
+    setActionMenuVisible(true);
+  }, [handleSelectionDeleted]);
+
+  const handleTurnLongPress = useCallback((runId: string, position: { x: number; y: number }) => {
+    setSelectedMessage(null);
+    setSelectedTurnRunId(runId);
     setMenuPosition(position);
     setActionMenuVisible(true);
   }, []);
@@ -361,6 +399,7 @@ export default function ChatDetailModule({
   const handleCloseActionMenu = useCallback(() => {
     setActionMenuVisible(false);
     setSelectedMessage(null);
+    setSelectedTurnRunId(null);
     setMenuPosition(null);
   }, []);
 
@@ -369,15 +408,14 @@ export default function ChatDetailModule({
     // 菜单关闭会清空 selectedMessage；选字窗口独立持有打开时的正文快照。
     setTextSelectionText(readChatCodeBlock(selectedMessage!.text)?.source ?? selectedMessage!.text);
   }, [dismissInputSurface, selectedMessage]);
-  const handleFixedStart = useCallback(() => {
-    if (!selectedMessage || !sessionId || !summarySettings) return;
-    const cancelling = summarySettings.fixedMessageId === selectedMessage.id;
-    void setFixedChatContextStart(sessionId, cancelling ? null : selectedMessage.id).then(() => {
-      ToastAndroid.show(cancelling ? '已取消固定，一级摘要仍保持关闭' : '已固定上下文起点，一级摘要已暂停', ToastAndroid.LONG);
+  const handleFixedStart = useCallback((messageId: number | null) => {
+    if (!sessionId) return;
+    void setFixedChatContextStart(sessionId, messageId).then(() => {
+      ToastAndroid.show(messageId === null ? '已取消固定，一级摘要仍保持关闭' : '已固定上下文起点，一级摘要已暂停', ToastAndroid.LONG);
     }).catch((error: unknown) => {
       showAppDialog({ title: '设置固定起点失败', message: error instanceof Error ? error.message : '请稍后再试', tone: 'error' });
     });
-  }, [selectedMessage, sessionId, summarySettings]);
+  }, [sessionId]);
 
   const handleRewriteMessage = useCallback(() => {
     dismissInputSurface();
@@ -393,30 +431,6 @@ export default function ChatDetailModule({
     });
     setReplyTo((previous) => previous?.id === edited.id ? createChatReplyTarget(edited, availableAssistants, currentUser.name, aiAssistant) : previous);
   }, [aiAssistant, availableAssistants, currentUser.name, setMessages]);
-
-  const handleDeleteMessage = useCallback(() => {
-    if (!selectedMessage) return;
-
-    showAppDialog({
-      title: '删除消息',
-      message: '确定要删除这条消息吗？删除后无法恢复。',
-      buttons: [
-        { text: '取消', style: 'cancel' },
-        {
-          text: '删除',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              const deletedIds = await deleteChatMessage(selectedMessage.id);
-              handleSelectionDeleted(deletedIds);
-            } catch (error) {
-              showAppDialog({ title: '删除失败', message: error instanceof Error ? error.message : '删除消息失败', tone: 'error' });
-            }
-          },
-        },
-      ],
-    });
-  }, [selectedMessage, handleSelectionDeleted]);
 
   const handleQuoteMessage = useCallback(() => {
     if (!selectedMessage) return;
@@ -436,32 +450,25 @@ export default function ChatDetailModule({
     });
   }, [selectedMessage]);
 
-  const handleTranslateMessage = useCallback(async () => {
-    if (!selectedMessage || isTranslatingMessage) return;
-
-    const text = String(selectedMessage.text || '').trim();
-    if (!text) {
-      showAppDialog({ title: '翻译', message: '这条消息没有可翻译的文本' });
-      return;
-    }
-
+  const handleTranslateMessages = useCallback(async (targets: readonly ChatMessage[]) => {
+    if (isTranslatingMessage) return;
     setIsTranslatingMessage(true);
     try {
-      const result = await translateMessageText({ text });
-      setMessageTranslations((prev) => ({
-        ...prev,
-        [selectedMessage.id]: {
-          text: result.translatedText,
-          sourceLabel: result.sourceLabel,
-        },
-      }));
+      for (const target of targets) {
+        if (activeConversation.current.sessionId !== target.sessionId || !activeConversation.current.isActive) break;
+        const result = await translateMessageText({ text: target.text });
+        if (activeConversation.current.sessionId !== target.sessionId || !activeConversation.current.isActive) break;
+        setMessageTranslations(prev => ({ ...prev, [target.id]: {
+          text: result.translatedText, sourceLabel: result.sourceLabel, originalText: target.text,
+        } }));
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : '翻译失败';
       showAppDialog({ title: '翻译失败', message: message, tone: 'error' });
     } finally {
       setIsTranslatingMessage(false);
     }
-  }, [isTranslatingMessage, selectedMessage]);
+  }, [isTranslatingMessage]);
 
   const handleHideTranslation = useCallback((messageId: number) => {
     setMessageTranslations((prev) => {
@@ -476,7 +483,14 @@ export default function ChatDetailModule({
   }, []);
 
   const handleRetryMessage = useCallback((messageId: number) => {
-    retrySend(messageId);
+    showAppDialog({
+      title: '重新发送消息',
+      message: '该消息未发送成功，是否重新发送？',
+      buttons: [
+        { text: '取消', style: 'cancel' },
+        { text: '确认', onPress: () => { void retrySend(messageId); } },
+      ],
+    });
   }, [retrySend]);
 
   const handleCancelReply = useCallback(() => {
@@ -545,6 +559,7 @@ export default function ChatDetailModule({
             userName={currentUser.name}
             onOpenAssistantProfile={onOpenAssistantProfile}
             onMessageLongPress={handleMessageLongPress}
+            onTurnLongPress={handleTurnLongPress}
             onShareMessage={voiceRecordingState === 'idle' ? handleShareMessage : undefined}
             shareableMessageKeys={selection.availableKeys}
             onLoadMore={loadMore}
@@ -600,6 +615,7 @@ export default function ChatDetailModule({
                 onFilePress={selectDocumentAttachment}
                 onAttachPastedText={attachPastedText}
                 onStickerPress={handleStickerPress}
+                onMoonKimiQuickActionPress={aiAssistant && onOpenMemory ? handleMoonKimiQuickAction : undefined}
                 onVideoCallPress={startVideoCall}
                 onTogetherListeningPress={shouldShowTogetherListeningChatEntry(aiAssistant)
                   ? handleTogetherListeningInvite
@@ -648,7 +664,28 @@ export default function ChatDetailModule({
         onClose={() => setHistoryRunId(null)}
         onPreviewFile={params => { setHistoryRunId(null); onOpenFilePreview?.(params); }}
       /> : null}
-      <ChatMessageActionMenu
+      {selectedTurnRunId && sessionId ? <ChatMessageActionMenu
+        scope="turn"
+        visible={actionMenuVisible}
+        onClose={handleCloseActionMenu}
+        position={menuPosition}
+        onRegenerate={regenerateSelectedReply}
+        onHistory={showSelectedReplyHistory}
+        onDelete={() => confirmChatReplyTurnDeletion(sessionId, selectedTurnRunId, handleSelectionDeleted)}
+        onCopy={turnActions.copy}
+        onSaveImages={saveImages}
+        onTranslate={!isTranslatingMessage && turnActions.translationTargets.length ? () => handleTranslateMessages(turnActions.translationTargets) : undefined}
+        onFavorite={turnActions.toggleFavorite}
+        isFavorited={turnActions.isFavorited}
+        onFixedStart={turnMenuFixed ? () => handleFixedStart(null)
+          : fixedStartTarget !== undefined && turnFixedStart ? () => handleFixedStart(turnFixedStart.id) : undefined}
+        isFixedStart={turnMenuFixed}
+        onMultiSelect={turnSelectionAnchor && voiceRecordingState === 'idle' ? () => {
+          dismissInputSurface(); void voiceMessagePlaybackCoordinator.stop(); selection.enter(turnSelectionAnchor);
+        } : undefined}
+        onForward={turnActions.speech[0] && voiceRecordingState === 'idle' ? () => handleShareMessage(turnActions.speech[0].id) : undefined}
+      /> : <ChatMessageActionMenu
+        scope={selectedMessage?.senderType === 'user' ? 'user' : 'message'}
         visible={actionMenuVisible}
         onClose={handleCloseActionMenu}
         position={menuPosition}
@@ -656,22 +693,19 @@ export default function ChatDetailModule({
         onCopy={selectedMessage?.text.trim() ? () => copyChatMessageText(selectedMessage.text) : undefined}
         onSelectText={selectedMessage?.text.trim() ? handleSelectMessageText : undefined}
         onRewrite={selectedMessage && canEditChatMessage(selectedMessage) ? handleRewriteMessage : undefined}
-        onRegenerate={selectedCanonicalMessage?.senderType === 'assistant'
-          && selectedCanonicalMessage.turnItemIndex != null
-          && selectedCanonicalMessage.turnRunId === regeneration.eligibleRunId
-          && !isTyping && !isChatSendBlockedByActiveCall ? handleRegenerateMessage : undefined}
-        onHistory={selectedCanonicalMessage?.senderType === 'assistant' && selectedCanonicalMessage.turnItemIndex != null
-          && selectedCanonicalMessage.turnRunId && regeneration.versionedRunIds.includes(selectedCanonicalMessage.turnRunId)
-          ? () => { dismissInputSurface(); setHistoryRunId(selectedCanonicalMessage.turnRunId!); } : undefined}
-        onDelete={selectedCanonicalMessage ? handleDeleteMessage : undefined}
-        onFixedStart={summarySettings && selectedCanonicalMessage && projectChatContextMessage(selectedCanonicalMessage,
-          [selectedCanonicalMessage.createdAt, selectedCanonicalMessage.id, 0, selectedCanonicalMessage.id])?.kind === 'dialogue' ? handleFixedStart : undefined}
-        isFixedStart={selectedMessage?.id === summarySettings?.fixedMessageId}
+        onRegenerate={regenerateSelectedReply}
+        onHistory={showSelectedReplyHistory}
+        onDelete={selectedCanonicalMessage ? () => confirmChatMessageDeletion(selectedCanonicalMessage.id, handleSelectionDeleted) : undefined}
+        onFixedStart={messageMenuFixed ? () => handleFixedStart(null)
+          : fixedStartTarget !== undefined && selectedCanonicalMessage && projectChatContextMessage(selectedCanonicalMessage,
+          [selectedCanonicalMessage.createdAt, selectedCanonicalMessage.id, 0, selectedCanonicalMessage.id])?.kind === 'dialogue'
+          ? () => handleFixedStart(selectedCanonicalMessage.id) : undefined}
+        isFixedStart={messageMenuFixed}
         onMultiSelect={selectedCanonicalMessage && selection.availableKeys.has(getChatSelectionKey(selectedCanonicalMessage)) && voiceRecordingState === 'idle' ? handleEnterSelection : undefined}
         onForward={selectedCanonicalMessage && selection.availableKeys.has(getChatSelectionKey(selectedCanonicalMessage)) && voiceRecordingState === 'idle'
           ? () => handleShareMessage(selectedCanonicalMessage.id) : undefined}
         onQuote={messageActions?.quote ? handleQuoteMessage : undefined}
-        onTranslate={messageActions?.translate ? handleTranslateMessage : undefined}
+        onTranslate={selectedMessage && messageActions?.translate && !isTranslatingMessage ? () => handleTranslateMessages([selectedMessage]) : undefined}
         onFavorite={messageActions?.favorite ? favoriteMessage.toggle : undefined}
         isFavorited={favoriteMessage.isFavorited}
         stickerAction={stickerAction}
@@ -681,7 +715,7 @@ export default function ChatDetailModule({
         isVoiceTranscriptExpanded={Boolean(
           selectedMessage && expandedVoiceTranscriptIds.has(selectedMessage.id)
         )}
-      />
+      />}
       <ChatContentShareSheet share={share} onPreviewFile={(params) => { share.close(); onOpenFilePreview?.(params); }} />
       </SafeAreaView>
     </ChatBackground>

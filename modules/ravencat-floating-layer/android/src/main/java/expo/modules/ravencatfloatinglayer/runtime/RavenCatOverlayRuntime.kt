@@ -163,17 +163,6 @@ internal object RavenCatOverlayRuntime {
     controller?.handleConfigurationChanged()
   }
 
-  fun expand() {
-    handleIntent(RavenCatOverlayIntent.Expand)
-  }
-
-  fun collapse() {
-    handleIntent(RavenCatOverlayIntent.Collapse)
-  }
-
-  /** 旧 API 保留可调用，但无请求身份时不能安全恢复当前窗口；活跃请求由超时兜底。 */
-  fun restoreScreenshotWithoutRequestIdentity() = Unit
-
   fun completeScreenshot(requestId: String, succeeded: Boolean, screenshotUri: String?): Boolean {
     val accepted = screenshotCoordinator?.complete(requestId, succeeded) == true
     if (accepted && succeeded) {
@@ -397,11 +386,12 @@ internal object RavenCatOverlayRuntime {
   }
 
   private fun snapshotWithSelectedBubbleSkin(context: Context): RavenCatOverlaySnapshot {
-    val store = BubbleSkinStore(context)
-    val skins = store.list()
-    val fallback = skins.first { it.id == BubbleSkinStore.DEFAULT_SKIN_ID }
-    val selected = skins.firstOrNull { it.id == store.selectedId() } ?: fallback
-    return snapshot.copy(bubbleSkin = selected, bubbleFallbackSkin = fallback, bubbleSizeDp = selected.sizeDp)
+    val selection = BubbleSkinStore(context).readSelection()
+    return snapshot.copy(
+      bubbleSkin = selection.selected,
+      bubbleFallbackSkin = selection.fallback,
+      bubbleSizeDp = selection.selected.sizeDp,
+    )
   }
 
   private fun windowControllerContext(): Context {

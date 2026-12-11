@@ -18,7 +18,6 @@
     }
   },
   "include": [
-    "App.tsx",
     "expo-env.d.ts",
     "index.js",
     "src/**/*",
