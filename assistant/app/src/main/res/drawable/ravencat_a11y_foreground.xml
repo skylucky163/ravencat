@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+  android:width="108dp"
+  android:height="108dp"
+  android:viewportWidth="4096"
+  android:viewportHeight="4096">
+  <!-- 沿用 assets/ravencat_a11y_icon_a.svg 的坐标，缩小前景给圆形蒙版两侧留白。 -->
+  <group
+    android:pivotX="2048"
+    android:pivotY="2048"
+    android:scaleX="0.88"
+    android:scaleY="0.88">
+    <path
+      android:pathData="M1443,1315 H2653 L3226,2047.5 2653,2781 H1443 L870,2047.5 Z"
+      android:strokeColor="#FFFFFF"
+      android:strokeWidth="220"
+      android:strokeLineJoin="miter" />
+    <path
+      android:fillColor="#3A9BEF"
+      android:pathData="M1897.5,1592 a150,150 0,1 0,300 0 a150,150 0,1 0,-300 0 Z M1933,1936.5 a114.5,114.5 0,0 1,229 0 V2539.5 a114.5,114.5 0,0 1,-229 0 Z" />
+  </group>
+</vector>
