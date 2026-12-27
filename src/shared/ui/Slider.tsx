@@ -16,6 +16,8 @@ export interface SliderProps {
   onSlidingComplete?: (value: number) => void;
   accessibilityLabel: string;
   accessibilityValueText?: string;
+  /** 仅替换轨道的视觉内容，沿用同一滑块和手势。 */
+  trackContent?: React.ReactNode;
   showStepMarkers?: boolean;
   disabled?: boolean;
   style?: StyleProp<ViewStyle>;
@@ -27,6 +29,8 @@ const ACTIVATION_OFFSET = 8;
 const createStyles = (theme: PresentationTheme) => StyleSheet.create({
   touchArea: { height: 44, justifyContent: 'center', marginHorizontal: 12 },
   track: { height: 4, borderRadius: 2, backgroundColor: theme.colors.border.light, overflow: 'hidden' },
+  customTrack: { height: 10, borderRadius: 5 },
+  customThumb: { borderWidth: 2, borderColor: theme.colors.surface.default },
   fill: { height: 4, backgroundColor: theme.colors.brand.primary },
   thumb: { position: 'absolute', top: 10, width: 24, height: 24, borderRadius: 12, marginLeft: -12, backgroundColor: theme.colors.brand.primary },
   disabled: { opacity: 0.45 },
@@ -34,7 +38,7 @@ const createStyles = (theme: PresentationTheme) => StyleSheet.create({
 });
 
 export default function Slider({ value, min, max, upperLimit = max, step, onValueChange, onSlidingComplete,
-  accessibilityLabel, accessibilityValueText, showStepMarkers = false, disabled = false, style,
+  accessibilityLabel, accessibilityValueText, trackContent, showStepMarkers = false, disabled = false, style,
 }: SliderProps) {
   const styles = useThemedStyles(createStyles);
   const [trackWidth, setTrackWidth] = useState(0);
@@ -104,13 +108,13 @@ export default function Slider({ value, min, max, upperLimit = max, step, onValu
           onSlidingComplete?.(next);
         }}
       >
-        <View pointerEvents="none" style={styles.track}>
-          {value !== null && <View style={[styles.fill, { width: `${percentage}%` }]} />}
+        <View pointerEvents="none" style={[styles.track, trackContent && styles.customTrack]}>
+          {trackContent ?? (value !== null && <View style={[styles.fill, { width: `${percentage}%` }]} />)}
         </View>
         {showStepMarkers && Array.from({ length: Math.floor((max - min) / step) + 1 }, (_, index) => (
           <View key={index} pointerEvents="none" style={[styles.marker, { left: `${index * step / (max - min) * 100}%` }]} />
         ))}
-        {value !== null && <View pointerEvents="none" style={[styles.thumb, { left: `${percentage}%` }]} />}
+        {value !== null && <View pointerEvents="none" style={[styles.thumb, trackContent && styles.customThumb, { left: `${percentage}%` }]} />}
       </View>
     </GestureDetector>
   );

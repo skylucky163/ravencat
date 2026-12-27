@@ -12,6 +12,7 @@ import type {
   Moment,
   MomentComment,
   MomentLike,
+  MomentMention,
 } from '../domain/MomentRepository';
 import { throwIfAbortSignalAborted } from '@shared/runtime/abortSignal';
 import { releaseMediaAssetCandidates } from '@features/media';
@@ -77,7 +78,8 @@ export async function commentMomentAsAgent(
   actor: MomentAgentActor,
   momentId: string,
   contents: readonly string[],
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  responseTo?: MomentMention,
 ): Promise<MomentComment[]> {
   const moment = await assertMomentVisibleToAgent(repository, actor.agentId, momentId);
   if (contents.length === 0) {
@@ -91,6 +93,7 @@ export async function commentMomentAsAgent(
       authorNameSnapshot: actor.nameSnapshot,
       parentCommentId: null,
       content: normalizeContent(content),
+      responseTo,
     }));
   throwIfAbortSignalAborted(abortSignal);
   return repository.insertComments(inputs);
@@ -107,7 +110,8 @@ export async function replyMomentCommentAsAgent(
   actor: MomentAgentActor,
   parentCommentId: string,
   contents: readonly string[],
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  responseTo?: MomentMention,
 ): Promise<MomentComment[]> {
   const parent = await repository.getComment(parentCommentId);
   if (!parent) {
@@ -125,6 +129,7 @@ export async function replyMomentCommentAsAgent(
       authorNameSnapshot: actor.nameSnapshot,
       parentCommentId: parent.id,
       content: normalizeContent(content),
+      responseTo,
     }));
   throwIfAbortSignalAborted(abortSignal);
   return repository.insertComments(inputs);

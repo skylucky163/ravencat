@@ -1,4 +1,4 @@
-/** 生图页面的取消、保存重试与图片菜单可见性行为。 */
+/** 生图页面重挂载、任务取消、保存重试与画布行为。 */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import ts from 'typescript';
@@ -28,10 +28,10 @@ let appStateListener;
 let generateCalls = 0;
 let saveCalls = 0;
 let cleanups = 0;
-let unsaved;
 let lastSignal;
 let complete;
 let generateOptions;
+let generatedPrompt;
 let pickComplete;
 let releasedReferences = 0;
 const native = { Image: 'Image', ScrollView: 'Scroll', Text: 'Text', View: 'View', Modal: 'Modal', TouchableOpacity: 'Action', TouchableWithoutFeedback: 'Backdrop',
@@ -54,7 +54,7 @@ const canvas = load('src/features/media/presentation/ImageGenerationCanvas.tsx',
 const parameterForm = load('src/features/media/presentation/ImageGenerationParametersForm.tsx', {
   'react-native': native, '@shared/theme': themed, '@shared/ui': { Button: 'Button', DropdownField: 'Dropdown' },
 });
-const capabilities = { aspectRatios: ['1:1','16:9'], resolutions: ['2K'], references: true, preview: true, promptMaxLength: 2000 };
+const capabilities = { aspectRatios: ['1:1','16:9'], resolutions: ['2K'], references: true, preview: true };
 const configuration = loadModule('src/platform/ai/imageGenerationConfig.ts');
 let currentModelSettings = { status: 'active', selectedModelId: 'model', capabilities, customConnection: null };
 const checks = [];
@@ -72,28 +72,61 @@ const { CustomImageConnection } = loadModule('src/features/media/application/Ima
   '@platform/ai/imageGenerationConfig': configuration,
 });
 let modelSettingsChanged;
+const references = {
+  pickImageGenerationReference: async () => new Promise(resolve => { pickComplete = resolve; }),
+  releaseImageGenerationReference: () => { releasedReferences++; },
+};
+let nextJob = 0;
+let acceptDispatch = true;
+let pendingJobId;
+const hostDispatches = [];
+let dispatchImmediately = true;
+const { throwIfAbortSignalAborted } = loadModule('src/shared/runtime/abortSignal.ts');
+const userFacingError = loadModule('src/shared/errors/userFacingError.ts');
+const userGeneration = loadModule('src/features/media/application/UserImageGeneration.ts', {
+  '@shared/errors/userFacingError': userFacingError,
+  '@platform/device': {
+    createRandomUUID: () => String(++nextJob),
+    postApplicationExecution: async (kind, data, timeoutMs) => {
+      hostDispatches.push({ kind, data, timeoutMs });
+      if (!acceptDispatch) return false;
+      pendingJobId = data.jobId;
+      if (dispatchImmediately) void userGeneration.executeUserImageGeneration(data.jobId, new AbortController().signal);
+      return true;
+    },
+  },
+  './ImageGenerationReference': references,
+  './GenerateImageForUser': {
+    generateImageForUser: async (prompt, _modelId, signal, options) => {
+      throwIfAbortSignalAborted(signal);
+      generateCalls++; generatedPrompt = prompt; lastSignal = signal; generateOptions = options;
+      return new Promise(resolve => { complete = resolve; });
+    },
+    saveUserGeneratedImage: async () => { saveCalls++; return { status: 'saved', uri: 'content://gallery/1', width: 1600, height: 900, byteSize: 100 }; },
+  },
+});
 const { default: Screen } = load('src/features/media/presentation/ImageGenerationScreen.tsx', {
+  '@shared/errors/userFacingError': userFacingError,
   'react-native': native, 'react-native-safe-area-context': { SafeAreaView: 'SafeArea' },
   '@shared/theme': { useTheme: () => theme, useThemedStyles: factory => factory(theme) },
   '@platform/ai/imageGenerationConfig': configuration,
   '@shared/ui': { Button: 'Button', ConfiguredModelPicker: 'Picker', InputField: 'Input', KeyboardAvoidingContainer: 'Keyboard', NavigationHeader: 'Header', ImageViewerModal: 'Viewer' },
-  '../application/GenerateImageForUser': {
-    generateImageForUser: async (_prompt, signal, options) => { generateCalls++; lastSignal = signal; generateOptions = options; return new Promise(resolve => { complete = resolve; }); },
-    saveUserGeneratedImage: async () => { saveCalls++; return { status: 'saved', uri: 'content://gallery/1', width: 1600, height: 900, byteSize: 100 }; },
-  },
+  '../application/UserImageGeneration': userGeneration,
   '../application/ImageGenerationModels': { getImageGenerationModelSettings: async () => ({ customConnection: null, ...currentModelSettings }), subscribeImageGenerationModelsChanged: listener => { modelSettingsChanged = listener; return () => {}; } },
-  '../application/ImageGenerationReference': { pickImageGenerationReference: async () => new Promise(resolve => { pickComplete = resolve; }), releaseImageGenerationReference: () => { releasedReferences++; } },
+  '../application/ImageGenerationReference': references,
   './ImageGenerationCanvas': canvas, './ImageGenerationParametersForm': parameterForm,
   './CustomImageParametersForm': customForm, './useCustomImageParameters': customParameters,
 });
 let rendered;
 let managed = 0;
-const props = { isActive: true, onBack() {}, onManageModels() { managed++; }, onUnsavedImageChange: value => { unsaved = value; } };
+const props = { isActive: true, onBack() {}, onManageModels() { managed++; } };
 await act(async () => { rendered = create(React.createElement(Screen, props)); });
 assert.equal(rendered.root.findAllByType('Button').some(button => button.props.title === '管理模型'), false, '页面不再单独占一行管理按钮');
 rendered.root.findByType('Picker').props.onManageModels();
-assert.equal(managed, 1, '生图弹窗沿用路由适配的未保存图片确认入口');
-await act(async () => rendered.root.findByType('Input').props.onChangeText('画一只猫'));
+assert.equal(managed, 1, '生图页把导航交给路由');
+const longPrompt = '画一只猫 🌿\n'.repeat(600);
+assert.equal(rendered.root.findByType('Input').props.maxLength, undefined);
+await act(async () => rendered.root.findByType('Input').props.onChangeText(longPrompt));
 await act(async () => rendered.root.findByProps({ label: '图片比例' }).props.onChange('16:9'));
 assert.equal(rendered.root.findByType(canvas.default).props.ratio, 16 / 9, '生成前按选定比例预留画布');
 await act(async () => {
@@ -101,17 +134,19 @@ await act(async () => {
   start.props.onPress(); start.props.onPress();
 });
 assert.equal(generateCalls, 1, '连续点按只有一个请求');
+assert.equal(generatedPrompt, longPrompt);
+assert.equal(hostDispatches[0].kind, 'image_generation');
+assert.deepEqual(Object.keys(hostDispatches[0].data), ['jobId'], '宿主信箱只接收任务标识');
+assert.ok(hostDispatches[0].timeoutMs > 180_000, '任务预算覆盖模型请求和后续保存');
 assert.ok(rendered.root.findAllByType('Button').some(button => button.props.title === '取消'));
 assert.equal(generateOptions.parameters.aspectRatio, '16:9');
 await act(async () => generateOptions.onProgress({ stage: 'generating', preview: { base64: 'AAA', mimeType: 'image/png', index: 0 } }));
 assert.equal(rendered.root.findByType('Image').props.source.uri, 'data:image/png;base64,AAA', '只展示真实收到的预览');
 await act(async () => complete({ status: 'save_failed', error: '存储空间不足', image: { uri: 'file:///cache/image', cleanup: () => { cleanups++; } } }));
-assert.equal(unsaved, true);
-assert.ok(rendered.root.findAllByType('Text').some(text => JSON.stringify(text.props.children).includes('离开页面')));
+assert.ok(rendered.root.findAllByType('Text').some(text => JSON.stringify(text.props.children).includes('存储空间不足')));
 await act(async () => rendered.root.findAllByType('Button').find(button => button.props.title === '重试保存').props.onPress());
 assert.equal(saveCalls, 1);
 assert.equal(generateCalls, 1);
-assert.equal(unsaved, false);
 assert.equal(rendered.root.findByType('Image').props.source.uri, 'content://gallery/1');
 assert.equal(rendered.root.findByType('PixelEffect').props.reveal, false, '真实原图加载前不提前溶解遮罩');
 await act(async () => rendered.root.findByType('Image').props.onLoad());
@@ -120,19 +155,54 @@ await act(async () => rendered.root.findByType('PixelEffect').props.onFinished()
 assert.equal(rendered.root.findAllByType('PixelEffect').length, 0, '成图显现后释放 WebView');
 await act(async () => rendered.root.findAllByType('Button').find(button => button.props.title === '生成').props.onPress());
 await act(async () => appStateListener('background'));
-assert.equal(lastSignal.aborted, true, '后台中止在途生成');
+assert.equal(lastSignal.aborted, false, '退到应用后台继续当前任务');
+assert.equal(rendered.root.findAllByType('PixelEffect').length, 0, '后台释放画布动效');
+await act(async () => appStateListener('active'));
+await act(async () => rendered.update(React.createElement(Screen, { ...props, isActive: false })));
+assert.equal(lastSignal.aborted, false, '导航失焦不取消任务');
+await act(async () => rendered.unmount());
+assert.equal(lastSignal.aborted, false, '卸载页面不取消任务');
+await act(async () => { rendered = create(React.createElement(Screen, props)); });
+assert.ok(rendered.root.findAllByType('Button').some(button => button.props.title === '取消'), '重新进入恢复同一个任务');
+assert.equal(generateCalls, 2);
+await act(async () => appStateListener('background'));
+await act(async () => complete({ status: 'saved', uri: 'content://gallery/2', width: 1600, height: 900, byteSize: 100 }));
+assert.equal(rendered.root.findAllByType('Image').length, 0, '后台完成不会打开画布');
+await act(async () => appStateListener('active'));
+assert.equal(rendered.root.findByType('Image').props.source.uri, 'content://gallery/2');
+
+await act(async () => rendered.root.findByType('Input').props.onChangeText('再画一只猫'));
+await act(async () => rendered.root.findAllByType('Button').find(button => button.props.title === '生成').props.onPress());
+await act(async () => rendered.root.findAllByType('Button').find(button => button.props.title === '取消').props.onPress());
+assert.equal(lastSignal.aborted, true, '手动取消仍然到达在途任务');
 await act(async () => complete({ status: 'save_failed', error: '已取消', image: { uri: 'file:///cache/late', cleanup: () => { cleanups++; } } }));
 assert.equal(rendered.root.findAllByType('Image').length, 0, '取消后迟到的图片不能显示或补存');
 assert.equal(cleanups, 1);
 await act(async () => rendered.root.findAllByType('Button').find(button => button.props.title === '生成').props.onPress());
 await act(async () => complete({ status: 'save_failed', error: '目录不可写', image: { uri: 'file:///cache/failed', cleanup: () => { cleanups++; } } }));
 await act(async () => rendered.update(React.createElement(Screen, { ...props, isActive: false })));
-assert.equal(cleanups, 2, '失焦清理未保存图片');
-assert.equal(unsaved, false);
+assert.equal(cleanups, 1, '失焦保留未保存图片');
 await act(async () => rendered.update(React.createElement(Screen, props)));
+await act(async () => rendered.root.findAllByType('Button').find(button => button.props.title === '放弃保存').props.onPress());
+assert.equal(cleanups, 2, '明确放弃保存后清理暂存图片');
+acceptDispatch = false;
+await act(async () => rendered.root.findAllByType('Button').find(button => button.props.title === '生成').props.onPress());
+assert.ok(rendered.root.findAllByType('Text').some(text => JSON.stringify(text.props.children).includes('无法开始任务')));
+assert.equal(generateCalls, 4, '宿主拒绝时未向模型发请求');
+acceptDispatch = true;
+dispatchImmediately = false;
+await act(async () => rendered.root.findAllByType('Button').find(button => button.props.title === '生成').props.onPress());
+await act(async () => rendered.root.findAllByType('Button').find(button => button.props.title === '取消').props.onPress());
+await userGeneration.executeUserImageGeneration(pendingJobId, new AbortController().signal);
+assert.equal(generateCalls, 4, '取消后迟到的执行请求不会重新生成');
+await act(async () => rendered.root.findAllByType('Button').find(button => button.props.title === '生成').props.onPress());
+await act(async () => userGeneration.executeUserImageGeneration(pendingJobId, AbortSignal.abort()));
+assert.equal(generateCalls, 4, '宿主预算耗尽后不提交计费请求');
+dispatchImmediately = true;
 await act(async () => rendered.root.findAllByType('Button').find(button => button.props.title === '添加参考人像').props.onPress());
 await act(async () => appStateListener('background'));
 await act(async () => pickComplete({ uri: 'file:///reference.png', mimeType: 'image/png', width: 100, height: 100 }));
+await act(async () => appStateListener('active'));
 assert.equal(rendered.root.findByType(parameterForm.default).props.reference.uri, 'file:///reference.png', '相册 Activity 不导致正常选择被丢弃');
 await act(async () => rendered.update(React.createElement(Screen, { ...props, isActive: false })));
 assert.equal(releasedReferences, 1, '离开清理参考图副本');
@@ -193,7 +263,7 @@ assert.ok(rendered.root.findAllByType('Text').some(node => node.props.children =
 assert.equal(checks.length, 0, '加载自定义模型不发计费请求');
 await choose('渲染画质', 'high');
 await choose('图片比例', dropdown('图片比例').props.options.find(option => option.label === '1:1').value);
-assert.equal(rendered.root.findByType(canvas.default).props.ratioLabel, '1:1', '画布准备阶段也显示所选比例');
+assert.equal(rendered.root.findByType(canvas.default).props.ratioLabel, '600 × 800', '重新进入页面仍展示上一张已保存成图');
 await act(async () => {
   const press = checkButton('图片比例').props.onPress;
   press(); press(); checkButton('渲染画质').props.onPress();
@@ -230,6 +300,7 @@ assert.equal(checkButton('文件格式').findByType('Text').props.style.at(-1).c
 await act(async () => rendered.root.findByType('Input').props.onChangeText('自定义生图'));
 await act(async () => rendered.root.findAllByType('Button').find(button => button.props.title === '生成').props.onPress());
 assert.deepEqual(generateOptions.parameters, { custom: { size: '1024x1024', quality: 'medium' } });
+assert.equal(rendered.root.findByType(canvas.default).props.ratioLabel, '1:1', '新任务画布显示本次选定比例');
 await act(async () => complete({ status: 'saved', uri: 'content://gallery/custom', width: 1024, height: 1024, byteSize: 100 }));
 currentModelSettings = customSettings({ ...customAsset, name: '只改显示名称' });
 await act(async () => modelSettingsChanged());
@@ -278,8 +349,16 @@ const draftModule = loadModule('src/features/assistants/presentation/auxiliaryMo
 });
 const { AutoSaveDraftEditor } = loadModule('src/shared/ui/AutoSaveDraftEditor.ts');
 const changes = [];
-let discoveries = 0;
+const discoveries = [];
+const draftImageRequests = [];
+const imageConnectionTest = load('src/features/assistants/presentation/auxiliaryModels/ImageGenerationConnectionTest.tsx', {
+  'react-native': native, '@shared/theme': themed, '@shared/ui': { Button: 'Button' },
+  '@platform/ai': { generateImage: (connection, _prompt, signal) => new Promise(resolve => {
+    draftImageRequests.push({ connection, signal, resolve });
+  }) },
+});
 const { default: AssetForm } = load('src/features/assistants/presentation/auxiliaryModels/AuxiliaryModelEditScreen.tsx', {
+  './ImageGenerationConnectionTest': imageConnectionTest,
   './ServiceConnectionPicker': { default: 'ServicePicker' }, 'react-native': native,
   'react-native-safe-area-context': { SafeAreaView: 'SafeArea' }, '@shared/theme': themed,
   '@shared/ui/NavigationHeader': { default: 'Header' },
@@ -288,7 +367,10 @@ const { default: AssetForm } = load('src/features/assistants/presentation/auxili
   '@platform/ai/imageGenerationConfig': configuration,
   '../management/AIModelSettings/MaxTokensSection': { default: 'MaxTokens' },
   '../management/AIModelSettings/styles': { createModelSettingsStyles: () => ({ section: {}, contentContainer: {} }) },
-  '../../application/AIModelService': { fetchModelsWithConfig: async () => { discoveries++; return { models: [] }; } },
+  '../../application/AIModelService': { fetchModelsWithConfig: async input => {
+    discoveries.push(input);
+    return discoveries.length === 1 ? { models: [{ id: 'listed-image', name: 'listed-image' }] } : { models: [], errorInfo: { message: '目录不可用' } };
+  } },
   '@shared/ui/useAutoSaveDraft': {
     useAutoSaveDraft: ({ initial, parse, save, enabled }) => {
       const [editor] = React.useState(() => new AutoSaveDraftEditor(initial, parse, save));
@@ -341,21 +423,45 @@ await act(async () => rendered.root.findByProps({ label: 'API Key' }).props.onCh
 await act(async () => rendered.root.findByType('Header').props.rightButton.props.onPress());
 assert.equal(created[0].model, 'Qwen/Qwen-Image-Edit-2509');
 assert.equal(JSON.parse(created[0].metadataJson).provider, 'siliconflow');
+assert.deepEqual(discoveries, [], '预设模型列表不发接口探测');
 await act(async () => imageProviderField().props.onChange('customOpenAIImages'));
 assert.equal(imageProviderField().props.options.find(item => item.value === 'customOpenAIImages').label, '自定义 · OpenAI Images 兼容');
 assert.equal(rendered.root.findByProps({ label: 'API 地址' }).props.editable, true);
 assert.equal(rendered.root.findByProps({ label: 'API Key' }).props.value, '');
 assert.equal(rendered.root.findByProps({ label: 'API Key' }).props.rightAccessory, undefined);
-assert.equal(rendered.root.findAllByType('ModelField').length, 0, '自定义模型 ID 直接输入');
+const modelField = () => rendered.root.findByProps({ label: '模型名称' });
 await act(async () => {
-  rendered.root.findByProps({ label: 'API 地址' }).props.onChangeText('https://new-api.example.test/v1');
-  rendered.root.findByProps({ label: '模型 ID' }).props.onChangeText('my-image');
+  rendered.root.findByProps({ label: 'API 地址' }).props.onChangeText('https://new-api.example.test/images-api');
+  modelField().props.onChangeText('my-image');
 });
 await act(async () => rendered.root.findByType('Header').props.rightButton.props.onPress());
 assert.equal(created.length, 1, '自定义连接创建时要求 Key');
 await act(async () => rendered.root.findByProps({ label: 'API Key' }).props.onChangeText('fake-key'));
+await act(async () => modelField().props.onPress());
+assert.deepEqual(discoveries, [{ apiBaseUrl: 'https://new-api.example.test/images-api', apiKey: 'fake-key', useConfiguredBaseURL: true }]);
+const modelPicker = () => rendered.root.findByType('ModelPicker');
+assert.equal(modelField().props.value, 'my-image', '拉取成功不自动替换手填值');
+await act(async () => modelPicker().props.onSelect('listed-image'));
+assert.equal(modelField().props.value, 'listed-image');
+await act(async () => { modelField().props.onPress(); await modelPicker().props.onRefresh(); });
+assert.equal(modelPicker().props.error, '目录不可用');
+await act(async () => { modelPicker().props.onClose(); modelField().props.onChangeText(' my-image '); });
+const testImage = () => rendered.root.findAllByType('Button').find(button => button.props.title === '测试生图');
+assert.deepEqual(draftImageRequests, [], '查看和填写模型不会自动生成图片');
+await act(async () => { void testImage().props.onPress(); });
+assert.equal(draftImageRequests[0].connection.model, 'my-image');
+assert.equal(draftImageRequests[0].connection.baseURL, 'https://new-api.example.test/images-api');
+await act(async () => modelField().props.onChangeText('new-image'));
+assert.equal(draftImageRequests[0].signal.aborted, true);
+await act(async () => draftImageRequests[0].resolve({ success: true }));
+assert.equal(rendered.root.findAllByType('Text').some(node => node.props.accessibilityRole === 'alert'), false);
+await act(async () => { modelField().props.onChangeText('my-image'); });
+await act(async () => { void testImage().props.onPress(); });
+await act(async () => draftImageRequests[1].resolve({ success: true }));
+assert.ok(rendered.root.findAllByType('Text').some(node => node.props.children === '模型「my-image」已成功返回图片。'));
+assert.equal(created.length, 1, '连接测试可在创建前完成');
 await act(async () => rendered.root.findByType('Header').props.rightButton.props.onPress());
-assert.equal(created[1].baseUrl, 'https://new-api.example.test/v1');
+assert.equal(created[1].baseUrl, 'https://new-api.example.test/images-api');
 assert.equal(created[1].model, 'my-image');
 assert.equal(JSON.parse(created[1].metadataJson).provider, 'customOpenAIImages');
 const importedService = { id: 'imported-key', baseUrl: 'https://another.example.test/api/v1', apiKey: 'imported-secret' };
@@ -367,7 +473,6 @@ await act(async () => rendered.root.findByType('Header').props.rightButton.props
 assert.deepEqual(created[2], {
   ...created[1], baseUrl: importedService.baseUrl, apiKey: importedService.apiKey, serviceConfigId: importedService.id,
 });
-assert.equal(discoveries, 0, '预设模型列表不发接口探测');
 await act(async () => rendered.unmount());
 await act(async () => { rendered = create(React.createElement(AssetForm, { capabilityKind: 'image_generation', capabilityLabel: '生图模型', modelId: 'saved-custom',
   initialData: { ...created[1], capabilityKind: 'image_generation' }, onBack() {}, onSave: async patch => { changes.push(patch); }, onCreate() {}, onTest() {},
@@ -431,21 +536,24 @@ await act(async () => rendered.unmount());
 // 动效生命周期不能重置等待时长，也不能让上一张图的溶解占用下一次请求。
 mock.timers.enable({ apis: ['Date', 'setInterval'], now: 1000 });
 try {
-  const canvasProps = { busy: true, ratio: 1, ratioLabel: '1:1', progress: { stage: 'preparing' }, imageUri: null, onOpenImage() {} };
+  const canvasProps = { startedAt: Date.now(), ratio: 1, ratioLabel: '1:1', progress: { stage: 'preparing' }, imageUri: null, onOpenImage() {} };
   await act(async () => { rendered = create(React.createElement(canvas.default, canvasProps)); });
   await act(async () => mock.timers.tick(65000));
   const timer = () => rendered.root.findAllByType('Text').find(text => Array.isArray(text.props.children) && typeof text.props.children[0] === 'number');
   assert.equal(timer().props.children[0], 65);
   await act(async () => rendered.update(React.createElement(canvas.default, { ...canvasProps, progress: { stage: 'saving' } })));
   assert.equal(timer().props.children[0], 65, '阶段变化不重置计时');
+  await act(async () => rendered.unmount());
+  await act(async () => { rendered = create(React.createElement(canvas.default, canvasProps)); });
+  assert.equal(timer().props.children[0], 65, '重进页面显示同一个任务的已等待时间');
   const previousInstance = rendered.root.findByType('PixelEffect').props.instance;
-  await act(async () => rendered.update(React.createElement(canvas.default, { ...canvasProps, busy: false, imageUri: 'file:///completed.png' })));
+  await act(async () => rendered.update(React.createElement(canvas.default, { ...canvasProps, startedAt: null, imageUri: 'file:///completed.png' })));
   assert.equal(rendered.root.findByType('PixelEffect').props.instance, previousInstance);
-  await act(async () => rendered.update(React.createElement(canvas.default, canvasProps)));
+  await act(async () => rendered.update(React.createElement(canvas.default, { ...canvasProps, startedAt: Date.now() })));
   assert.notEqual(rendered.root.findByType('PixelEffect').props.instance, previousInstance, '新请求释放上一张图未完成的溶解实例');
   assert.equal(timer().props.children[0], 0);
-  await act(async () => rendered.update(React.createElement(canvas.default, { ...canvasProps, busy: false })));
+  await act(async () => rendered.update(React.createElement(canvas.default, { ...canvasProps, startedAt: null })));
   assert.equal(rendered.root.findAllByType('PixelEffect').length, 0, '取消后立即释放绘制实例');
   await act(async () => rendered.unmount());
 } finally { mock.timers.reset(); }
-console.log('生图页面验证通过：比例画布、服务预览、后台取消、参考图、保存重试、像素场隔离、加载后显现、计时与新请求生命周期。');
+console.log('生图页面验证通过：长提示词、前后台切换、重进页面、取消、参考图、保存重试、画布与计时。');

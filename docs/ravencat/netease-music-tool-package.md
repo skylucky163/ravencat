@@ -78,11 +78,11 @@ exact-package MediaSession
 
 MediaSession ownership 属于 Device Control / Phone Tools；Together Listening 只消费这些公共事实与动作，不复制 observer、transport control 或 session arbitration。
 
-## 6. 按需拆包与主动开关
+## 6. 按需拆包与 Run 内展开
 
 网易云八个工具仍注册在唯一 Agent Tool Registry。未展开时，模型只收到 `neteaseMusic`
-的用途、已授权工具简介与统一 `open_tool_package` schema；拆包后，从下一次模型请求开始
-直接提供八工具中本次已授权部分的完整参数，直接调用原始工具，不再经过 Phone Package 代理。
+的简短用途与统一 `open_tool_package` schema；拆包后，从下一次模型请求开始
+直接提供八工具中本次已授权部分的完整参数，并在同一 Run 后续请求持续可用；直接调用原始工具，不再经过 Phone Package 代理。
 
 ```text
 工具包简介
@@ -91,12 +91,9 @@ MediaSession ownership 属于 Device Control / Phone Tools；Together Listening 
 → netease_search_songs / netease_play_song 等原始工具
 ```
 
-普通单聊里，拆包当轮立即可用，成功正式回复的 T3 提交后持续保持展开。
-AI 预计不再需要时调用 `close_tool_package` 收起，之后可以再次拆封；失败、取消和事务回滚不改变持久开关。
-Chat 持有会话与 AI 隔离的持久状态，Host 只冻结本次授权并组合动态可见集合。
-其他运行的开关只在当前 run 生效，不改写普通用户对话的持久状态。
+拆包只属于当前 Agent Run：每次新建 Run 都从关闭状态开始，下一次模型请求即可用；同一 Run 可连续拆开多个包并在后续请求持续使用，重复拆包幂等。普通单聊不再维护跨轮展开或三轮自动收起；成功回执仅用于当前运行，失败、取消、被取代和任何终态都随 Run 释放状态。Chat 不再持久化展开状态，Host 只冻结本次授权并组合本次 Run 的动态可见集合。
 
-产品 Catalog、包成员关系、查看简介与展开状态都不能增加授权。模型只能调用本次请求
+产品 Catalog、包成员关系、查看简介、历史记录与展开状态都不能增加授权。模型只能调用本次请求
 实际暴露的工具，参数由 Agent Runtime 的唯一输入边界校验；没有已授权 child 时不出现该包。
 MCP 保持自己的服务发现与代理调用协议。
 
@@ -154,7 +151,7 @@ Together Listening
 
 - Catalog 是否仍与 Registry production assembly 一致为八个 child？
 - Child 是否仍全部为 Host-only 并经过 execution-time authority 裁决？
-- 模型是否只通过两个 meta-tools 按需发现和调用已授权 child？
+- 非星标工具是否按需拆包并仅暴露已授权项？
 - Public contract 是否没有泄露上游 API 形状？
 - 精确点歌是否仍走官方 App route，而非 UI 自动化？
 - MediaSession 是否仍以 exact package 为事实边界？

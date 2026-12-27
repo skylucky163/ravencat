@@ -45,7 +45,7 @@ export const AddLedgerRecordTool: Tool<AddLedgerRecordArgs, ToolContext> = {
   name: 'addLedgerRecord',
   definition: {
     name: 'addLedgerRecord',
-    description: '把用户告知/要求的消费或收入记入羽库。记账前用 getLedgerContext 的 categories 模式查询已有分类，尽量复用。',
+    description: '把对方告诉你的消费或收入记进羽库。记账前先用 getLedgerContext 的 categories 模式看已有分类，尽量沿用。',
     parameters: {
       type: 'object', properties: recordFields,
       required: ['type', 'category', 'amount'], additionalProperties: false,
@@ -71,7 +71,7 @@ export const UpdateLedgerRecordTool: Tool<UpdateLedgerRecordArgs, ToolContext> =
   name: 'updateLedgerRecord',
   definition: {
     name: 'updateLedgerRecord',
-    description: '编辑账单；只传需要改的字段，其余保持原值。修改分类前用 getLedgerContext 的 categories 模式查询已有分类，尽量复用，避免另创同义标签。多条无法区分时先询问。',
+    description: '修改一笔账单，只填要改的部分，其余保持原样。改分类前先看已有分类，尽量沿用，别另造一个同义的名字。有多条分不清是哪一笔时，先问清楚。',
     parameters: updateRecordParameters,
   },
   async execute({ recordId, ...updates }, context) {
@@ -92,7 +92,7 @@ export const DeleteLedgerRecordTool: Tool<{ recordId: string }, ToolContext> = {
   name: 'deleteLedgerRecord',
   definition: {
     name: 'deleteLedgerRecord',
-    description: '删除账单；多条候选无法区分时先询问，不要随意删除。',
+    description: '删除一笔账单。有多条分不清是哪一笔时先问清楚，别随手删。',
     parameters: {
       type: 'object', properties: { recordId: recordIdField },
       required: ['recordId'], additionalProperties: false,

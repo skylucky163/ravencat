@@ -46,6 +46,11 @@ export function applyTokenBudget(
       ? [...currentRecentMessages, currentInputMessage]
       : currentRecentMessages;
     const modelMessagesTokens = modelMessages.flatMap((message) => renderPromptMessageWithTimestamp(message, messageTimestampsEnabled)).reduce((sum, msg) => {
+      if ('modelReplay' in msg && msg.modelReplay) {
+        const { message, results = [] } = msg.modelReplay;
+        return sum + estimateTokens(JSON.stringify(message))
+          + results.reduce((cost, result) => cost + estimateTokens(JSON.stringify(result)), 0);
+      }
       return sum + estimateMessageContentTokens(msg.content);
     }, 0);
     return Math.ceil(blocksTokens + modelMessagesTokens);

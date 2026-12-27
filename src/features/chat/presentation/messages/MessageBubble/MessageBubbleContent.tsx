@@ -11,9 +11,7 @@ import type { PresentationTheme } from '@shared/theme';
 import AttachmentCard from './AttachmentCard';
 import { createMessageBubbleStyles } from './styles';
 import { createSelectableMarkdownRenderer } from './selectableMarkdownRenderer';
-import type { BubbleVariant } from '../components/chatMessageRenderUtils';
-
-export { shouldRenderMarkdownText } from '../components/chatMessageRenderUtils';
+import { hasMarkdownTableSyntax, shouldRenderMarkdownText, type BubbleVariant } from '../components/chatMessageRenderUtils';
 
 export type BubbleStyles = ReturnType<typeof createMessageBubbleStyles>;
 export type BubbleTranslation = {
@@ -26,8 +24,8 @@ export type PreviewFileHandler = (params: {
   mimeType?: string | null;
 }) => void;
 
-const MARKDOWN_TABLE_PATTERN = /^\s*\|?.+\|.+\|?\s*\r?\n\s*\|?\s*:?-{3,}/m;
 const WIDE_MARKDOWN_BLOCK_PATTERN = /(^\s*[-*+]\s)|(^\s*\d+\.\s)/m;
+const STREAMING_REASONING_PREVIEW_LENGTH = 4096;
 const SHARED_MARKDOWN_IT = MarkdownIt({ typographer: true, linkify: true });
 const COMMON_PLAIN_TEXT_STYLE = {
   flexWrap: 'wrap',
@@ -39,7 +37,7 @@ export const MOON_KIMI_AI_PARAGRAPH_SPACING = 24;
 
 export function shouldUseWideMarkdownLayout(text: string | null | undefined): boolean {
   const rawText = String(text || '');
-  return WIDE_MARKDOWN_BLOCK_PATTERN.test(rawText) || MARKDOWN_TABLE_PATTERN.test(rawText);
+  return WIDE_MARKDOWN_BLOCK_PATTERN.test(rawText) || hasMarkdownTableSyntax(rawText);
 }
 
 export function createMarkdownStylePreset(
@@ -348,21 +346,37 @@ export const BubbleTextContent = memo(function BubbleTextContent({
   plainTextStyle,
   paragraphSpacing,
   selectable = false,
+  streamingReasoning = false,
 }: {
   hasTextContent: boolean;
-  shouldUseMarkdown: boolean;
+  /** 未指定时由已挂载的正文识别格式。 */
+  shouldUseMarkdown?: boolean;
   text: string;
   markdownStyles: MarkdownStylePreset | null;
   plainTextStyle: TextStyleProp;
   paragraphSpacing?: number | null;
   /** 思维链让 Android 原生文本选择拥有长按与复制菜单。 */
   selectable?: boolean;
+  streamingReasoning?: boolean;
 }) {
   if (!hasTextContent) {
     return null;
   }
 
-  return shouldUseMarkdown && markdownStyles ? (
+  if (streamingReasoning && text.length > STREAMING_REASONING_PREVIEW_LENGTH) {
+    // 生成时只让原生视图排版最近一段，完整内容随原消息定稿展示。
+    const start = text.length - STREAMING_REASONING_PREVIEW_LENGTH;
+    const codeUnit = text.charCodeAt(start);
+    const previewStart = codeUnit >= 0xDC00 && codeUnit <= 0xDFFF ? start + 1 : start;
+    return (
+      <View>
+        <Text style={plainTextStyle}>生成中，仅显示最近内容</Text>
+        <PlainTextBubbleText text={text.slice(previewStart)} textStyle={plainTextStyle} selectable={selectable} />
+      </View>
+    );
+  }
+
+  return !streamingReasoning && markdownStyles && (shouldUseMarkdown ?? shouldRenderMarkdownText(text)) ? (
     <MarkdownBubbleText
       text={text}
       markdownStyle={markdownStyles}
@@ -384,6 +398,7 @@ export const BubbleTextContent = memo(function BubbleTextContent({
   && previous.plainTextStyle === next.plainTextStyle
   && previous.paragraphSpacing === next.paragraphSpacing
   && previous.selectable === next.selectable
+  && previous.streamingReasoning === next.streamingReasoning
 ));
 
 export const BubbleAttachmentList = memo(function BubbleAttachmentList({

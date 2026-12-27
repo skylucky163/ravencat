@@ -6,11 +6,12 @@
  * 不重试（用户消息事务已触发新一轮 claim，新输入自然被覆盖）。
  * 工具续轮的中间 assistant 文本（前言）经 persistAssistantPrelude 只收集不单独落库，
  * 并入本轮 items 随同一 T3 事务提交；中断后的已交付正文由展示 owner 在收口事务封存。
- * 图片／表情可由同一 owner 在工具完成后提交并发布，T3 仅绑定其最终顺序。
+ * 语音／图片／表情可由同一 owner 在工具完成后提交并发布，T3 仅绑定其最终顺序。
  * 重写保持整轮原子替换。commit 后再做 UI 通知、逐段回调与领域事件。
  */
 
-import { getChatMessageRuntimeDependencies } from '../../messages/application/ChatMessageRuntime';
+import { getChatMessageRuntimeDependencies, type AfterInputCommit } from '../../messages/application/ChatMessageRuntime';
+import { clearAgentTransientTimelineRun } from '../../messages/application/AgentTransientTimeline';
 import type { ChatMessage } from '../../messages/domain/ChatMessage';
 import type { IMessageRepository } from '../../messages/domain/MessageRepository';
 import { buildSessionPreviewTextFromMessage, parseMessageMetadata } from '../../messages/domain';
@@ -43,9 +44,9 @@ import { databaseCoordinator } from '@platform/persistence';
 
 export function createSingleTransactionTurnCommit(
   run: ConversationTurnRun,
-  assistantId: string,
   presentation?: ChatTurnPresentation,
   canCommit?: ConversationTurnExecutionLimit['canCommit'],
+  pendingInputAt?: string,
 ): AssistantTurnCommitPort {
   let settled = false;
   let outcome: AssistantTurnCommitOutcome | null = null;
@@ -109,13 +110,23 @@ export function createSingleTransactionTurnCommit(
     }
 
     let result;
+    let afterCommit: AfterInputCommit;
     try {
       await presentation?.flush();
-      result = await getChatMessageRuntimeDependencies().turns.commitTurn(run, items, {
-        assistantId, changes: params.toolPackageChanges ?? [],
-      }, runtimeContext.executionDeadlineAt === undefined && !canCommit ? undefined : {
-        deadlineAt: runtimeContext.executionDeadlineAt, signal: runtimeContext.abortSignal, ...(canCommit ? { canCommit } : {}),
-      });
+      const dependencies = getChatMessageRuntimeDependencies();
+      let onPrivateReply = run.kind === 'user_reply' ? dependencies.onPrivateReplyInTransaction : undefined;
+      if (pendingInputAt) {
+        onPrivateReply = async (tx, sessionId, repliedAt) => {
+          afterCommit = await dependencies.canonicalUserMessage?.onPendingInputConsumedInTransaction?.(
+            tx, sessionId, pendingInputAt, repliedAt,
+          );
+        };
+      }
+      result = await dependencies.turns.commitTurn(run, items,
+        runtimeContext.executionDeadlineAt === undefined && !canCommit && !onPrivateReply ? undefined : {
+          onPrivateReply,
+          deadlineAt: runtimeContext.executionDeadlineAt, signal: runtimeContext.abortSignal, ...(canCommit ? { canCommit } : {}),
+        });
     } catch (error) {
       await discardPreparedItems(items);
       throw error;
@@ -136,7 +147,12 @@ export function createSingleTransactionTurnCommit(
     }
 
     outcome = 'committed';
+    if (run.kind === 'regenerate' && run.regenerationSourceRunId) {
+      // 原版本正式行已被替换删除，延迟 acknowledge 永远读不回它们；在刷新事件前显式交接清理。
+      clearAgentTransientTimelineRun(run.regenerationSourceRunId, sessionId);
+    }
     emitChatTurnExecutionChanged(sessionId);
+    await afterCommit?.();
     await finalizePreparedItems(items);
     if (run.kind === 'regenerate') {
       try {
@@ -264,8 +280,6 @@ export function createSingleTransactionTurnCommit(
         return typeof value === 'function' ? value.bind(target) : value;
       },
     }),
-    readOpenToolPackageIds: () => getChatMessageRuntimeDependencies().turns.listOpenToolPackageIds(run.sessionId, assistantId),
-
     isCommitEligible: () => !settled,
 
     turnCommitOutcome: () => outcome,
@@ -281,12 +295,22 @@ export function createSingleTransactionTurnCommit(
     async commitAgentOutput(params) {
       if (run.kind === 'regenerate') return { outcome: 'deferred', messages: [] };
       const runtimeContext = params.runtimeContext ?? {};
-      assertChatReplyNotAborted(runtimeContext);
-      await presentation?.flush();
-      const result = await getChatMessageRuntimeDependencies().turns.commitOutput(run, params.item, {
-        deadlineAt: runtimeContext.executionDeadlineAt, signal: runtimeContext.abortSignal, ...(canCommit ? { canCommit } : {}),
-      });
-      if (result.outcome === 'fence_failed') return { outcome: 'fence_failed', messages: [] };
+      let result;
+      try {
+        assertChatReplyNotAborted(runtimeContext);
+        await presentation?.flush();
+        result = await getChatMessageRuntimeDependencies().turns.commitOutput(run, params.item, {
+          deadlineAt: runtimeContext.executionDeadlineAt, signal: runtimeContext.abortSignal, ...(canCommit ? { canCommit } : {}),
+        });
+      } catch (error) {
+        await discardPreparedItems([params.item]);
+        throw error;
+      }
+      if (result.outcome === 'fence_failed') {
+        await discardPreparedItems([params.item]);
+        return { outcome: 'fence_failed', messages: [] };
+      }
+      await finalizePreparedItems([params.item]);
       const message = result.messages[0];
       // 消息和可见版本已提交；交付观察／原生通知失败不撤销它，也不重放发送。
       try { params.callbacks?.notifyUI?.(run.sessionId); }

@@ -9,6 +9,8 @@ import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import ts from 'typescript';
 import { bootstrapSqlite, createSqliteExecutor, loadSqliteModule } from '../../helpers/sqlite-bootstrap-fixture.mjs';
+import { loadTypeScriptModule } from '../../helpers/load-typescript-module.mjs';
+import ReactDefault from 'react';
 
 
 const require = createRequire(import.meta.url);
@@ -48,7 +50,7 @@ const currentUser = { name: '枫渡' };
 const boundaries = new Map([
   ['expo-crypto', { randomUUID }], ['@platform/persistence', { databaseCoordinator: database }],
   ['@features/assistants', { getAssistantDisplayName: assistant => assistant.nickname ?? assistant.name }],
-  ['@platform/device', { persistentMediaStore: { readAsText: async () => fileText }, localAudioPlaybackPort: {
+  ['@platform/device', { MAX_CHAT_FILE_SIZE: 15 * 1024 * 1024, persistentMediaStore: { readAsText: async () => fileText }, localAudioPlaybackPort: {
     play: async () => ({ pause: async () => {}, resume: async () => {}, stop: async () => {}, subscribe: () => () => {} }),
   } }],
   ['@shared/runtime/RuntimeSlot', null],
@@ -262,6 +264,9 @@ db.prepare('VACUUM INTO ?').run(backupPath);
 const restored = new DatabaseSync(backupPath);
 assert.equal(restored.prepare('SELECT COUNT(*) AS n FROM chat_favorites').get().n, 9);
 assert.deepEqual((await mediaRepository.listBackupAssets(createSqliteExecutor(restored))).map(item => item.id).sort(), referencedAssets);
+// 184 及更早快照尚无整轮收藏表，恢复预检仍须正常枚举既有单条收藏引用的媒体。
+restored.exec('DROP TABLE chat_favorite_groups; PRAGMA user_version = 184;');
+assert.deepEqual((await mediaRepository.listBackupAssets(createSqliteExecutor(restored))).map(item => item.id).sort(), referencedAssets);
 restored.close(); fs.unlinkSync(backupPath); fs.rmdirSync(backupDirectory);
 
 const playback = load('src/features/chat/messages/application/VoiceMessagePlaybackCoordinator.ts').voiceMessagePlaybackCoordinator;
@@ -311,14 +316,41 @@ for (const extension of ['csv', 'json', 'pdf', 'docx', 'xlsx']) assert.equal(par
 for (const extension of ['csv', 'json', 'txt', 'md']) assert.equal(parser.isChatAttachmentFilePreviewable({ fileName: `a.${extension}` }), true);
 fileText = '完整正文\n'.repeat(300);
 const parsed = await parser.attachmentParser.parseFile({ localUri: 'file:///a.md', fileName: 'a.md' });
-assert.equal(parsed.parseStatus, 'success'); assert.equal(parsed.parsedText, fileText.trim());
+assert.equal(parsed.parseStatus, 'success'); assert.equal(parsed.parsedText, null); assert.ok(parsed.previewText);
 fileText = '😀'.repeat(25_000);
-assert.equal((await parser.attachmentParser.parseFile({ localUri: 'file:///a.txt', fileName: 'a.txt' })).parsedText, fileText);
+const emojiParsed = await parser.attachmentParser.parseFile({ localUri: 'file:///a.txt', fileName: 'a.txt' });
+assert.equal(emojiParsed.parseStatus, 'success'); assert.equal(emojiParsed.parsedText, null);
 fileText = '字'.repeat(50_001);
-const tooLong = await parser.attachmentParser.parseFile({ localUri: 'file:///a.txt', fileName: 'a.txt' });
-assert.equal(tooLong.parseStatus, 'failed'); assert.equal(tooLong.parsedText, null); assert.match(tooLong.parseError, /50,000/);
+const longParsed = await parser.attachmentParser.parseFile({ localUri: 'file:///a.txt', fileName: 'a.txt' });
+assert.equal(longParsed.parseStatus, 'success', '超过 50,000 字符但未超 15 MB 的文件应解析成功');
+assert.equal(longParsed.parsedText, null, '解析结果不再把全文放进 parsedText');
+assert.ok(longParsed.previewText.length <= 241, '预览摘要独立截短');
+fileText = '字'.repeat(5 * 1024 * 1024 + 1);
+const tooLarge = await parser.attachmentParser.parseFile({ localUri: 'file:///a.txt', fileName: 'a.txt' });
+assert.equal(tooLarge.parseStatus, 'failed'); assert.equal(tooLarge.parsedText, null); assert.match(tooLarge.parseError, /15MB/);
 fileText = '正文\u0000不可读取的内容';
 assert.equal((await parser.attachmentParser.parseFile({ localUri: 'file:///a.txt', fileName: 'a.txt' })).parseStatus, 'failed');
+
+// 大文件预览按约 3,000 字符在换行边界分块并用 FlashList 渲染，块拼接不丢内容、不拆散 emoji。
+const filePreviewModule = loadTypeScriptModule('src/features/chat/presentation/messages/FilePreview.tsx', {
+  react: { default: ReactDefault, useEffect: () => {}, useMemo: (fn) => fn(), useState: (initial) => [initial, () => {}] },
+  'react/jsx-runtime': { jsx: () => ({}), jsxs: () => ({}) },
+  'react-native': { ActivityIndicator: 'ActivityIndicator', StyleSheet: { create: (s) => s }, Text: 'Text', View: 'View' },
+  '@shopify/flash-list': { FlashList: 'FlashList' },
+  'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
+  '@expo/vector-icons': { Ionicons: 'Ionicons' },
+  '@platform/device/DeviceMediaService': { readPersistentMediaAsText: async () => '' },
+  '../../messages/application/AttachmentParser': parser,
+  '@shared/theme': { useThemedStyles: () => ({}) },
+  '@shared/ui/NavigationHeader': { default: 'NavigationHeader' },
+});
+const sampleText = Array.from({ length: 400 }, (_, i) => `第 ${i} 行🙂${'文'.repeat(50)}`).join('\n');
+const chunks = filePreviewModule.splitFilePreviewChunks(sampleText, 3_000);
+assert.ok(chunks.length > 1);
+assert.equal(chunks.join(''), sampleText, '分块拼接完整还原原文');
+assert.ok(chunks.every((chunk) => chunk.length <= 3_000));
+const emojiChunks = filePreviewModule.splitFilePreviewChunks('🙂'.repeat(5_000), 3_000);
+assert.equal(emojiChunks.join(''), '🙂'.repeat(5_000), 'emoji 代理对不被切块拆断');
 
 // 页面和菜单行为通过真实 React 渲染验证，不用源码字符串锁定调用点。
 const React = require('react');

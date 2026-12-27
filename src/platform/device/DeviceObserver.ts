@@ -1,6 +1,7 @@
 /** 为业务 Feature 提供与具体 Expo 模块名解耦的设备观察能力。 */
 
 import {
+  addAccessibilityStateChangeListener,
   addAssistantDownloadProgressListener,
   captureDeviceObserverScreenshot,
   clearDeviceObserverDataForFactoryReset as clearDeviceObserverNativeDataForFactoryReset,
@@ -105,7 +106,7 @@ export type {
   InstalledLaunchableApp,
 };
 
-export { InstalledAppsQueryError };
+export { InstalledAppsQueryError, addAccessibilityStateChangeListener };
 
 /** 无障碍双路事实：内置服务与独立助手的安装、签名、授权与连接状态。 */
 export function getDeviceAccessibilityAssistantState(): Promise<AccessibilityAssistantState> {

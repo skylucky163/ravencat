@@ -76,13 +76,19 @@ const creator = new CreateMediaAsset({
   database: { withExclusiveTransactionAsync: transaction }, generateId: () => `ring-${++sequence}`,
   now: () => '2026-10-26T00:00:00Z', reportPostCommitCleanupFailure: error => { throw error; },
 });
+const prepareError = new Error('java.io.IOException: Prepare failed.: status=0x1');
+const ringtoneDevice = load('src/platform/device/CallRingtone.ts', {
+  '../../../modules/call-ringtone': { nativeCallRingtone: {
+    async inspect() {
+      if (inspectFailure) throw prepareError;
+      return { durationMs: 1200 };
+    },
+  } },
+});
 const settings = load('src/features/calls/application/CallRingtoneSettings.ts', {
   '@shared/runtime/RuntimeSlot': load('src/shared/runtime/RuntimeSlot.ts'),
   '@platform/persistence': { databaseCoordinator: coordinator },
-  '@platform/device/CallRingtone': { async inspectCallRingtone() {
-    if (inspectFailure) throw new Error('invalid audio');
-    return { durationMs: 1200 };
-  } },
+  '@platform/device/CallRingtone': ringtoneDevice,
   '@features/media': {
     MEDIA_ASSET_STORAGE_BACKEND, createMediaAssetWithReference: creator.execute.bind(creator),
     resolveMediaAsset: async id => writer.resolve((await media.getById(id)).storageKey),
@@ -105,7 +111,12 @@ const original = await repository.get('a', 'incoming');
 assert.deepEqual((await media.listBackupAssets(executor)).map(asset => asset.id), [original.mediaAssetId]);
 
 inspectFailure = true;
-await assert.rejects(pick('incoming'), /invalid audio/);
+await assert.rejects(pick('incoming'), error => {
+  assert.match(error.message, /未加密.*MP3/);
+  assert.doesNotMatch(error.message, /java\.io|Prepare failed/);
+  assert.equal(error.cause, prepareError);
+  return true;
+});
 assert.deepEqual(await repository.get('a', 'incoming'), original);
 inspectFailure = false;
 // 同时选入不同音频，只允许一个提交；失败的媒体草稿必须补偿回收。

@@ -142,6 +142,9 @@ const theme = {
 };
 const Card = load('src/features/chat/presentation/messages/MessageBubble/ImageAttachmentCard.tsx', {
   react,
+  '../../../messages/application/ChatAttachmentDraftFiles': {
+    getChatImageDraftSource: uri => uri === 'file:///draft' ? { localUri: uri } : undefined,
+  },
   'react-native': {
     ActivityIndicator: 'ActivityIndicator', Image: 'Image', Pressable: 'Pressable', Text: 'Text', View: 'View',
     StyleSheet: { create: (value) => value, absoluteFill: { position: 'absolute' } },
@@ -236,6 +239,19 @@ assert.ok(find(tree, 'ActivityIndicator'), '独立缩略图变化不能误用旧
 await finish('a', { previewUri: 'new-thumbnail', fullSizeUri: 'a' });
 assert.equal(find(render(thumbnailProps), 'Image').props.source.uri, 'new-thumbnail');
 assert.equal(find(render(props('a')), 'Image').props.source.uri, 'a', '不同缩略图组合分别缓存');
+
+// 从输入区接管已准备文件，在正式引用解析完成之前保持同一张图片。
+const draft = { isMe: true, attachment: { id: 'draft', type: 'image', localUri: 'file:///draft', thumbnailUri: 'file:///draft' } };
+const beforeSend = requests;
+tree = render(draft);
+assert.equal(find(tree, 'Image').props.source.uri, 'file:///draft');
+assert.equal(requests, beforeSend, '已准备的草稿可以直接展示');
+tree = render(props('draft'));
+assert.equal(find(tree, 'Image').props.source.uri, 'file:///draft', '提交不清空已显示的图片');
+assert.equal(find(tree, 'ActivityIndicator'), undefined);
+await finish('draft', { previewUri: 'file:///deduplicated', fullSizeUri: 'file:///deduplicated' });
+assert.equal(find(render(props('draft')), 'Image').props.source.uri, 'file:///deduplicated');
+assert.equal(find(render(props('other')), 'Image').props.source, undefined, '其他消息不能继承草稿图');
 
 // 表情包消息与引用使用同一卡片，加载期间不能提前宣告媒体失效。
 slots.forEach((slot) => slot.cleanup?.());

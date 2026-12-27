@@ -23,6 +23,8 @@ export interface AssistantPromptEditorDetails {
   userStateEnabled: boolean;
   /** 第 12 项「时刻社交信息」注入开关，默认开启。 */
   socialEnabled: boolean;
+  /** 「邮件社交信息」注入开关，默认开启。 */
+  mailSocialEnabled: boolean;
   states: AssistantPromptDefinitionState[];
   overrides: AssistantPromptDefinitionOverride[];
   userPrompts: AssistantUserPrompt[];
@@ -46,6 +48,7 @@ export interface ResolvedAssistantPromptConfiguration {
   batteryEnabled: boolean;
   userStateEnabled: boolean;
   socialEnabled: boolean;
+  mailSocialEnabled: boolean;
   overrides: Record<string, string>;
   disabledDefinitionIds: string[];
   userPrompts: AssistantUserPrompt[];
@@ -82,6 +85,7 @@ export async function getAssistantPromptEditorDetails(
     batteryEnabled: states.find((state) => state.definitionId === 'context.device_battery')?.enabled ?? true,
     userStateEnabled: states.find((state) => state.definitionId === 'context.user_state')?.enabled ?? true,
     socialEnabled: states.find((state) => state.definitionId === 'context.social')?.enabled ?? true,
+    mailSocialEnabled: states.find((state) => state.definitionId === 'context.mail_social')?.enabled ?? true,
     states,
     overrides,
     userPrompts: [...userPrompts].sort((left, right) => left.sortOrder - right.sortOrder || left.id.localeCompare(right.id)),
@@ -127,6 +131,7 @@ export async function resolveAssistantPromptConfiguration(params: {
     batteryEnabled: states.find((state) => state.definitionId === 'context.device_battery')?.enabled ?? true,
     userStateEnabled: states.find((state) => state.definitionId === 'context.user_state')?.enabled ?? true,
     socialEnabled: states.find((state) => state.definitionId === 'context.social')?.enabled ?? true,
+    mailSocialEnabled: states.find((state) => state.definitionId === 'context.mail_social')?.enabled ?? true,
     agentRegistryExcludedAssistantIds: defaults.agentRegistryExcludedAssistantIds,
     overrides: { ...defaults.overrides, ...Object.fromEntries(
       overrides

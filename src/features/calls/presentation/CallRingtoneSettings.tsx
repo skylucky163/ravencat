@@ -10,6 +10,16 @@ import { clearCallRingtone, getCallRingtoneSelection, loadCallRingtoneUri, setCu
 import type { CallDirection } from '../domain/CallSession';
 import type { CallRingtoneSelection } from '../domain/CallMediaSelectionRepositories';
 
+// 同一格式在不同文件提供方可能有不同的 MIME，实际能否播放由原生播放器判断。
+const ringtoneMimeTypes = [
+  'audio/mpeg', 'audio/mp3', 'audio/x-mpeg',
+  'audio/mp4', 'audio/x-m4a', 'audio/m4a',
+  'audio/aac', 'audio/aac-adts',
+  'audio/wav', 'audio/x-wav', 'audio/vnd.wave',
+  'audio/flac', 'audio/x-flac',
+  'audio/ogg', 'application/ogg', 'audio/opus',
+];
+
 const createStyles = (theme: PresentationTheme) => StyleSheet.create({
   card: { padding: theme.spacing.lg, gap: theme.spacing.md, borderRadius: theme.radius.lg },
   title: { fontSize: 16, fontWeight: '600', color: theme.colors.text.primary },
@@ -46,7 +56,7 @@ function RingtoneRow({ assistantId, direction }: { assistantId: string; directio
     setBusy(true); stopPreview();
     try {
       if (pick) {
-        const result = await DocumentPicker.getDocumentAsync({ type: 'audio/*', copyToCacheDirectory: true, multiple: false });
+        const result = await DocumentPicker.getDocumentAsync({ type: ringtoneMimeTypes, copyToCacheDirectory: true, multiple: false });
         if (result.canceled) return;
         const asset = result.assets[0];
         try {
@@ -96,6 +106,7 @@ export default function CallRingtoneSettings({ assistantId }: { assistantId: str
   const styles = useThemedStyles(createStyles);
   return <ThemedSurface variant="card" style={styles.card}>
     <Text style={styles.description}>仅对这位 AI 生效。来电铃声遵守系统静音、振动和勿扰；拨出等待音在对方接听前播放。试听使用媒体音量。</Text>
+    <Text style={styles.description}>请选择未加密的 MP3、M4A、AAC、WAV、FLAC 或 OGG 音频。</Text>
     <RingtoneRow key={`${assistantId}:incoming`} assistantId={assistantId} direction="incoming" />
     <RingtoneRow key={`${assistantId}:outgoing`} assistantId={assistantId} direction="outgoing" />
   </ThemedSurface>;

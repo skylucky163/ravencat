@@ -105,27 +105,28 @@ function hookHost() {
 }
 {
   const host = hookHost(); const drafts = new Set(); let sequence = 0; let pendingCopy = null;
-  const draftFiles = load('src/features/chat/presentation/messages/ChatDetail/ChatAttachmentDraftFiles.ts', {
-    '@platform/device/DeviceMediaService': { deletePersistentMediaIfExists: async (uri) => { drafts.delete(uri); } },
-  });
+  const draftFiles = load('src/features/chat/messages/application/ChatAttachmentDraftFiles.ts');
   const picked = { uri: 'content://picked', fileName: 'picked.png', mimeType: 'image/png', source: 'gallery' };
   let pickedImages = [picked];
   let failCopy = null;
   const { useAttachmentDraft } = load('src/features/chat/presentation/messages/ChatDetail/useAttachmentDraft.ts', {
     react: host.react,
-    './ChatAttachmentDraftFiles': draftFiles,
+    '../../../messages/application/ChatAttachmentDraftFiles': draftFiles,
+    '../../../messages/application/PrepareChatAttachments': {
+      prepareChatImageDraft: async (_image, sourceUri) => {
+        if (sourceUri === failCopy) throw new Error('图片复制失败');
+        const localUri = `file:///draft-${++sequence}.png`;
+        drafts.add(localUri);
+        if (pendingCopy) await pendingCopy.promise;
+        return { localUri, release: async () => { drafts.delete(localUri); } };
+      },
+    },
     '../../../messages/application/AttachmentParser': { attachmentParser: {}, assertChatAttachmentFileSupported() {} },
     '@features/chat/messages/domain': load('src/features/chat/messages/domain/ChatAttachment.ts'),
     '@platform/device/DeviceMediaService': {
       PERSISTENT_MEDIA_CATEGORY: mediaStore.PERSISTENT_MEDIA_CATEGORY,
       pickChatImagesFromDevice: async (limit) => { assert.equal(limit, 9); return pickedImages; },
       deletePersistentMediaIfExists: async (uri) => { drafts.delete(uri); },
-      persistDeviceMedia: async ({ sourceUri }) => {
-        if (sourceUri === failCopy) throw new Error('图片复制失败');
-        const uri = `file:///draft-${++sequence}.png`; drafts.add(uri);
-        if (pendingCopy) await pendingCopy.promise;
-        return uri;
-      },
     },
   });
   let sessionId = 'first';
@@ -220,14 +221,12 @@ function hookHost() {
 // 失败气泡接管源文件并可独立重试；关闭页面也不抢删重试正在读取的文件。
 {
   const host = hookHost(); const files = new Set(['file:///failed-draft.png']);
-  const draftFiles = load('src/features/chat/presentation/messages/ChatDetail/ChatAttachmentDraftFiles.ts', {
-    '@platform/device/DeviceMediaService': { deletePersistentMediaIfExists: async (uri) => { files.delete(uri); } },
-  });
+  const draftFiles = load('src/features/chat/messages/application/ChatAttachmentDraftFiles.ts');
   const attachment = { id: 'image', type: 'image', source: 'gallery', localUri: [...files][0], fileName: 'image.png' };
-  const releaseInput = draftFiles.ownChatAttachmentDraftFile(attachment.localUri);
+  const releaseInput = draftFiles.ownChatAttachmentDraftFile(attachment.localUri, async () => { files.delete(attachment.localUri); });
   let messages = []; let retryGate = null;
   const { useChatSendFlow } = load('src/features/chat/presentation/messages/ChatDetail/useChatSendFlow.ts', {
-    react: host.react, './ChatAttachmentDraftFiles': draftFiles,
+    react: host.react, '../../../messages/application/ChatAttachmentDraftFiles': draftFiles,
     '@shared/ui': { showAppDialog() {} },
     '../../../messages/application/MessageTimeline': { messageTimeline: {
       createOptimisticUserMessages: ({ attachments }) => [{ id: -1, isMe: true, status: 'pending', text: '', metadataJson: JSON.stringify({ attachments }) }],

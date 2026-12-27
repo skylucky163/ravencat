@@ -1,6 +1,5 @@
 package expo.modules.deviceobserver
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -36,10 +35,26 @@ private class OpenAccessibilitySettingsException(cause: Exception) :
  * 截图缓存仍在主进程本地完成。
  */
 class DeviceObserverModule : Module() {
+  private var accessSubscription: DeviceWindowObservationSubscription? = null
+
+  private fun stopObservingAccess() {
+    accessSubscription?.cancel()
+    accessSubscription = null
+  }
+
   override fun definition() = ModuleDefinition {
     Name("KimiPhoneDeviceObserver")
 
-    Events("onAssistantDownloadProgress")
+    Events("onAssistantDownloadProgress", "onAccessibilityStateChange")
+
+    OnStartObserving("onAccessibilityStateChange") {
+      val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
+      accessSubscription = AccessibilityProviderRouter.observeServiceChanges(context) {
+        sendEvent("onAccessibilityStateChange")
+      }
+    }
+    OnStopObserving("onAccessibilityStateChange") { stopObservingAccess() }
+    OnDestroy { stopObservingAccess() }
 
     OnCreate {
       // 软锁订阅必须在没有 RN 页面时也能工作：模块加载即让当前 Provider 的
@@ -114,11 +129,7 @@ class DeviceObserverModule : Module() {
     AsyncFunction("installDownloadedAssistantApk") {
       val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
       val installer = AccessibilityAssistantInstaller(context)
-      val file = installer.downloadedFile()
-      if (!file.exists()) {
-        throw AssistantDownloadException("download_missing", "请先下载无障碍助手安装包")
-      }
-      appContext.throwingActivity.startActivity(installer.createInstallIntent(file))
+      appContext.throwingActivity.startActivity(installer.createInstallIntent())
       null
     }.runOnQueue(Queues.MAIN)
 
@@ -275,10 +286,6 @@ class DeviceObserverModule : Module() {
 
   // ---- 内置 Provider：进程内复用 assistant-core 的同一套实现 ----
 
-  private fun builtinAccessibilityComponent(context: Context): ComponentName {
-    return ComponentName(context, DeviceObserverAccessibilityService::class.java)
-  }
-
   private suspend fun captureBuiltinScreenshot(
     context: Context,
     requestId: String,
@@ -286,7 +293,7 @@ class DeviceObserverModule : Module() {
     expectedWindow: DeviceWindowIdentity?,
   ): Map<String, Any?> {
     val client = AccessibilityAssistantClient.get(context)
-    if (!client.isAccessibilityComponentEnabled(builtinAccessibilityComponent(context))) {
+    if (!client.isBuiltinAuthorized()) {
       throw DeviceScreenshotException(
         "accessibility_disabled",
         "请先在 Android 设置中启用 RavenCat 设备观察",
@@ -350,7 +357,7 @@ class DeviceObserverModule : Module() {
     expectedWindow: DeviceWindowIdentity,
   ): Map<String, Any?> {
     val client = AccessibilityAssistantClient.get(context)
-    if (!client.isAccessibilityComponentEnabled(builtinAccessibilityComponent(context))) {
+    if (!client.isBuiltinAuthorized()) {
       throw DeviceSemanticReadException(
         "accessibility_disabled",
         "请先在 Android 设置中启用 RavenCat 设备观察",
@@ -464,12 +471,11 @@ class DeviceObserverModule : Module() {
     val client = AccessibilityAssistantClient.get(context)
     val installation = client.installationStatus()
     val handshake = if (installation.installed && installation.signatureMatch) client.probe() else null
+    val provider = AccessibilityProviderRouter.current(context)
     return mapOf(
-      "provider" to AccessibilityProviderRouter.current(context).key,
+      "provider" to provider.key,
       "builtin" to mapOf(
-        "enabled" to client.isAccessibilityComponentEnabled(
-          builtinAccessibilityComponent(context),
-        ),
+        "enabled" to client.isBuiltinAuthorized(),
         "connected" to RavenCatAccessibilityCoreService.isConnected(),
       ),
       "assistant" to mapOf(
@@ -481,7 +487,12 @@ class DeviceObserverModule : Module() {
         "contractVersion" to handshake?.contractVersion,
         "contractCompatible" to (handshake?.contractVersion == AssistantContract.VERSION),
         "accessibilityEnabled" to client.isAssistantAuthorized(),
-        "accessibilityConnected" to (handshake?.accessibilityConnected == true),
+        // 选中助手时与截图使用同一连接事实，等到 IPC 收到首帧才显示生效。
+        "accessibilityConnected" to if (provider == AccessibilityProvider.ASSISTANT) {
+          client.isAssistantConnected()
+        } else {
+          handshake?.accessibilityConnected == true
+        },
       ),
       "companion" to AccessibilityAssistantInstaller(context).companionInfo(),
     )
@@ -525,13 +536,7 @@ class DeviceObserverModule : Module() {
 
   private fun getConnectionState(context: Context): Map<String, Any?> {
     val client = AccessibilityAssistantClient.get(context)
-    val provider = AccessibilityProviderRouter.current(context)
-    val providerEnabled = when (provider) {
-      AccessibilityProvider.BUILTIN ->
-        client.isAccessibilityComponentEnabled(builtinAccessibilityComponent(context))
-      AccessibilityProvider.ASSISTANT -> client.isAssistantAuthorized()
-    }
-    val providerConnected = AccessibilityProviderRouter.isSelectedServiceConnected(context)
+    val (_, providerEnabled, providerConnected) = AccessibilityProviderRouter.selectedServiceState(context)
     val installation = client.installationStatus()
     val handshake = client.currentHandshake()
     return mapOf(

@@ -24,7 +24,6 @@ export interface PromptAssistantSummary {
   nickname?: string | null;
   model: string;
   avatar: string | null;
-  persona: string;
   enableTools: boolean;
   allowMultipleBubbles: boolean;
   isHostAI: boolean;
@@ -64,7 +63,7 @@ export interface PromptingRuntimeDependencies {
       owner: string;
       hostOnly: boolean;
       cooldownOnly?: boolean;
-      packageId?: string;
+      packageId: string;
       unavailableReason?: string;
     }[]>;
     listOverrides(assistantId: string): Promise<{ toolName: string; enabled: boolean }[]>;

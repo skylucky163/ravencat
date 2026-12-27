@@ -1,19 +1,12 @@
 import React from 'react';
-import {
-  View,
-  Text,
-  TouchableOpacity,
-} from 'react-native';
+import { View, Text } from 'react-native';
 import { InputField, Button } from '@shared/ui';
-import { useTheme, useThemedStyles } from '@shared/theme';
-import { createCommonStyles } from '@shared/ui/commonStyles';
+import { useThemedStyles } from '@shared/theme';
 import { createStyles } from './styles';
 
 function useAddAIStyles() {
-  const theme = useTheme();
   const styles = useThemedStyles(createStyles);
-  const commonStyles = React.useMemo(() => createCommonStyles(theme), [theme]);
-  return { styles, commonStyles };
+  return { styles };
 }
 
 interface NameInputProps {
@@ -81,59 +74,6 @@ export function ApiKeyInput({ value, onChangeText }: ApiKeyInputProps) {
   );
 }
 
-interface FetchModelsButtonProps {
-  onPress: () => void;
-  isLoading: boolean;
-  hasModels: boolean;
-}
-
-export function FetchModelsButton({ onPress, isLoading, hasModels }: FetchModelsButtonProps) {
-  const { styles } = useAddAIStyles();
-  return (
-    <View style={styles.section}>
-      <Button
-        title={hasModels ? '重新获取模型列表' : '获取模型列表'}
-        onPress={onPress}
-        disabled={isLoading}
-        style={{ width: '100%' }}
-      />
-    </View>
-  );
-}
-
-interface SelectedModelProps {
-  modelId: string;
-  onChangePress: () => void;
-}
-
-export function SelectedModel({ modelId, onChangePress }: SelectedModelProps) {
-  const { styles, commonStyles } = useAddAIStyles();
-  return (
-    <View style={styles.section}>
-      <Text style={commonStyles.label}>已选择模型</Text>
-      <View style={styles.selectedModelContainer}>
-        <Text style={styles.selectedModelText} numberOfLines={1}>{modelId}</Text>
-        <TouchableOpacity
-          style={styles.changeModelBtn}
-          onPress={onChangePress}
-          activeOpacity={0.7}
-        >
-          <Text style={styles.changeModelText}>更换</Text>
-        </TouchableOpacity>
-      </View>
-    </View>
-  );
-}
-
-export function ModelSelectHint() {
-  const { styles, commonStyles } = useAddAIStyles();
-  return (
-    <View style={styles.section}>
-      <Text style={commonStyles.label}>点击上方按钮选择模型</Text>
-    </View>
-  );
-}
-
 interface TestConnectionButtonProps {
   onPress: () => void;
   isTesting: boolean;
@@ -173,10 +113,10 @@ export function SystemPromptInput({ value, onChangeText }: SystemPromptInputProp
   return (
     <View style={styles.section}>
       <InputField
-        label="系统提示词"
+        label="其他"
         value={value}
         onChangeText={onChangeText}
-        placeholder="可选：为这个 AI 设置默认人设、语气或行为规则"
+        placeholder="可选：为这个 AI 写下身份、性格、关系或表达方式"
         hint="留空则使用模型默认行为"
         multiline
         style={{ marginBottom: 0 }}
@@ -190,7 +130,7 @@ export function TipSection() {
   return (
     <View style={styles.tipSection}>
       <Text style={styles.tipText}>
-        建议先填写 API 地址和 API Key，再获取模型列表并测试连接，确认无误后保存。
+        可直接填写模型 ID，也可点右侧箭头从列表选择。填好后用「测试连接」验证。
       </Text>
     </View>
   );

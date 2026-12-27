@@ -282,6 +282,11 @@ function createHarness() {
   assert.deepEqual((await repository.releaseUnreferencedAssetsInTransaction(database, ['archived-audio'])).map(asset => asset.id), ['archived-audio']);
   db.exec('DROP TABLE chat_reply_versions; DROP TABLE chat_reply_version_sets; PRAGMA user_version = 136;');
   assert.deepEqual(await repository.listBackupAssets(database), [], '旧备份的媒体预检不要求尚未迁移的版本表');
+  // 早期 108/116 基线快照尚无下载图与收藏表，恢复预检须按快照实际存在的表继续枚举既有资产。
+  insertAsset(db, 'legacy-avatar');
+  db.prepare("INSERT INTO ai_assistants (id, avatar_media_asset_id) VALUES ('legacy-ai', 'legacy-avatar')").run();
+  db.exec('DROP TABLE ai_downloaded_images; DROP TABLE chat_favorites; DROP TABLE chat_favorite_groups; PRAGMA user_version = 108;');
+  assert.deepEqual((await repository.listBackupAssets(database)).map(asset => asset.id), ['legacy-avatar']);
   db.close();
 }
 

@@ -7,10 +7,11 @@ import android.media.ExifInterface
 import android.util.Base64
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 /**
  * 大图缩小的解码预算归这里：先读边界再按采样率解码，EXIF 方向烘进像素后精确缩放。
- * 输入输出都只在内存中传递，不产生需要清理的临时文件。
+ * 视觉请求在内存中编码；本地静态图按目标文件预算直接写入缓存。
  */
 internal object VisionImageResizer {
   private const val VALIDATION_EDGE = 256
@@ -21,6 +22,27 @@ internal object VisionImageResizer {
 
   fun validate(source: ImageDecoder.Source) {
     decodeFile(source, VALIDATION_EDGE, VALIDATION_EDGE * VALIDATION_EDGE).recycle()
+  }
+
+  /** 调用方已排除动画。先保留长边允许的清晰度，复杂图再按 RGBA 像素和 PNG 开销缩小。 */
+  fun writeStaticPng(source: ImageDecoder.Source, target: File, maxEdge: Int, maxBytes: Int): Pair<Int, Int> {
+    var bitmap = decodeFile(source, maxEdge, Int.MAX_VALUE)
+    fun write() = target.outputStream().buffered().use {
+      check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) { "静态图片编码失败" }
+    }
+    try {
+      write()
+      if (target.length() > maxBytes) {
+        val size = SampledVisionResize.targetSize(bitmap.width, bitmap.height, maxEdge, maxBytes / 5)
+        val smaller = Bitmap.createScaledBitmap(bitmap, size.width, size.height, true)
+        if (smaller != bitmap) bitmap.recycle()
+        bitmap = smaller
+        write()
+      }
+      return bitmap.width to bitmap.height
+    } finally {
+      bitmap.recycle()
+    }
   }
 
   /** Bitmap 解码只读取首帧，PNG 输出继续保留透明通道。 */

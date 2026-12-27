@@ -39,8 +39,6 @@ function transpileToModuleUrl(sourceText) {
   return `data:text/javascript;base64,${Buffer.from(output).toString('base64')}`;
 }
 
-const { CHAT_TOOL_PACKAGE_EXPOSURE_SCHEMA } = await import(transpileToModuleUrl(read('src/platform/persistence/sqlite/chatToolPackageSchema.ts')));
-
 // ============================================================================
 // 提取迁移 55 源码并编译为可执行函数
 // ============================================================================
@@ -95,13 +93,23 @@ const stubbedMessageRepoSource = messageRepoSource
     `from '${separatorModuleUrl}'`,
   );
 const messageRepoModuleUrl = transpileToModuleUrl(stubbedMessageRepoSource);
+const substantiveUserMessageModuleUrl = transpileToModuleUrl(read('src/features/chat/messages/domain/SubstantiveUserMessage.ts')
+  .replace("from './chatMessageMetadata'", `from '${messageDomainModuleUrl}'`));
 const turnPresentationModuleUrl = transpileToModuleUrl(read('src/features/chat/reply/infrastructure/ChatTurnPresentationSql.ts')
   .replaceAll("from './ChatReplyVersionSql'", `from '${chatReplyVersionModuleUrl}'`)
   .replaceAll("from '../../messages/infrastructure/SQLiteMessageRepository'", `from '${messageRepoModuleUrl}'`)
   .replaceAll("from '../../messages/domain/chatMessageMetadata'", `from '${messageDomainModuleUrl}'`));
+const chatReplyUtilsModuleUrl = transpileToModuleUrl('export function formatMessageTime() { return "00:00"; }');
+const messagePersistenceStubUrl = transpileToModuleUrl('export async function persistChatMessage() { throw new Error("unused"); }');
+const userFacingErrorModuleUrl = transpileToModuleUrl(read('src/shared/errors/userFacingError.ts'));
+const chatReplyErrorsModuleUrl = transpileToModuleUrl(read('src/features/chat/reply/application/ChatReplyErrors.ts')
+  .replace("from '../../messages/application/MessagePersistence'", `from '${messagePersistenceStubUrl}'`)
+  .replace("from '@shared/errors/userFacingError'", `from '${userFacingErrorModuleUrl}'`)
+  .replace("from './ChatReplyUtils'", `from '${chatReplyUtilsModuleUrl}'`));
 
-const turnRepoSource = read('src/features/chat/reply/infrastructure/SQLiteConversationTurnRepository.ts').replaceAll("from '../../messages/infrastructure/ChatMessageMutationSql'", `from '${chatMutationModuleUrl}'`).replaceAll("from './ChatReplyVersionSql'", `from '${chatReplyVersionModuleUrl}'`).replaceAll("from './ChatTurnPresentationSql'", `from '${turnPresentationModuleUrl}'`);
+const turnRepoSource = read('src/features/chat/reply/infrastructure/SQLiteConversationTurnRepository.ts').replaceAll("from '../../messages/infrastructure/ChatMessageMutationSql'", `from '${chatMutationModuleUrl}'`).replaceAll("from './ChatReplyVersionSql'", `from '${chatReplyVersionModuleUrl}'`).replaceAll("from './ChatTurnPresentationSql'", `from '${turnPresentationModuleUrl}'`).replaceAll("from '../application/ChatReplyErrors'", `from '${chatReplyErrorsModuleUrl}'`);
 const stubbedTurnRepoSource = turnRepoSource
+  .replace("from '../../messages/domain/SubstantiveUserMessage'", `from '${substantiveUserMessageModuleUrl}'`)
   .replace(
     /import\s*\{[\s\S]*?\}\s*from\s*['"]@platform\/persistence['"];/,
     coordinatorStub,
@@ -143,7 +151,6 @@ function createExecutor(db) {
 function createCoordinator(db) {
   installChatTimelineSchema(db);
   db.exec("CREATE TABLE IF NOT EXISTS ai_assistants (id TEXT PRIMARY KEY, deleted_at TEXT); INSERT OR IGNORE INTO ai_assistants(id) VALUES ('ai1');");
-  db.exec(CHAT_TOOL_PACKAGE_EXPOSURE_SCHEMA);
   const executor = createExecutor(db);
   const coordinator = {
     transactionCount: 0,
@@ -341,7 +348,7 @@ function makeTimelineItem(senderType, text, createdAt, metadataJson = null) {
     makeTimelineItem('system', 'tool running', '2026-08-01T10:01:00.000Z', JSON.stringify({ type: 'toolStatus' })),
     makeTimelineItem('assistant', '最终回答', '2026-08-01T10:03:00.000Z'),
     makeTimelineItem('system', 'tool completed', '2026-08-01T10:02:00.000Z', JSON.stringify({ type: 'toolStatus' })),
-  ], { assistantId: 'ai1', changes: [] });
+  ]);
   assert.equal(result.outcome, 'committed');
   assert.deepEqual(
     result.messages.map((message) => [message.senderType, message.turnItemIndex]),
@@ -574,7 +581,7 @@ function makeTimelineItem(senderType, text, createdAt, metadataJson = null) {
   const result = await repo.commitTurn(run, [
     makeAssistantItem('回答第一段', '2026-08-01T11:01:00.000Z'),
     makeAssistantItem('回答第二段', '2026-08-01T11:01:05.000Z'),
-  ], { assistantId: 'ai1', changes: [] });
+  ]);
   assert.equal(result.outcome, 'committed', 'fence 通过必须提交');
   assert.equal(result.messageIds.length, 2, '必须返回全部条目 id');
 
@@ -624,7 +631,7 @@ function makeTimelineItem(senderType, text, createdAt, metadataJson = null) {
   const beforeCount = db.prepare('SELECT COUNT(*) AS c FROM messages').get().c;
   const staleResult = await repo.commitTurn(staleRun, [
     makeAssistantItem('过期回答', '2026-08-01T10:01:00.000Z'),
-  ], { assistantId: 'ai1', changes: [] });
+  ]);
   assert.equal(staleResult.outcome, 'fence_failed', '被 supersede 的 run commit 必须 fence 失败');
   assert.equal(
     db.prepare('SELECT COUNT(*) AS c FROM messages').get().c,
@@ -651,7 +658,7 @@ function makeTimelineItem(senderType, text, createdAt, metadataJson = null) {
   assert.equal(getTurnState(db, 's1').active_run_id, null, 'revoke 必须清 active_run_id');
   const cancelledResult = await repo.commitTurn(activeRun, [
     makeAssistantItem('取消后回答', '2026-08-01T10:02:00.000Z'),
-  ], { assistantId: 'ai1', changes: [] });
+  ]);
   assert.equal(cancelledResult.outcome, 'fence_failed', 'cancel 后 commit fence 必失败');
   assert.equal(
     db.prepare('SELECT COUNT(*) AS c FROM messages').get().c,
@@ -740,7 +747,7 @@ function makeTimelineItem(senderType, text, createdAt, metadataJson = null) {
         createdAt: '2026-08-01T11:30:00.000Z',
       },
     },
-  ], { assistantId: 'ai1', changes: [] });
+  ]);
   assert.equal(commitResult.outcome, 'committed');
   assert.deepEqual(
     (await repo.listSessionsWithUnrepliedInput('', 50)).map((s) => s.sessionId),
@@ -769,81 +776,6 @@ for (const status of ['failed', 'cancelled']) {
   db.close();
 }
 
-// 工具包开关随正式回复原子提交；不再按轮数自动到期。
-{
-  const db = createBaseDatabase();
-  addSession(db, 's1'); addSession(db, 's2');
-  await prepareConsumedTurnFixture(createExecutor(db));
-  globalThis.__TEST_TURN_COORDINATOR_HOLDER__ = createCoordinator(db);
-  db.exec("INSERT INTO ai_assistants(id) VALUES ('ai2')");
-  const repo = new ConversationTurnRepository();
-  const open = (packageId) => ({ packageId, action: 'open' });
-  const close = (packageId) => ({ packageId, action: 'close' });
-  const packages = () => repo.listOpenToolPackageIds('s1', 'ai1');
-  let next = 0;
-  async function claim() {
-    addMessage(db, { sessionId: 's1', text: '用户 ' + (++next), isMe: true, createdAt: new Date().toISOString() });
-    return repo.claimIfIdle('s1', 'user_reply');
-  }
-  async function reply(changes = []) {
-    const run = await claim();
-    const result = await repo.commitTurn(run, [
-      makeTimelineItem('reasoning', '思维链', new Date().toISOString()),
-      makeAssistantItem('分段一', new Date().toISOString()),
-      makeAssistantItem('分段二', new Date().toISOString()),
-    ], { assistantId: 'ai1', changes });
-    assert.equal(result.outcome, 'committed');
-    return run;
-  }
-  await reply([open('memory'), open('neteaseMusic'), open('memory')]);
-  assert.deepEqual(await packages(), ['memory', 'neteaseMusic']);
-  assert.deepEqual(await new ConversationTurnRepository().listOpenToolPackageIds('s1', 'ai1'), ['memory', 'neteaseMusic'], '重载读取持续展开事实');
-  assert.deepEqual(await repo.listOpenToolPackageIds('s2', 'ai1'), []);
-  assert.deepEqual(await repo.listOpenToolPackageIds('s1', 'ai2'), []);
-  db.prepare('INSERT INTO chat_tool_package_exposure VALUES (?, ?, ?)').run('s2', 'ai1', 'memory');
-  db.prepare('INSERT INTO chat_tool_package_exposure VALUES (?, ?, ?)').run('s1', 'ai2', 'memory');
-  for (const status of ['cancelled', 'failed']) {
-    const run = await claim();
-    await repo.revoke(run, status, '测试终态');
-    assert.deepEqual(await packages(), ['memory', 'neteaseMusic']);
-  }
-  const stale = await claim();
-  await globalThis.__TEST_TURN_COORDINATOR_HOLDER__.transaction({}, (transaction) => repo.supersedeActiveRunInTransaction(transaction, 's1'));
-  assert.equal((await repo.commitTurn(stale, [makeAssistantItem('过期回复', new Date().toISOString())], {
-    assistantId: 'ai1', changes: [close('memory'), open('screenCapture')],
-  })).outcome, 'fence_failed');
-  assert.deepEqual(await packages(), ['memory', 'neteaseMusic'], '过期回合不能打开或关闭包');
-  const badRun = await claim();
-  // terminal CAS 在开关更新后失败，消息与全部包状态必须一起回滚。
-  db.prepare("UPDATE conversation_turn_runs SET status = 'failed' WHERE run_id = ?").run(badRun.runId);
-  await assert.rejects(repo.commitTurn(badRun, [makeAssistantItem('回滚回复', new Date().toISOString())], {
-    assistantId: 'ai1', changes: [close('memory'), open('screenCapture')],
-  }), /期望为 active/u);
-  assert.deepEqual(await packages(), ['memory', 'neteaseMusic']);
-  db.prepare("UPDATE conversation_turn_runs SET status = 'active' WHERE run_id = ?").run(badRun.runId);
-  await repo.revoke(badRun, 'failed', '回滚验证结束');
-  const toolRun = await claim();
-  await repo.commitTurn(toolRun, [makeTimelineItem('tool', '只提交工具展示', new Date().toISOString())], {
-    assistantId: 'ai1', changes: [close('memory'), open('screenCapture')],
-  });
-  assert.deepEqual(await packages(), ['memory', 'neteaseMusic'], '没有正式回复的展示项不提交包开关');
-  for (let index = 0; index < 8; index++) await reply();
-  assert.deepEqual(await packages(), ['memory', 'neteaseMusic'], '多轮未调用不会自动收起');
-  await reply([open('deviceControl'), close('memory'), open('memory'), close('neteaseMusic')]);
-  assert.deepEqual(await packages(), ['deviceControl', 'memory'], '同包先关再开时保持最后一次打开');
-  await reply([open('neteaseMusic'), close('neteaseMusic'), close('memory')]);
-  assert.deepEqual(await packages(), ['deviceControl'], '先开再关时最终关闭，不影响其他包');
-  await reply([open('memory')]);
-  assert.deepEqual(await packages(), ['deviceControl', 'memory'], '主动关闭后仍可再次拆包');
-  assert.deepEqual(await repo.listOpenToolPackageIds('s2', 'ai1'), ['memory']);
-  assert.deepEqual(await repo.listOpenToolPackageIds('s1', 'ai2'), ['memory']);
-  db.prepare("DELETE FROM chat_conversations WHERE id = 's1'").run();
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM chat_tool_package_exposure WHERE session_id = 's1'").get().n, 0);
-  db.prepare("DELETE FROM ai_assistants WHERE id = 'ai1'").run();
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM chat_tool_package_exposure').get().n, 0);
-  console.log('工具包持久开关：持续保留、主动关闭、操作顺序、分段、隔离、重载、回滚、终态及级联清理通过。');
-}
-
 // 日程与普通回复使用同一个持久执行槽；交付尾段和未领取的用户输入也必须阻挡日程。
 {
   const db = createBaseDatabase();
@@ -870,8 +802,7 @@ for (const status of ['failed', 'cancelled']) {
   assert.equal(await coordinator.read({}, tx => repo.isRunCurrentInTransaction(tx, interrupted.runId)), false);
   const reply = makeAssistantItem('先回复用户', new Date().toISOString());
   reply.message.sessionId = 'schedule-chat';
-  assert.equal((await repo.commitTurn(user, [reply],
-    { assistantId: 'ai1', changes: [] })).outcome, 'committed');
+  assert.equal((await repo.commitTurn(user, [reply])).outcome, 'committed');
   db.prepare("INSERT INTO chat_turn_presentations(run_id, session_id, state, updated_at) VALUES (?, ?, 'open', ?)")
     .run(user.runId, 'schedule-chat', new Date().toISOString());
   assert.equal(await repo.claimAutonomousIfIdle('schedule-chat', 'schedule-during-delivery'), null,
@@ -931,12 +862,98 @@ for (const status of ['failed', 'cancelled']) {
   await repo.cancelCurrentTurn('manual');
 
   assert.equal(await repo.requestUserReply('empty'), true, '没有用户消息也能表达陪伴召唤');
+  assert.equal(await repo.claimAutonomousIfIdle('empty', 'before-empty-summon', true), null, '已登记的空召唤先于日程');
   const empty = await repo.claimIfIdle('empty', 'user_reply');
   assert.equal(empty.kind, 'summon');
   assert.equal(empty.inputHighWatermark, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM messages WHERE session_id='empty'").get().n, 0, '召唤不插入假用户消息');
   assert.equal(await repo.takeOverOrphan('empty', 'user_reply'), null, '召唤孤儿不自动重放模型和工具');
   assert.equal(getRun(db, empty.runId).status, 'cancelled');
+  db.close();
+}
+
+// 只有带真实待回复消息的召唤才作为本次用户回应，空召唤和业务气泡无需修改等待。
+{
+  const db = createBaseDatabase();
+  addSession(db, 'real-reply');
+  addSession(db, 'empty-summon');
+  await prepareConsumedTurnFixture(createExecutor(db));
+  globalThis.__TEST_TURN_COORDINATOR_HOLDER__ = createCoordinator(db);
+  const repo = new ConversationTurnRepository();
+  const observed = [];
+  const observer = async (tx, sessionId, inputAt, requestedAt) => {
+    const state = await tx.getFirstAsync('SELECT summon_requested FROM conversation_turn_state WHERE session_id=?', [sessionId]);
+    assert.equal(state.summon_requested, 1, '召唤意图与跟进回应在同一事务裁决');
+    observed.push({ sessionId, inputAt });
+    assert.ok(Date.parse(requestedAt) >= Date.parse(inputAt));
+  };
+  const createdAt = '2026-12-01T12:00:00.000Z';
+  addMessage(db, { sessionId: 'real-reply', text: '好的', isMe: true, createdAt });
+  for (const sessionId of ['real-reply', 'empty-summon']) {
+    addMessage(db, { sessionId, text: '通话结束', isMe: true, createdAt: '2026-12-01T12:01:00.000Z',
+      metadataJson: JSON.stringify({ type: 'callStatus' }) });
+    assert.equal(await repo.requestUserReply(sessionId, observer), true);
+    assert.equal(await repo.requestUserReply(sessionId, observer), false);
+  }
+  assert.deepEqual(observed, [{ sessionId: 'real-reply', inputAt: createdAt }]);
+  db.close();
+}
+
+// 新用户输入撤销旧自主回合时，迟到正文不能确认旧批次或吞掉后来消息。
+{
+  const db = createBaseDatabase();
+  const sessionId = 'autonomous-input-race';
+  addSession(db, sessionId);
+  await prepareConsumedTurnFixture(createExecutor(db));
+  const coordinator = createCoordinator(db);
+  globalThis.__TEST_TURN_COORDINATOR_HOLDER__ = coordinator;
+  const repo = new ConversationTurnRepository();
+  const createdAt = new Date().toISOString();
+  const first = addMessage(db, { sessionId, text: '好的', isMe: true, createdAt });
+  await coordinator.transaction({}, tx => repo.setReplyRequestedInTransaction(tx, sessionId, false));
+  const autonomous = await repo.claimAutonomousIfIdle(sessionId, 'before-new-input', true);
+  assert.equal(autonomous.inputHighWatermark, first);
+  let second;
+  await coordinator.transaction({}, async tx => {
+    second = addMessage(db, { sessionId, text: '还有一句', isMe: true, createdAt });
+    assert.equal(await repo.supersedeActiveRunInTransaction(tx, sessionId), autonomous.runId);
+    await repo.setReplyRequestedInTransaction(tx, sessionId, true);
+  });
+  const response = makeAssistantItem('迟到的回合', createdAt);
+  response.message.sessionId = sessionId;
+  assert.equal((await repo.commitTurn(autonomous, [response])).outcome, 'fence_failed');
+  assert.equal(await repo.claimAutonomousIfIdle(sessionId, 'before-automatic-reply', true), null);
+  const reply = await repo.claimIfIdle(sessionId, 'user_reply');
+  assert.equal(reply.replyCursorAtClaim, 0);
+  assert.equal(reply.inputHighWatermark, second);
+  db.close();
+}
+
+// T4 宿主总超时：仍持有所有权时同事务写入可见超时错误气泡，失去所有权后重复/迟到 revoke 不得写入。
+{
+  const db = createBaseDatabase();
+  const sessionId = 'timeout-revoke-error';
+  addSession(db, sessionId);
+  await prepareConsumedTurnFixture(createExecutor(db));
+  const coordinator = createCoordinator(db);
+  globalThis.__TEST_TURN_COORDINATOR_HOLDER__ = coordinator;
+  const repo = new ConversationTurnRepository();
+  addMessage(db, { sessionId, text: '你好', isMe: true, createdAt: '2026-12-25T21:54:24.000Z' });
+  const activeRun = await repo.claimIfIdle(sessionId, 'user_reply');
+  assert.ok(activeRun);
+  const savedError = await repo.revoke(activeRun, 'failed', 'execution_deadline', {
+    timeoutError: { agentId: 'ai_1', displayName: '星光助手', correlationId: 'corr-timeout-1' },
+  });
+  assert.ok(savedError, '持有所有权的 run 超时 revoke 应返回同事务写入的错误消息');
+  assert.equal(savedError.senderType, 'system');
+  assert.equal(savedError.text, '星光助手 回复失败：本轮回复等待超时，已自动中止');
+  assert.equal(JSON.parse(savedError.metadataJson).kind, 'error');
+  assert.equal(db.prepare('SELECT status, terminal_reason FROM conversation_turn_runs WHERE run_id = ?').get(activeRun.runId).terminal_reason, 'execution_deadline');
+  const staleError = await repo.revoke(activeRun, 'failed', 'execution_deadline', {
+    timeoutError: { agentId: 'ai_1', displayName: '星光助手', correlationId: 'corr-timeout-1' },
+  });
+  assert.equal(staleError, null, '已失去所有权的旧 run 再次 revoke 不得重复写入超时气泡');
+  assert.equal(db.prepare(`SELECT COUNT(*) AS c FROM messages WHERE session_id = ? AND sender_type = 'system'`).get(sessionId).c, 1);
   db.close();
 }
 

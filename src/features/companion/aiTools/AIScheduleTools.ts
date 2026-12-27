@@ -1,20 +1,18 @@
-/** 主理 AI 管理自身持久日程及其系统日历关联的正常工具。 */
+/** 每位 AI 管理自身持久日程及其系统日历关联的正常工具。 */
 
-import { runAsCurrentHostAuthority } from '@features/assistants';
 import type { AgentToolExecutionContext, AgentToolExecutionResult } from '@shared/aiTools';
 import { throwIfAbortSignalAborted } from '@shared/runtime/abortSignal';
 import {
-  cancelAIScheduleWithProjection,
   createAIScheduleWithProjection,
   updateAIScheduleWithProjection,
   removeAIScheduleCalendarEvents,
 } from '../application/AIScheduleProjectionOwner';
+import { cancelAIScheduleAndSyncFollowUp } from '../application/FollowUpApplication';
 import type { AIScheduleProjectionOutcome, AIScheduleCalendarOutcome } from '../application/AIScheduleProjectionOwner';
 import type { AIScheduleApplicationErrorCode } from '../application/AIScheduleApplication';
 import {
   getAIScheduleQuery,
   listAISchedulesQuery,
-  setAIScheduleFollowUpInterval,
 } from '../application/AIScheduleApplication';
 import type { AISchedule, AIScheduleStatus } from '../domain/AISchedule';
 import type { AIScheduleListCursor, AIScheduleListPage, RemoveAIScheduleCalendarInput } from '../domain/AIScheduleRepository';
@@ -22,7 +20,7 @@ import type { AIScheduleRecurrence } from '../domain/AIScheduleTiming';
 
 const recurrenceParameter = {
   type: ['object', 'null'],
-  description: '固定重复规则；null 为一次性。时间按 IANA 时区与 hour/minute 计算，系统维护下一期，无需 AI 再创建。每月遇到不存在的日期落到月底。remind_at 是第一期时间，须与规则一致。',
+  description: '重复规则；不填或 null 表示只做一次。之后的每一期由系统接着排，不用再单独创建。每月遇到不存在的日期会落在月底。remind_at 是第一期的时间，要和规则对得上。',
   properties: {
     frequency: { type: 'string', enum: ['daily', 'weekly', 'monthly'] },
     timeZone: { type: 'string', description: 'IANA 时区，例如 Asia/Shanghai' },
@@ -51,7 +49,7 @@ export const CreateAIScheduleTool = {
   name: 'create_ai_schedule',
   definition: {
     name: 'create_ai_schedule',
-    description: '安排未来日程，默认同时写入手机系统日历提醒用户。缺少日历权限会报错。同一安排用 update_ai_schedule 修改。',
+    description: '为之后的自己安排一件事。到了约定的时间，你会再次醒来，可以继续之前的计划，也可以根据当时的情况决定接下来做什么。默认同时在手机系统日历里留一条提醒。调整日程用 update_ai_schedule。',
     parameters: {
       type: 'object',
       properties: {
@@ -63,7 +61,7 @@ export const CreateAIScheduleTool = {
         source_message_ids: {
           type: 'array',
           items: { type: 'string' },
-          description: '可选，当前会话中确实与日程有关的 canonical 消息 identity；不要猜测 identity',
+          description: '可选，和这件事真正有关的当前会话消息 ID；不确定就不要填',
           maxItems: 12,
           uniqueItems: true,
         },
@@ -79,7 +77,7 @@ export const ListAISchedulesTool = {
   name: 'list_ai_schedules',
   definition: {
     name: 'list_ai_schedules',
-    description: '按 1 天至 3 个月的范围分页浏览自己的 AI 日程，返回 scheduleId、时间、摘要与状态。系统跳过或归并的记录属于 cancelled；用 get_ai_schedule 按 ID 查看具体原因。',
+    description: '看看自己接下来都安排了什么。一次最多查 1 天到 3 个月的范围，返回 scheduleId、时间、摘要和状态；被跳过或被并掉的日程算作 cancelled，想知道原因用 get_ai_schedule 看。',
     parameters: {
       type: 'object',
       properties: {
@@ -111,7 +109,7 @@ export const GetAIScheduleTool = {
   name: 'get_ai_schedule',
   definition: {
     name: 'get_ai_schedule',
-    description: '按 schedule_id 读取一条 AI 日程的完整详情、创建时的来源快照和 cancelledReason。expired 表示超过 15 分钟未开始，merged_schedule / merged_chat 表示已归并，不要重新唤醒或补跑。',
+    description: '看一条日程的完整内容。expired 表示到点后 15 分钟内没开始，merged_schedule / merged_chat 表示已经并进别的日程，无需补做。',
     parameters: idParameters(),
   },
   execute: executeGet,
@@ -121,7 +119,7 @@ export const UpdateAIScheduleTool = {
   name: 'update_ai_schedule',
   definition: {
     name: 'update_ai_schedule',
-    description: '修改尚未到期的日程，保留原 ID。重复系列只修改下一期即对后续生效，已执行历史不变。只想移除系统日历事件并保留内部提醒时，使用 remove_ai_schedule_calendar_events，可处理历史和整个系列。当前正在执行本日程时，可单独传 next_follow_up_minutes 调整本轮结束后的下一次未回复续轮间隔。',
+    description: '调整一条还没到时间的普通日程，ID 不变。重复的日程只要改下一期，后面几期就跟着变，已经执行过的不会动。只想撤掉系统日历里的提醒、保留应用内日程，用 remove_ai_schedule_calendar_events。要结束未回复跟进请用 stop_follow_up。',
     parameters: {
       type: 'object',
       properties: {
@@ -131,7 +129,6 @@ export const UpdateAIScheduleTool = {
         details: { type: 'string', description: '可选，新的详情' },
         system_calendar: { type: 'boolean', description: '可选，不传则保留原设置。true 同步系统日历，false 仅保留内部日程并移除关联系统事件；已有系统事件的修改或移除需要日历权限' },
         recurrence: recurrenceParameter,
-        next_follow_up_minutes: { type: 'integer', minimum: 2, maximum: 43200, description: '仅对当前 run 正在执行的 schedule_id 可用；单独传此字段，从本轮结束后计时，仅调整下一次续轮。' },
       },
       required: ['schedule_id'],
       additionalProperties: false,
@@ -144,7 +141,7 @@ export const CancelAIScheduleTool = {
   name: 'cancel_ai_schedule',
   definition: {
     name: 'cancel_ai_schedule',
-    description: '取消尚未到期的 AI 日程；取消重复系列的下一期会停止整个系列后续重复，保留已执行历史。取消未回复续轮会结束当前未回复等待。',
+    description: '取消一条还没到时间的日程。取消重复日程的下一期，后面的重复也就一起停了，已经执行过的记录保留。要结束当前自主联系的未回复跟进请用 stop_follow_up。',
     parameters: idParameters(),
   },
   execute: executeCancel,
@@ -154,7 +151,7 @@ export const RemoveAIScheduleCalendarEventsTool = {
   name: 'remove_ai_schedule_calendar_events',
   definition: {
     name: 'remove_ai_schedule_calendar_events',
-    description: '移除 AI 日程关联的手机系统日历事件，保留应用内日程。支持单条、整个重复系列或本人所有日程（含历史）。用户要求仅应用内时用本工具，取消整个日程才用 cancel_ai_schedule。',
+    description: '撤销手机系统日历里的提醒，应用内的日程照常保留。可以撤一条、整个重复系列，或者自己所有的日程（包括已经过去的）。对方只想在应用内提醒时用这个；要把日程本身取消掉才用 cancel_ai_schedule。',
     parameters: {
       type: 'object',
       properties: {
@@ -172,11 +169,9 @@ async function executeRemoveCalendarEvents(
   args: { scope: RemoveAIScheduleCalendarInput['scope']; schedule_id?: string },
   context: AgentToolExecutionContext,
 ): ToolResult<{ matchedCount: number; updatedCount: number; removedCount: number; pendingCount: number | null; calendar: string }> {
-  const authority = await authorized(context, () => removeAIScheduleCalendarEvents({
+  const outcome = await runScheduleAction(context, () => removeAIScheduleCalendarEvents({
     ownerAIId: context.task.assistantId, scope: args.scope, scheduleId: args.schedule_id,
   }));
-  if (authority.status === 'not_current_host') return notCurrentHost();
-  const outcome = authority.value;
   if (outcome.status === 'error') return error(outcome.code);
   const data = { matchedCount: outcome.matchedCount, updatedCount: outcome.updatedCount,
     removedCount: outcome.removedCount, pendingCount: outcome.pendingCount, calendar: outcome.calendar };
@@ -202,7 +197,7 @@ async function executeCreate(
 ): ToolResult<ProjectionAwareAISchedule> {
   const sourceConversationId = args.source_message_ids ? context.task.sessionId : undefined;
   if (args.source_message_ids && !sourceConversationId) return error('invalid_source');
-  const authority = await authorized(context, () => createAIScheduleWithProjection({
+  const outcome = await runScheduleAction(context, () => createAIScheduleWithProjection({
     ownerAIId: context.task.assistantId,
     remindAt: args.remind_at,
     recurrence: args.recurrence,
@@ -212,8 +207,6 @@ async function executeCreate(
     sourceConversationId: sourceConversationId ?? undefined,
     sourceMessageIds: args.source_message_ids,
   }));
-  if (authority.status === 'not_current_host') return notCurrentHost();
-  const outcome = authority.value;
   if (outcome.status === 'error') return error(outcome.code);
   return mapProjectionAwareSuccess(outcome.schedule, outcome.projection, outcome.calendar, 'saved');
 }
@@ -233,7 +226,7 @@ async function executeList(
   const after: AIScheduleListCursor | null = args.cursor
     ? { remindAt: args.cursor.remind_at, scheduleId: args.cursor.schedule_id }
     : null;
-  const authority = await authorized(context, () => listAISchedulesQuery({
+  const outcome = await runScheduleAction(context, () => listAISchedulesQuery({
     ownerAIId: context.task.assistantId,
     from: args.from,
     to: args.to,
@@ -241,8 +234,6 @@ async function executeList(
     limit: args.limit,
     after,
   }));
-  if (authority.status === 'not_current_host') return notCurrentHost();
-  const outcome = authority.value;
   if (outcome.status === 'error') return error(outcome.code);
   return {
     status: 'success',
@@ -255,12 +246,10 @@ async function executeGet(
   args: { schedule_id: string },
   context: AgentToolExecutionContext,
 ): ToolResult<AISchedule> {
-  const authority = await authorized(context, () => getAIScheduleQuery({
+  const outcome = await runScheduleAction(context, () => getAIScheduleQuery({
     scheduleId: args.schedule_id,
     ownerAIId: context.task.assistantId,
   }));
-  if (authority.status === 'not_current_host') return notCurrentHost();
-  const outcome = authority.value;
   if (outcome.status === 'error') return error(outcome.code);
   return { status: 'success', data: outcome.schedule, modelContent: JSON.stringify(outcome.schedule) };
 }
@@ -272,27 +261,13 @@ interface UpdateArgs {
   details?: string;
   system_calendar?: boolean;
   recurrence?: AIScheduleRecurrence | null;
-  next_follow_up_minutes?: number;
 }
 
 async function executeUpdate(
   args: UpdateArgs,
   context: AgentToolExecutionContext,
-): ToolResult<ProjectionAwareAISchedule | { scheduleId: string; nextFollowUpMinutes: number }> {
-  if (args.next_follow_up_minutes !== undefined) {
-    if (args.remind_at !== undefined || args.summary !== undefined || args.details !== undefined
-      || args.system_calendar !== undefined || args.recurrence !== undefined) return error('invalid_content');
-    const authority = await authorized(context, () => setAIScheduleFollowUpInterval({
-      scheduleId: args.schedule_id, ownerAIId: context.task.assistantId,
-      runId: context.runId, minutes: args.next_follow_up_minutes!,
-    }));
-    if (authority.status === 'not_current_host') return notCurrentHost();
-    const outcome = authority.value;
-    if (outcome.status === 'error') return error(outcome.code);
-    return { status: 'success', data: { scheduleId: outcome.schedule.scheduleId, nextFollowUpMinutes: args.next_follow_up_minutes },
-      modelContent: `下一次未回复续轮间隔已设为 ${args.next_follow_up_minutes} 分钟，从本轮结束后计算；只有用户已开启续轮且仍未回复时才生效。用户默认值和系统日历未改变。` };
-  }
-  const authority = await authorized(context, () => updateAIScheduleWithProjection({
+): ToolResult<ProjectionAwareAISchedule> {
+  const outcome = await runScheduleAction(context, () => updateAIScheduleWithProjection({
     scheduleId: args.schedule_id,
     ownerAIId: context.task.assistantId,
     remindAt: args.remind_at,
@@ -301,8 +276,6 @@ async function executeUpdate(
     systemCalendar: args.system_calendar,
     recurrence: args.recurrence,
   }));
-  if (authority.status === 'not_current_host') return notCurrentHost();
-  const outcome = authority.value;
   if (outcome.status === 'error') return error(outcome.code);
   return mapProjectionAwareSuccess(outcome.schedule, outcome.projection, outcome.calendar, 'updated');
 }
@@ -311,12 +284,10 @@ async function executeCancel(
   args: { schedule_id: string },
   context: AgentToolExecutionContext,
 ): ToolResult<ProjectionAwareAISchedule> {
-  const authority = await authorized(context, () => cancelAIScheduleWithProjection({
+  const outcome = await runScheduleAction(context, () => cancelAIScheduleAndSyncFollowUp({
     scheduleId: args.schedule_id,
     ownerAIId: context.task.assistantId,
   }));
-  if (authority.status === 'not_current_host') return notCurrentHost();
-  const outcome = authority.value;
   if (outcome.status === 'error') return error(outcome.code);
   return mapProjectionAwareSuccess(outcome.schedule, outcome.projection, outcome.calendar, 'cancelled');
 }
@@ -358,11 +329,9 @@ function mapProjectionAwareSuccess(
   };
 }
 
-function authorized<T>(context: AgentToolExecutionContext, action: () => Promise<T>) {
-  return runAsCurrentHostAuthority(context.task.assistantId, async () => {
-    throwIfAbortSignalAborted(context.abortSignal);
-    return action();
-  });
+async function runScheduleAction<T>(context: AgentToolExecutionContext, action: () => Promise<T>): Promise<T> {
+  throwIfAbortSignalAborted(context.abortSignal);
+  return action();
 }
 
 function idParameters() {
@@ -374,28 +343,19 @@ function idParameters() {
   } as const;
 }
 
-function notCurrentHost<T>(): AgentToolExecutionResult<T> {
-  return {
-    status: 'error',
-    code: 'NOT_CURRENT_HOST',
-    retryable: false,
-    modelContent: '当前 AI 已不再是主理 AI，不能访问或修改 AI Schedule。',
-  };
-}
-
 type ScheduleToolErrorCode = AIScheduleApplicationErrorCode | 'calendar_permission_required' | 'calendar_unavailable';
 
 function error<T>(code: ScheduleToolErrorCode): AgentToolExecutionResult<T> {
   const messages: Record<ScheduleToolErrorCode, string> = {
     calendar_permission_required: '缺少系统日历读写权限，本次没有创建或修改任何日程。请告知用户可在小程序 → 权限与后台运行 → 系统日历开启。用户拒绝或偏好仅内部提醒时，创建日程显式传 system_calendar=false；尊重已有偏好，不反复索要权限。已有系统事件改期或移除也需要此权限。',
     calendar_unavailable: '系统日历当前不可用，或没有支持到点提醒的可写日历，本次没有创建或修改任何日程。请告知用户；用户接受仅内部提醒时，创建日程显式传 system_calendar=false。',
-    companion_disabled: '主动伴随当前已关闭，不能新建、修改或执行 AI 日程；已有计划暂停保留。',
+    companion_disabled: 'AI 日程当前已关闭，不能新建、修改或执行；已有计划暂停保留。',
     not_found: '没有找到这条 AI 日程。',
-    not_owner: '这条 AI 日程不属于当前主理 AI。',
+    not_owner: '这条 AI 日程不属于当前 AI，或当前 AI 已不可用。',
     not_scheduled: '这条 AI 日程已进入不可修改的历史状态。',
     not_claimed: '这条 AI 日程当前未被 claim，不能 consume。',
     already_past: '这条日程的原 remindAt 已经到达，过去的时间事实不能再更新或取消。',
-    invalid_time: '时间必须是带 Z 或 UTC offset 的有效未来绝对时间；重复规则须使用合法 IANA 时区，第一期时间与规则一致且不晚于 until。调整续轮间隔时必须为 2 至 43200 分钟的整数。',
+    invalid_time: '时间必须是带 Z 或 UTC offset 的有效未来绝对时间；重复规则须使用合法 IANA 时区，第一期时间与规则一致且不晚于 until。',
     invalid_range: '查询范围必须至少 1 天、最多 3 个月，且分页参数必须有效。',
     invalid_source: '来源消息不存在、不属于当前会话，或不是可保存的 canonical user/assistant 消息。',
     invalid_content: '日程内容为空、超出长度上限或未提供修改；移除日历关联时，scope 必须为 schedule/series/all，schedule/series 需要有效 schedule_id，all 不传 schedule_id。',

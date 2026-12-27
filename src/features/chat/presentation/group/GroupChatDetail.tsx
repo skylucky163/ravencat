@@ -1,7 +1,7 @@
 /** 群聊详情页，协调群消息时间线、输入、召唤成员与群聊操作。 */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Animated, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -18,8 +18,8 @@ import ChatMessageList from '../messages/components/ChatMessageList';
 import ChatInputArea from '../messages/components/ChatInputArea';
 import ChatBackground from '../messages/components/ChatBackground';
 import { createChatDetailStyles } from '../messages/components/chatStyles';
-import { useTheme } from '@shared/theme';
-import { AIAvatar, showAppDialog } from '@shared/ui';
+import { getChatInteractionProfile, useTheme } from '@shared/theme';
+import { MentionCandidateList, showAppDialog } from '@shared/ui';
 import {
   getActiveGroupSpeechPlan,
   getGroupChat,
@@ -170,34 +170,6 @@ export default function GroupChatDetail({
       fontSize: 12,
       fontWeight: '600',
     },
-    mentionPanel: {
-      maxHeight: 218,
-      flexGrow: 0,
-      backgroundColor: theme.colors.background.app,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: theme.colors.border.light,
-    },
-    mentionPanelContent: {
-      paddingVertical: 6,
-    },
-    mentionItem: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      minHeight: 44,
-      paddingHorizontal: theme.spacing.md,
-      paddingVertical: 6,
-    },
-    mentionAvatar: {
-      marginRight: theme.spacing.sm,
-    },
-    mentionInfo: {
-      flex: 1,
-    },
-    mentionName: {
-      color: theme.colors.text.primary,
-      fontSize: 14,
-      fontWeight: '600',
-    },
   }), [theme]);
 
   function LoadingState() {
@@ -249,6 +221,7 @@ export default function GroupChatDetail({
     capturePhotoAttachment,
     selectDocumentAttachment,
     attachPastedText,
+    attachPastedTextFile,
     removeAttachment,
   } = useAttachmentDraft(sessionId);
   const previousSessionIdRef = useRef(sessionId);
@@ -377,7 +350,6 @@ export default function GroupChatDetail({
     systemPrompt: undefined,
     enableTools: false,
     manualReply: true,
-    allowMultipleBubbles: true,
     isHostAI: false,
     isBlocked: false,
   }), [group, groupDetails]);
@@ -419,24 +391,6 @@ export default function GroupChatDetail({
   );
 
   const activeMentionQuery = useMemo(() => getActiveMentionQuery(inputText), [inputText]);
-  const filteredMentionCandidates = useMemo(() => {
-    if (!activeMentionQuery) {
-      return [];
-    }
-
-    const query = activeMentionQuery.query.trim().toLowerCase();
-    return mentionCandidates.filter((candidate) => {
-      if (!query) {
-        return true;
-      }
-
-      return candidate.displayName.toLowerCase().includes(query);
-    });
-  }, [activeMentionQuery, mentionCandidates]);
-
-  const shouldShowMentionPanel = Boolean(
-    activeMentionQuery && filteredMentionCandidates.length > 0
-  );
 
   const isSummonDisabled = isInvoking || Boolean(activePlan && activePlan.status !== 'pending');
 
@@ -524,7 +478,7 @@ export default function GroupChatDetail({
     setIsInvoking(true);
     setIsTyping(true);
     try {
-      const result = await invokeGroupChat(sessionId);
+      const result = await invokeGroupChat(sessionId, getChatInteractionProfile(theme).enableAssistantMessageSegmentation);
       if (!result.success && result.error) {
         showAppDialog({ title: '召唤失败', message: result.error, tone: 'error' });
       }
@@ -537,7 +491,7 @@ export default function GroupChatDetail({
         console.error('[GroupChatDetail] 召唤后刷新失败:', error);
       });
     }
-  }, [isSummonDisabled, refreshGroupDetails, sessionId, inputText, readyAttachments.length, handleSend]);
+  }, [isSummonDisabled, refreshGroupDetails, sessionId, inputText, readyAttachments.length, handleSend, theme]);
 
   const handleSelectMentionCandidate = useCallback((candidate: GroupAssistantParticipant) => {
     const activeMention = getActiveMentionQuery(inputText);
@@ -672,33 +626,13 @@ export default function GroupChatDetail({
         </TouchableOpacity>
       </View>
 
-      {shouldShowMentionPanel ? (
-        <ScrollView
-          style={localStyles.mentionPanel}
-          contentContainerStyle={localStyles.mentionPanelContent}
-          keyboardShouldPersistTaps="handled"
-        >
-          {filteredMentionCandidates.map((candidate) => (
-            <TouchableOpacity
-              key={candidate.assistantId}
-              style={localStyles.mentionItem}
-              onPress={() => handleSelectMentionCandidate(candidate)}
-              activeOpacity={0.75}
-            >
-              <AIAvatar
-                name={candidate.displayName}
-                avatarUrl={candidate.avatar}
-                size="small"
-                style={localStyles.mentionAvatar}
-              />
-              <View style={localStyles.mentionInfo}>
-                <Text style={localStyles.mentionName} numberOfLines={1}>
-                  {candidate.displayName}
-                </Text>
-              </View>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
+      {activeMentionQuery ? (
+        <MentionCandidateList
+          candidates={mentionCandidates}
+          query={activeMentionQuery.query}
+          keyExtractor={candidate => candidate.assistantId}
+          onSelect={handleSelectMentionCandidate}
+        />
       ) : null}
 
       <ChatInputArea
@@ -717,6 +651,7 @@ export default function GroupChatDetail({
         onCameraPress={capturePhotoAttachment}
         onFilePress={selectDocumentAttachment}
         onAttachPastedText={attachPastedText}
+        onAttachPastedFile={attachPastedTextFile}
         onStickerPress={handleStickerPress}
         replyTo={replyTo}
         onCancelReply={handleCancelReply}

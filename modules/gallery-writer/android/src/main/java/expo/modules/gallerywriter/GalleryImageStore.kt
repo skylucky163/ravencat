@@ -12,9 +12,10 @@ import java.io.IOException
 class GalleryWriteFailure(val code: String, message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /** 取消与公开发布共享锁，不能在取消之后提交半成品。 */
-class GalleryWriteRequest {
+class GalleryWriteRequest(private val allowInBackground: Boolean = false) {
   private var cancelled = false
   @Synchronized fun cancel() { cancelled = true }
+  fun onActivityBackground() { if (!allowInBackground) cancel() }
   @Synchronized fun checkActive() {
     if (cancelled) throw GalleryWriteFailure("GALLERY_INTERRUPTED", "图片保存已中断")
   }

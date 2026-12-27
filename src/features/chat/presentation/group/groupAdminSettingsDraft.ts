@@ -51,7 +51,7 @@ export function parseGroupAdminSettingsDraft(draft: GroupAdminSettingsDraft, cha
       }
       patch.contextMessageCount = value;
     } else if (key === 'selectedModel') {
-      if (!draft[key].trim()) { errors[key] = '请选择管理员模型；这次修改尚未保存。'; continue; }
+      if (!draft[key].trim()) { errors[key] = '请填写或选择管理员模型。'; continue; }
       patch.model = draft[key].trim();
     } else {
       patch[key] = draft[key].trim() || null;

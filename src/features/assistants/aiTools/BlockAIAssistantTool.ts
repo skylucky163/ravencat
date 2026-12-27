@@ -28,7 +28,7 @@ interface ToolResult {
  */
 export const definition = {
   name: 'blockAIAssistant',
-  description: '将指定AI助手暂时拉黑',
+  description: '把一位 AI 暂时拉黑一段时间。',
   parameters: {
     type: 'object',
     properties: {

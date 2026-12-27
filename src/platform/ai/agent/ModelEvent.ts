@@ -1,6 +1,6 @@
 /** 定义 Provider 无关的单轮模型事件、工具调用和历史片段。 */
 import type { ModelImageInput } from '@shared/aiTools';
-import type { OpenAIReasoningReplay } from '../types';
+import type { OpenAIAssistantPayload, OpenAIReasoningReplay } from '../types';
 
 export type ModelFinishReason =
   | 'stop'
@@ -75,6 +75,7 @@ export type ModelEvent =
 export type ModelEventSink = (event: ModelEvent) => void | Promise<void>;
 
 export interface ModelTurnResult {
+  rawAssistantMessage?: OpenAIAssistantPayload;
   historyItems: ModelHistoryItem[];
   assistantText: string;
   reasoningText: string;

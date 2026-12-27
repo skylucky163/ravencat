@@ -9,6 +9,31 @@
  * （isSpeechTaskCommitEligible）最终裁决，不得以 abort 代替 fence。
  */
 
+import type { DatabaseTransactionExecutor } from '@platform/persistence';
+
+export type SealGroupSpeech = (transaction: DatabaseTransactionExecutor) => Promise<void>;
+export type PrepareInterruption = () => {
+  seal: Promise<SealGroupSpeech | undefined>;
+  resume: () => void;
+} | undefined;
+
+// 同一群只有当前发言成员的流式正文需要封存。旧任务退场不能注销新一轮的读取器。
+const streamByGroup = new Map<string, PrepareInterruption>();
+
+export async function withGroupSpeechInterruption<T>(
+  groupId: string,
+  write: (seal?: SealGroupSpeech) => Promise<T>,
+): Promise<T> {
+  const interruption = streamByGroup.get(groupId)?.();
+  if (!interruption) return write();
+  try {
+    return await write(await interruption.seal);
+  } catch (error) {
+    interruption.resume();
+    throw error;
+  }
+}
+
 const controllersByPlanId = new Map<string, Set<AbortController>>();
 const invocationCountsByGroupId = new Map<string, number>();
 const controllersByTaskId = new Map<string, AbortController>();
@@ -32,7 +57,9 @@ export function registerGroupSpeechAbort(
   planId: string,
   controller: AbortController,
   taskId?: string,
+  stream?: { groupId: string; prepare: PrepareInterruption },
 ): () => void {
+  if (stream) streamByGroup.set(stream.groupId, stream.prepare);
   if (taskId) controllersByTaskId.set(taskId, controller);
   let controllers = controllersByPlanId.get(planId);
   if (!controllers) {
@@ -41,6 +68,7 @@ export function registerGroupSpeechAbort(
   }
   controllers.add(controller);
   return () => {
+    if (stream && streamByGroup.get(stream.groupId) === stream.prepare) streamByGroup.delete(stream.groupId);
     if (taskId) controllersByTaskId.delete(taskId);
     controllers.delete(controller);
     if (controllers.size === 0) {

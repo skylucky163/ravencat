@@ -17,6 +17,13 @@ class ModalWindowView(context: Context, appContext: AppContext) : ExpoView(conte
   private var committedSize: Pair<Int, Int>? = null
   private val windowLayoutListener = ViewTreeObserver.OnGlobalLayoutListener { updateBoundary() }
 
+  // Fabric 负责测量和摆放子视图。继承的 LinearLayout 布局会在键盘避让时把表单压到零宽，清除输入焦点。
+  override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+    setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
+  }
+
+  override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) = Unit
+
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     val root = rootView

@@ -483,7 +483,6 @@ for (const forbidden of [
   'upsertTogetherListeningTimelineEntry',
   'messageRepository',
   'requestProactiveChatReply',
-  'scheduleSelfWake',
   'runHostAgent',
   'ProcessAIReply',
   'appendExternalAssistantMessage',

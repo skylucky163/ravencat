@@ -92,12 +92,14 @@ export const MOMENT_SOCIAL_INBOX_DELIVERIES_SCHEMA = `
   CREATE TABLE IF NOT EXISTS moment_social_inbox_deliveries (
     delivery_seq INTEGER PRIMARY KEY AUTOINCREMENT,
     delivery_id TEXT NOT NULL UNIQUE,
-    recipient_agent_id TEXT NOT NULL,
+    -- NULL 为本机用户，用户提醒只保留到打开消息页。
+    recipient_agent_id TEXT,
     event_type TEXT NOT NULL CHECK (event_type IN (
       'moment_published',
       'comment_on_your_moment',
       'like_on_your_moment',
-      'reply_to_your_comment'
+      'reply_to_your_comment',
+      'mentioned_in_comment'
     )),
     source_moment_id TEXT NOT NULL,
     source_comment_id TEXT,
@@ -107,6 +109,9 @@ export const MOMENT_SOCIAL_INBOX_DELIVERIES_SCHEMA = `
     actor_name_snapshot TEXT NOT NULL,
     created_at TEXT NOT NULL,
     read_at TEXT,
+    mention_state TEXT CHECK (mention_state IN ('pending', 'running', 'failed')),
+    mention_attempt INTEGER NOT NULL DEFAULT 0,
+    mention_expires_at INTEGER,
     FOREIGN KEY (source_moment_id) REFERENCES moments(id) ON DELETE CASCADE,
     FOREIGN KEY (source_comment_id) REFERENCES moment_comments(id) ON DELETE CASCADE,
     FOREIGN KEY (target_comment_id) REFERENCES moment_comments(id) ON DELETE CASCADE
@@ -195,4 +200,13 @@ export async function migrateMomentAnalysisErrorMessage(db: DatabaseWriteExecuto
   if (!columns.some(column => column.name === 'analysis_error_message')) {
     await db.execAsync('ALTER TABLE moment_media ADD COLUMN analysis_error_message TEXT;');
   }
+}
+
+/** 保留既有 AI 未读和顺序，不为升级前的历史互动补发用户提醒。 */
+export async function migrateMomentInbox(db: DatabaseWriteExecutor) {
+  const columns = 'delivery_seq, delivery_id, recipient_agent_id, event_type, source_moment_id, source_comment_id, target_comment_id, actor_type, actor_id, actor_name_snapshot, created_at, read_at';
+  await db.execAsync(`ALTER TABLE moment_social_inbox_deliveries RENAME TO previous_moment_inbox;
+    ${MOMENT_SOCIAL_INBOX_DELIVERIES_SCHEMA}
+    INSERT INTO moment_social_inbox_deliveries (${columns}) SELECT ${columns} FROM previous_moment_inbox;
+    DROP TABLE previous_moment_inbox;`);
 }

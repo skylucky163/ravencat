@@ -97,7 +97,10 @@ const assembly = loadTypeScriptModule(assemblyPath, {
     }],
   },
   './ToolPackageExposure': {
-    registerToolPackagesForHostRun: ({ registry, allowedToolNames, bindings, directToolNames }) => {
+    registerToolPackagesForHostRun: (input) => {
+      const { registry, allowedToolNames, bindings, directToolNames } = input;
+      assert.deepEqual(Object.keys(input).sort(), ['allowedToolNames', 'bindings', 'directToolNames', 'registry'],
+        'Host 不再接受或恢复跨轮工具包展开状态');
       registeredDirectToolNames = directToolNames;
       assert.equal(registry.registryId, registryCreations);
       assert.equal(bindings[0].tool.registryId, registry.registryId);
@@ -106,6 +109,9 @@ const assembly = loadTypeScriptModule(assemblyPath, {
       return {
         packageToolNames: selected,
         visibleToolNames: () => [],
+        resolveDeferredToolPackage: (toolName) => selected.includes(toolName)
+          ? { packageId: 'packageA', loaderToolName: 'open_tool_package' }
+          : undefined,
         instructions: () => ({ catalog: '固定工具目录' }),
         metaToolNames: selected.length > 0
           ? ['open_tool_package']
@@ -149,7 +155,8 @@ function createSyntheticRequest(runId, goal = 'success') {
   };
 }
 
-await assembly.runHostAgent(createSyntheticRequest('success'));
+const completed = await assembly.runHostAgent(createSyntheticRequest('success'));
+assert.equal(Object.hasOwn(completed, 'usedToolPackageIds'), false, 'Host 结果不再携带跨轮工具包状态');
 assert.deepEqual(registeredDirectToolNames, ['package_child'], 'Host 必须读取本次 AI 的特批偏好');
 assert.deepEqual(registeredAllowedNames, ['built_in', 'package_child', 'mcp.server.lookup']);
 assert.deepEqual(registeredPackageAllowedNames, ['built_in', 'package_child', 'mcp.server.lookup']);
@@ -165,6 +172,11 @@ assert.deepEqual(
   'Host 保留内置授权，工具包仅收窄暴露，MCP 仍走固定 meta-tools',
 );
 assert.deepEqual(capturedRuntimeRequest.resolveVisibleToolNames(), ['built_in', 'open_tool_package', 'mcp_list_tools', 'mcp_call_tool']);
+assert.deepEqual(
+  capturedRuntimeRequest.resolveDeferredToolPackage('package_child'),
+  { packageId: 'packageA', loaderToolName: 'open_tool_package' },
+);
+assert.equal(capturedRuntimeRequest.resolveDeferredToolPackage('unauthorized'), undefined);
 assert.deepEqual(capturedModelInstructions, { catalog: '固定工具目录' });
 assert.equal(disposeCount, 1, '成功后必须释放 MCP lifecycle');
 
@@ -237,4 +249,13 @@ await assert.rejects(assembly.cancelActiveHostAgentRunsForReset(), error => erro
 await observedFailure;
 disposeFailure = null;
 assembly.resumeHostAgentRunsAfterReset();
+const mailRequest = createSyntheticRequest('mail-reply');
+await assembly.runHostAgent({ ...mailRequest, task: { ...mailRequest.task, source: 'mail' } });
+assert.deepEqual(registeredDirectToolNames, [], '邮箱里的内置工具统一按需拆包，单聊星标不提前暴露 schema');
+assert.deepEqual(capturedRuntimeRequest.resolveVisibleToolNames(), ['built_in', 'open_tool_package', 'mcp_list_tools', 'mcp_call_tool']);
+assert.deepEqual(
+  capturedRuntimeRequest.resolveDeferredToolPackage('package_child'),
+  { packageId: 'packageA', loaderToolName: 'open_tool_package' },
+);
+assert.equal(capturedRuntimeRequest.resolveDeferredToolPackage('unauthorized'), undefined);
 console.log('Host Agent Run assembly 的 Feature 边界、Package/MCP 冻结及 lifecycle 已验证。');

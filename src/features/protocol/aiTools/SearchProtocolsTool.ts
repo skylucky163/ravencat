@@ -28,7 +28,7 @@ interface SearchProtocolsResult {
  */
 export const definition = {
   name: 'searchProtocols',
-  description: '按关键词查找协议空间条目及 ID；正文已自动注入。',
+  description: '按关键词找到一条约定和它的 ID。',
   parameters: {
     type: 'object',
     properties: {

@@ -1,4 +1,4 @@
-/** AI 只负责请求“发送一条语音”；媒体事实由 Chat T3 在回合 fence 内提交。 */
+/** 工具只准备语音，消息与媒体引用由 Chat 在当前回合 fence 内提交。 */
 import { MEDIA_ASSET_STORAGE_BACKEND, prepareMediaAssetBatch } from '@features/media';
 import { synthesizeTextToSpeech, resolveTextToSpeechModel, readSpeechMetadata, getSpeechParameters, getSpeechTextGuidance, prepareSpeechText, type ResolvedSpeechModel, type SpeechDelivery } from '@features/speech';
 import { readLocalAudioMetadata, temporarySpeechAudioStore } from '@platform/device';
@@ -19,8 +19,8 @@ export interface VoiceMessageSendIntent {
 export const sendVoiceMessageDefinition = {
   name: 'send_voice_message',
   description: [
-    '把完整自然语言作为一条真实语音消息发送到当前单聊或群聊。一次调用只发送一条；需要连续多条时可多次调用。',
-    '失败会返回错误供你处理。',
+    '让对方听见你的声音。语气、停顿、笑意和情绪都可以随着声音传达。',
+    '每次发送一条语音消息；想连着说几句，就多调用几次。',
   ].join(''),
   parameters: {
     type: 'object',
@@ -95,7 +95,7 @@ export async function sendVoiceMessage(
       status: 'success',
       data: intent,
       metadata: { fulfillsUserVisibleOutput: true, completionIntent: input.on_success },
-      modelContent: '语音消息已准备，等待与本轮 Chat 回复一起提交。不要重复输出相同正文。',
+      modelContent: '语音消息已准备，由 Chat 按当前回合策略提交与交付。无需重复发送或补充“已发送”。',
     };
   } catch (error) {
     if (context.abortSignal.aborted) throw error;
@@ -123,7 +123,7 @@ export async function createConfiguredVoiceMessageTool(assistantId: string) {
     properties.text = {
       ...properties.text,
       description: [
-        '本工具的 text 参数仅用于工具调用后的语音合成。未调用工具则不可用。',
+        '这里写你真正要说出口的话，只有调用本工具时才会被读成语音。',
         getSpeechTextGuidance(metadata.provider, modelSnapshot.model),
       ].join('\n'),
     };
@@ -139,7 +139,7 @@ export async function createConfiguredVoiceMessageTool(assistantId: string) {
     }
   }
   const definition = { ...sendVoiceMessageDefinition,
-    description: `${sendVoiceMessageDefinition.description}可根据当前情境主动使用本工具字段说明中支持的表达参数或句内标记，让工具调用产生的语音自然地表现情绪。`,
+    description: `${sendVoiceMessageDefinition.description}想让声音更贴近此刻的心情，可以按参数说明用上支持的表达方式或句内标记。`,
     parameters: { ...sendVoiceMessageDefinition.parameters, properties },
   };
   return { ...SendVoiceMessageTool, definition, execute: (input: { text?: string; on_success: 'finish' | 'continue' } & SpeechDelivery, context: AgentToolExecutionContext) => sendVoiceMessage(input, context, modelSnapshot) };

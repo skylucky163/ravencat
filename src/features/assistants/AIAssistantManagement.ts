@@ -4,6 +4,8 @@ import type {
   AIAssistantSettingsUpdate,
   AssistantNicknameChange,
   AIModelSettingsUpdate,
+  ThinkingPolicyChange,
+  ThinkingPolicyTarget,
   AIAssistantSummary,
 } from './domain/AssistantRepository';
 import {
@@ -37,10 +39,8 @@ export interface AssistantRuntimeGateway {
     lastTime?: string | null;
   }>;
   onHostRelationshipChanged(aiId: string, change: 'appointed' | 'revoked', occurredAt: string): Promise<void>;
-  onHostRelationshipRemoved(
-    aiId: string,
-    reason: 'revoked' | 'deleted'
-  ): Promise<void>;
+  /** AI 离开有效身份池后，由 Host 组合对应业务的提交后清理。 */
+  onAssistantUnavailable(aiId: string): Promise<void>;
 }
 
 let assistantRuntimeGateway: AssistantRuntimeGateway | null = null;
@@ -90,8 +90,10 @@ export async function deleteAIAssistant(aiId: string): Promise<boolean> {
     if (!result) return false;
     if (result.wasHost) emitHostAppointmentChanged();
     emitAssistantLifecycleChanged(aiId, 'recycled');
-    await Promise.all([result.afterCommit(), result.wasHost
-      ? requireAssistantRuntimeGateway().onHostRelationshipRemoved(aiId, 'deleted') : Promise.resolve()]);
+    await Promise.all([
+      result.afterCommit(),
+      requireAssistantRuntimeGateway().onAssistantUnavailable(aiId),
+    ]);
     return true;
   });
 }
@@ -153,6 +155,14 @@ export async function createAIAssistant(aiAssistant: AIProfile): Promise<void> {
     await releaseMediaAssetCandidates(mediaAssetCandidates);
     throw error;
   }
+  if (insertedAI.serviceConfigId && aiAssistant.thinkingPolicy?.supportedParameters) {
+    await notifyAssistantServiceConnectionsChanged(insertedAI.serviceConfigId);
+  } else emitAIAssistantUpdated(insertedAI);
+}
+
+export async function updateAssistantThinkingPolicy(aiId: string, target: ThinkingPolicyTarget, change: ThinkingPolicyChange) {
+  const affected = await aiAssistantRepository.updateThinkingPolicy(aiId, target, change);
+  for (const assistant of affected) emitAIAssistantUpdated(assistant);
 }
 
 export async function updateAIModelSettings(aiId: string, settings: AIModelSettingsUpdate): Promise<AIProfile> {
@@ -373,10 +383,7 @@ export async function revokeHostAIAssistant(aiId: string): Promise<boolean> {
     if (revoked && assistant?.isHostAI) {
       emitHostAppointmentChanged();
       const gateway = requireAssistantRuntimeGateway();
-      await Promise.all([
-        gateway.onHostRelationshipChanged(aiId, 'revoked', new Date().toISOString()),
-        gateway.onHostRelationshipRemoved(aiId, 'revoked'),
-      ]);
+      await gateway.onHostRelationshipChanged(aiId, 'revoked', new Date().toISOString());
     }
     return revoked;
   });

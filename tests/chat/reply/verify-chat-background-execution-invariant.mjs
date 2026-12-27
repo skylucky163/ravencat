@@ -96,10 +96,13 @@ const transpiledSendUserMessageSource = ts.transpileModule(sendUserMessageSource
 }).outputText;
 const mediaUrl = transpileToModuleUrl(`
   export const MEDIA_ASSET_STORAGE_BACKEND = { persistentMedia: 'persistent-media' };
+  export async function prepareMediaAssetSource() { throw new Error('此场景不打开图片选择器'); }
   export async function prepareMediaAssetBatch() { throw new Error('此后台契约场景没有媒体准备'); }
 `);
 const mimeUrl = transpileToModuleUrl(read('src/features/chat/messages/application/ChatAttachmentMime.ts'));
+const draftUrl = transpileToModuleUrl(read('src/features/chat/messages/application/ChatAttachmentDraftFiles.ts'));
 const prepareUrl = transpileToModuleUrl(read('src/features/chat/messages/application/PrepareChatAttachments.ts')
+  .replace("from './ChatAttachmentDraftFiles'", `from '${draftUrl}'`)
   .replace(/from ['"]@features\/media['"]/g, `from '${mediaUrl}'`)
   .replace(/from ['"]\.\/ChatAttachmentMime['"]/g, `from '${mimeUrl}'`));
 const stubbedSendUserMessageSource = transpiledSendUserMessageSource

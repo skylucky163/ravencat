@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS chat_summary_segments (
   context_sequence INTEGER,
   from_cursor TEXT,
   to_cursor TEXT,
+  source_call_ids_json TEXT,
   message_count INTEGER NOT NULL DEFAULT 0,
   batch_size INTEGER,
   source_start_at TEXT,
@@ -158,6 +159,10 @@ export async function migrateChatSummaryModels(db: DatabaseWriteExecutor): Promi
     timeout_seconds INTEGER NOT NULL DEFAULT 300, max_output_tokens INTEGER);`);
   await addColumnIfMissing(db, 'chat_summary_request_settings', 'model_config_id', 'TEXT');
   await addColumnIfMissing(db, 'chat_summary_request_settings', 'group_trigger_count', 'INTEGER NOT NULL DEFAULT 40');
+}
+/** 一级摘要通话来源为旧版本留 NULL，不猜测历史归属。 */
+export async function migrateChatSummaryCallSources(db: DatabaseWriteExecutor): Promise<void> {
+  await addColumnIfMissing(db, 'chat_summary_segments', 'source_call_ids_json', 'TEXT');
 }
 /** 归纳标记是处理进度，不是外键：用户删除二级正文后，不能自动补回或重新注入其原摘要。 */
 export async function migrateSecondaryChatSummary(db: DatabaseWriteExecutor): Promise<void> {

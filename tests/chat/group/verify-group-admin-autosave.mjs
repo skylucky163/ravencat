@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { mock } from 'node:test';
 import ts from 'typescript';
+import React from 'react';
+import { act, create } from 'react-test-renderer';
 
 
 function load(file, dependencies = {}) {
@@ -87,6 +89,7 @@ try {
     let editor; let save; let stateIndex = 0; const state = []; const writes = []; let revealed; let returned = 0; let tested = 0; let testOptions;
     const react = {
       useCallback: (callback) => callback, useMemo: (factory) => factory(),
+      useRef: current => ({ current }), useLayoutEffect() {},
       useState: (initialValue) => {
         const index = stateIndex++;
         if (!(index in state)) state[index] = initialValue;
@@ -105,7 +108,7 @@ try {
       },
       '@shared/ui/useAutoSaveFeedback': { useAutoSaveFeedback: () => ({ setBlocked() {}, revealErrors: (errors) => { revealed = errors; } }) },
       '@features/assistants': {
-        runConnectionTestByConfig: async ({ requestOptions }) => { tested++; testOptions = requestOptions; return { success: true, errorInfo: null }; },
+        runConnectionTestByConfig: async (request) => { tested++; testOptions = request; return { success: true, errorInfo: null }; },
         fetchModelsWithConfig: async () => ({ models: [], errorInfo: null }),
       },
     });
@@ -124,18 +127,20 @@ try {
     render().handleMaxTokensChange('');
     assert.equal(render().temperature, null);
     assert.equal(render().topP, null);
+    render().handleModelChange(' manual-admin ');
     await render().handleTestConnection();
     assert.equal(tested, 1);
-    assert.equal(testOptions.temperature, null);
-    assert.equal(testOptions.topP, null);
-    assert.equal(testOptions.maxTokens, null);
+    assert.equal(testOptions.selectedModel, 'manual-admin');
+    assert.equal(testOptions.requestOptions.temperature, null);
+    assert.equal(testOptions.requestOptions.topP, null);
+    assert.equal(testOptions.requestOptions.maxTokens, null);
     render().handleMaxTokensChange('300');
     render().setMaxTokensField('max_completion_tokens');
     await tick();
     assert.deepEqual(writes.at(-1), { maxTokensField: 'max_completion_tokens' });
     await render().handleTestConnection();
-    assert.equal(testOptions.maxTokensField, 'max_completion_tokens');
-    assert.equal(testOptions.maxTokens, 300);
+    assert.equal(testOptions.requestOptions.maxTokensField, 'max_completion_tokens');
+    assert.equal(testOptions.requestOptions.maxTokens, 300);
     await render().back(); assert.equal(returned, 1);
   }
   // 数字区域把错误显示在输入下方，保留错误文本且边框变红。
@@ -208,4 +213,48 @@ try {
     assert.ok(nodes.every((node) => !node.children.includes('2000') && !node.children.includes('服务商默认')));
   }
 } finally { mock.timers.reset(); }
+
+// 新建群聊可以使用目录之外的模型，只有当前模型测试成功才提交。
+{
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const connectionTests = [];
+  const creations = [];
+  const { default: CreateGroup } = load('src/features/chat/presentation/group/CreateGroup.tsx', {
+    react: { ...React, default: React }, 'react-native': { View: 'View', Text: 'Text', ScrollView: 'ScrollView',
+      TouchableOpacity: 'TouchableOpacity', Keyboard: { dismiss() {} } },
+    'react-native-safe-area-context': { SafeAreaView: 'SafeArea' }, '@expo/vector-icons': { Ionicons: 'Icon' },
+    '@shared/ui/NavigationHeader': { default: 'Header' },
+    '@shared/ui': { KeyboardAvoidingContainer: 'Keyboard', Button: 'Button', InputField: 'InputField', GroupAvatar: 'GroupAvatar',
+      ModelPickerField: 'ModelField', ModelPickerModal: 'Picker', showAppDialog() {} },
+    '@shared/theme': { ThemedSurface: 'Surface', useTheme: () => ({ colors: { brand: {} } }), useThemedStyles: () => ({}) },
+    '@shared/ui/commonStyles': { createCommonStyles: () => ({}) }, './CreateGroup.styles': { createStyles() {} },
+    '../../group/application': { createGroupChat: async input => { creations.push(input); return { group: {} }; } },
+    '@features/assistants': { ServiceConnectionPicker: 'ServicePicker', TestConnectionButton: 'TestButton',
+      fetchModelsWithConfig: async () => ({ models: [], errorInfo: null }),
+      runConnectionTestByConfig: input => { const pending = deferred(); connectionTests.push({ input, ...pending }); return pending.promise; } },
+    '@platform/device/DeviceMediaService': { PERSISTENT_IMAGE_CATEGORY: { groupAvatar: 'group' },
+      usePersistentAvatarDraft: () => ({ commitAvatar: save => save(null, null) }) },
+  });
+  let page;
+  await act(async () => { page = create(React.createElement(CreateGroup, { aiList: [] })); });
+  const model = () => page.root.findByType('ModelField');
+  const test = () => page.root.findByType('TestButton');
+  const save = () => page.root.findByType('Header').props.rightButton.props.onPress();
+  await act(async () => page.root.findByType('ServicePicker').props.onFill({ id: 'service', baseUrl: 'https://group.invalid/v1', apiKey: 'fixture' }));
+  await act(async () => model().props.onPress());
+  await act(async () => model().props.onChangeText(' first-model '));
+  await act(async () => { void test().props.onPress(); });
+  assert.equal(connectionTests[0].input.selectedModel, 'first-model');
+  await act(async () => model().props.onChangeText(' second-model '));
+  await act(async () => connectionTests[0].resolve({ success: true }));
+  assert.equal(test().props.testResult, null, '旧模型的成功不能成为新模型的创建资格');
+  await act(async () => save());
+  assert.deepEqual(creations, []);
+  await act(async () => { void test().props.onPress(); });
+  await act(async () => connectionTests[1].resolve({ success: true }));
+  await act(async () => save());
+  assert.equal(creations.length, 1);
+  assert.equal(creations[0].admin.model.trim(), connectionTests[1].input.selectedModel);
+  await act(async () => page.unmount());
+}
 console.log('管理员自动保存：无效数值红字与红框、增量提交、迟到确认、测试连接和离开拦截验证通过。');

@@ -113,6 +113,8 @@ export function formatSocialInboxSummary(summary: MomentSocialInboxSummary): str
         return `【${actor} 评论了你的时刻（评论时间: ${time}，momentId: ${entry.momentId}，commentId: ${entry.commentId}）】`;
       case 'reply_to_your_comment':
         return `【${actor} 回复了你的一条评论（回复时间: ${time}，momentId: ${entry.momentId}，commentId: ${entry.commentId}）】`;
+      case 'mentioned_in_comment':
+        return `【${actor} 在评论中 @ 了你（${time}，momentId: ${entry.momentId}，commentId: ${entry.commentId}）】`;
       case 'like_on_your_moment': {
         const names = entry.actorNames.join('、');
         const actors = entry.eventCount === 1

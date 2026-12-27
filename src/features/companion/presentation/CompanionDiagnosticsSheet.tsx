@@ -23,12 +23,12 @@ export function CompanionDiagnosticsSheet({ onClose }: { onClose: () => void }) 
       const nextReport = buildCompanionDiagnosticsReport(health, diagnostics, new Date());
       if (active) setReport(nextReport);
     }).catch((cause: unknown) => {
-      if (active) setError(cause instanceof Error ? cause.message : '无法读取日程运行诊断。');
+      if (active) setError(cause instanceof Error ? cause.message : '无法读取日程与思念运行诊断。');
     }).finally(() => { if (active) setBusy(false); });
     return () => { active = false; };
   }, [revision]);
 
-  return <ModalSheet visible onClose={onClose} title="日程运行诊断">
+  return <ModalSheet visible onClose={onClose} title="日程与思念运行诊断">
     <View style={styles.actions}>
       <Button title="刷新" variant="secondary" disabled={busy} onPress={() => {
         setBusy(true); setError(null); setReport(null); setCopied(false); setRevision(value => value + 1);

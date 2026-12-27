@@ -6,7 +6,7 @@ export const ReadCallHistoryTool = {
   name: 'read_call_history',
   definition: {
     name: 'read_call_history',
-    description: '按通话ID读取自己与用户的一通已归档通话。按时间每页20项，含双方发言及已保存的截图引用。nextOffset 非空时传回 offset 继续读，查看截图用 view_image。',
+    description: '回想之前的一通电话：按时间读回双方说过的话和当时留下的截图。还没读完就把 nextOffset 传回 offset 接着读，想看截图用 view_image。',
     parameters: { type: 'object', properties: {
       callId: { type: 'string', minLength: 1, description: '历史中的通话ID' },
       offset: { type: 'integer', minimum: 0, description: '上页返回的 nextOffset，首次省略' },

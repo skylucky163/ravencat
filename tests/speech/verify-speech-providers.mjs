@@ -22,7 +22,9 @@ function load(file, dependencies = {}) {
 const speechRoot = 'src/features/speech/';
 const catalog = load(`${speechRoot}application/SpeechProviderCatalog.ts`);
 const speechText = load(`${speechRoot}application/SpeechText.ts`);
-const callPrompts = load('src/features/calls/application/CallPromptBlocks.ts');
+const callPrompts = load('src/features/calls/application/CallPromptBlocks.ts', {
+  '@shared/prompt': load('src/shared/prompt/assistantPersona.ts'),
+});
 const callStreams = load('src/features/calls/application/runtime/CallSpeechSentenceStream.ts', {
   '@features/speech': { ...speechText, ...catalog }, '../CallPromptBlocks': callPrompts,
 });
@@ -30,7 +32,7 @@ const draftModule = load('src/features/assistants/presentation/auxiliaryModels/s
 const encoding = load(`${speechRoot}infrastructure/speechAudioEncoding.ts`);
 const ai = { normalizeAIBaseURL: (url) => url.replace(/\/$/, ''), ...load('src/platform/ai/errorMapping.ts') };
 const recognitionErrors = load(`${speechRoot}application/SpeechRecognitionErrors.ts`);
-const httpErrors = load(`${speechRoot}infrastructure/SpeechHttpError.ts`);
+const httpErrors = load(`${speechRoot}infrastructure/SpeechHttpError.ts`, { '@platform/ai': ai });
 const openai = load(`${speechRoot}infrastructure/OpenAISpeechClient.ts`, { '@platform/ai': ai, './speechAudioEncoding': encoding, './SpeechHttpError': httpErrors });
 const minimax = load(`${speechRoot}infrastructure/MiniMaxSpeechClient.ts`, { '@platform/ai': ai, './SpeechHttpError': httpErrors });
 const eleven = load(`${speechRoot}infrastructure/ElevenLabsSpeechClient.ts`, { './speechAudioEncoding': encoding, './SpeechHttpError': httpErrors });
@@ -94,10 +96,10 @@ try {
   try {
     for (const status of [401, 402, 429]) {
       globalThis.fetch = async () => new Response(JSON.stringify({ status, message: 'Fish 请求失败' }), { status });
-      await assert.rejects(synthesize('fishAudio', 's2-pro', { voiceId: 'fish-voice' }), new RegExp(`Fish Audio HTTP ${status}: Fish 请求失败`));
+      await assert.rejects(synthesize('fishAudio', 's2-pro', { voiceId: 'fish-voice' }), new RegExp(`Fish Audio请求失败：.*HTTP ${status}`));
     }
     globalThis.fetch = async () => new Response('upstream unavailable', { status: 503, statusText: 'Service Unavailable' });
-    await assert.rejects(synthesize('fishAudio', 's2-pro', { voiceId: 'fish-voice' }), /Fish Audio HTTP 503: Service Unavailable/);
+    await assert.rejects(synthesize('fishAudio', 's2-pro', { voiceId: 'fish-voice' }), /Fish Audio请求失败：.*HTTP 503/);
     globalThis.fetch = async () => new Response(new Uint8Array());
     await assert.rejects(synthesize('fishAudio', 's2-pro', { voiceId: 'fish-voice' }), /空音频/);
     globalThis.fetch = async (_url, { signal }) => { signal.throwIfAborted(); assert.fail('已取消的请求不能完成'); };
@@ -130,22 +132,23 @@ try {
       };
       const body = JSON.stringify({ status: 404, message: `Voice not found: ${diagnosticKey}`, reason: 'reference_id missing', request_id: 'fish-request-123' });
       diagnosticMessage = await failWith(body);
-      assert.match(diagnosticMessage, /HTTP 404: Voice not found: \[REDACTED\]/);
-      assert.match(diagnosticMessage, /响应正文：\n/);
-      assert.match(diagnosticMessage, /reference_id missing/);
-      assert.match(diagnosticMessage, /fish-request-123/);
+      assert.match(diagnosticMessage, /HTTP 404/);
+      assert.ok(!diagnosticMessage.includes('响应正文'), '面向用户错误不再拼接原始响应正文');
+      assert.ok(!diagnosticMessage.includes('reference_id missing'), '面向用户错误不暴露原始 JSON 字段');
+      assert.ok(!diagnosticMessage.includes('fish-request-123'), '面向用户错误不暴露原始 request_id');
       const nested = await failWith(JSON.stringify({ error: { message: 'Nested voice error' }, message: 'General error' }));
-      assert.match(nested.split('\n')[0], /HTTP 404: Nested voice error/);
-      const malformedNested = await failWith(JSON.stringify({ error: null, message: 'Top-level error' }));
-      assert.match(malformedNested.split('\n')[0], /HTTP 404: Top-level error/);
-      const plain = await failWith(`Proxy cannot find route; token=${encodeURIComponent(diagnosticKey)}`);
-      assert.match(plain, /Proxy cannot find route; token=\[REDACTED\]/);
+      assert.match(nested, /HTTP 404/);
+      assert.ok(!nested.includes('Nested voice error'));
       const html = await failWith('<html><body>Unknown endpoint</body></html>');
-      assert.match(html, /<html><body>Unknown endpoint<\/body><\/html>/);
+      assert.match(html, /HTTP 404/);
+      assert.ok(!html.includes('<html>'), '面向用户错误不得暴露 HTML 正文');
       const empty = await failWith('', diagnosticKey);
-      assert.match(empty, /HTTP 404: \[REDACTED\]$/);
-      for (const value of ['null', '[]', '42', '{malformed'])
-        assert.ok((await failWith(value)).includes(`响应正文：\n${value}`));
+      assert.match(empty, /HTTP 404/);
+      for (const value of ['null', '[]', '42', '{malformed']) {
+        const msg = await failWith(value);
+        assert.match(msg, /HTTP 404/);
+        assert.ok(!msg.includes('响应正文'));
+      }
     }
   } finally { globalThis.fetch = beforeFishErrors; }
 
@@ -321,7 +324,9 @@ try {
   assert.equal((await assets.getAuxiliaryModelSelection({ modelConfigId: 'eleven', capabilityKind: 'tts' })).status, 'unavailable');
 
   // 官方目录使用各自的鉴权及分页，不把实时 STT 指向文件转写接口。
-  const discovery = load(`${speechRoot}infrastructure/SpeechProviderOptions.ts`, { '../application/SpeechProviderCatalog': catalog });
+  const discovery = load(`${speechRoot}infrastructure/SpeechProviderOptions.ts`, {
+    '../application/SpeechProviderCatalog': catalog, '@platform/ai': { fetchModelList: assert.fail },
+  });
   const directoryCalls = [];
   globalThis.fetch = async (url, options) => {
     directoryCalls.push({ url, options });
@@ -511,7 +516,10 @@ try {
     }, module, module.exports);
     return module.exports;
   }
-  runtimeBoundaries['@platform/ai'] = loadRuntime('src/platform/ai/agent/AgentModelGateway.ts');
+  runtimeBoundaries['@platform/ai'] = {
+    ...loadRuntime('src/platform/ai/agent/AgentModelGateway.ts'),
+    aiHttpDiagnostics: { attachProtocolRejection: async () => {} },
+  };
   runtimeBoundaries['@shared/aiTools'] = { ...loadRuntime('src/shared/aiTools/AgentToolInputSchema.ts') };
   runtimeBoundaries['@shared/runtime/abortSignal'] = loadRuntime('src/shared/runtime/abortSignal.ts');
   runtimeBoundaries['@shared/diagnostics/TurnTimelineLog'] = { logTurnTimeline() {} };
@@ -530,6 +538,7 @@ try {
   const callState = { id: 'call', chatSessionId: 'chat', state: 'active' };
   const callReply = load('src/features/calls/application/runtime/ProcessCallAIReply.ts', {
     '@platform/agentRuntime': agentRuntime,
+    '@shared/errors/userFacingError': load('src/shared/errors/userFacingError.ts'),
     '@features/speech': { ...catalog, ...speechText, resolveTextToSpeechModel: async () => currentCallVoice },
     '@platform/ai': { ...ai, createAIClient: () => ({
       chatStreamWithTools: async (_messages, tools, options) => replyToCall('tools', options, tools),
@@ -901,7 +910,9 @@ try {
       modelSnapshot: { ...configuration, baseURL: 'https://api.openai.com/v1', model: 'tts-1',
         modelConfigId: 'tts-test', modelConfigName: '测试 TTS', metadataJson: '{"provider":"openai","voiceId":"coral"}' } });
     assert.equal(failedSynthesis.success, false);
-    assert.match(failedSynthesis.errorInfo.message, /HTTP 429.*tts_limit.*声音合成额度不足/s);
+    assert.match(failedSynthesis.errorInfo.message, /HTTP 429/);
+    assert.match(failedSynthesis.errorInfo.message, /余额或 API 配额不足|服务当前繁忙/);
+    assert.ok(!failedSynthesis.errorInfo.message.includes('tts_limit') && !failedSynthesis.errorInfo.message.includes('{'));
     globalThis.fetch = async () => new Response(JSON.stringify({ base_resp: { status_code: 1008, status_msg: '合成服务繁忙' } }));
     const businessError = await gateway.synthesizeSpeechAudio({ baseURL: 'https://minimax.test', apiKey: 'key', model: 'speech-2.8-hd' },
       { provider: 'minimaxT2aV2', voiceId: 'voice' }, '你好', {});
@@ -943,6 +954,7 @@ try {
     '@shared/ui/commonStyles': { createCommonStyles: () => ({}) },
     '@shared/ui/useAutoSaveDraft': formHooks, '@shared/ui/useAutoSaveFeedback': formFeedback,
     '@shared/ui/AutoSaveErrors': { AutoSaveErrors: 'AutoSaveErrors' }, './speechModelDraft': draftModule, './ServiceConnectionPicker': 'ServicePicker',
+    '@shared/errors/userFacingError': load('src/shared/errors/userFacingError.ts'),
     './ModelFormSection': 'FormSection',
   });
   const createdFish = []; const fishWrites = [];
@@ -1044,8 +1056,9 @@ try {
   await act(async () => { fishForm.root.findByType('ModelPickerModal').props.onClose(); });
   await act(async () => { formField('InputField', 'API Key').props.onChangeText('directory-key'); });
   await act(async () => { formField('InputField', '模型名称').props.onPress(); });
+  assert.equal(directoryRequests.length, 1, '填写 Key 后打开模型列表自动读取目录');
   await act(async () => { await fishForm.root.findByType('ModelPickerModal').props.onRefresh(); });
-  assert.equal(directoryRequests.length, 1);
+  assert.equal(directoryRequests.length, 2);
   assert.equal(directoryRequests[0].apiKey, 'directory-key');
   assert.deepEqual(fishForm.root.findByType('ModelPickerModal').props.models, [{ id: 'eleven_v3', name: '官方模型' }]);
   assert.deepEqual(formField('DropdownField', '从官方音色库选择').props.options, [{ value: 'voice', label: '官方音色' }], '弹窗刷新同时保留音色目录加载');
@@ -1082,8 +1095,10 @@ try {
   const playback = { stop: async () => { stops++; }, pause: async () => {}, resume: async () => {}, subscribe: (listener) => { listener({ state: 'playing' }); return () => {}; } };
   const theme = { spacing: { lg: 10, md: 8, sm: 4 }, colors: { text: { primary: '#000' }, feedback: { error: '#f00' } } };
   let generation = 0;
+  const userFacingError = load('src/shared/errors/userFacingError.ts');
   const preview = load(`${speechRoot}presentation/SpeechConfigurationTest.tsx`, {
     react: React, 'react-native': { View: 'View', Text: 'Text' }, '@shared/ui': { Button: 'Button', InputField: 'InputField' }, '@shared/theme': { useTheme: () => theme },
+    '@shared/errors/userFacingError': userFacingError,
     '@platform/device': { temporarySpeechAudioStore: store, localAudioPlaybackPort: { play: async () => playback } },
     '../SynthesizeConfiguredSpeech': { synthesizeConfiguredSpeech: async () => { generation++; return generation === 1 ? pending.promise : { audioUri: 'temp://new', mimeType: 'audio/mpeg' }; } }, '../StartRealtimeSpeechToText': {},
   });
@@ -1104,6 +1119,7 @@ try {
   // 测试页使用服务端诊断原文，并允许用户选择复制，不把具体原因替换为通用 404 文案。
   const failedPreview = load(`${speechRoot}presentation/SpeechConfigurationTest.tsx`, {
     react: React, 'react-native': { View: 'View', Text: 'Text' }, '@shared/ui': { Button: 'Button', InputField: 'InputField' }, '@shared/theme': { useTheme: () => theme },
+    '@shared/errors/userFacingError': userFacingError,
     '@platform/device': { temporarySpeechAudioStore: store },
     '../SynthesizeConfiguredSpeech': { synthesizeConfiguredSpeech: async () => { throw new Error(diagnosticMessage); } }, '../StartRealtimeSpeechToText': {},
   });
@@ -1118,6 +1134,7 @@ try {
   let audioCallbacks; let recognitionCallbacks; let socketClosed = 0; const events = [];
   const sttPreview = load(`${speechRoot}presentation/SpeechConfigurationTest.tsx`, {
     react: React, 'react-native': { View: 'View', Text: 'Text' }, '@shared/ui': { Button: 'Button', InputField: 'InputField' }, '@shared/theme': { useTheme: () => theme },
+    '@shared/errors/userFacingError': userFacingError,
     '@platform/device': { temporarySpeechAudioStore: store, requestMicrophonePermission: async () => true, realtimeSpeechAudioSource: { start: async (callbacks) => {
       audioCallbacks = callbacks; let stopped = false;
       return { stop: async () => { if (stopped) return; stopped = true; events.push('microphone-stop'); audioCallbacks.onAudioChunk(new ArrayBuffer(2)); } };

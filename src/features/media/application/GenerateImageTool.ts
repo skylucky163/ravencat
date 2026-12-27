@@ -2,7 +2,7 @@ import type { AgentToolExecutionContext, AgentToolExecutionResult, JsonSchema, T
 import { throwIfAbortSignalAborted } from '@shared/runtime/abortSignal';
 import { aiImageRuntime } from './AIImageRuntime';
 import { ImageGenerationModelError, resolveImageGenerationModel } from './ImageGenerationModels';
-import { IMAGE_GENERATION_PROMPT_MAX_LENGTH, ImageGenerationFailure, prepareGeneratedImage, type ImageGenerationRunOptions } from './PrepareGeneratedImage';
+import { ImageGenerationFailure, prepareGeneratedImage, type ImageGenerationRunOptions } from './PrepareGeneratedImage';
 import { createMediaAssetWithReference, resolveMediaAsset } from './MediaAssetRuntime';
 import { inspectLocalImage } from '@platform/device';
 import { getImageGenerationCapabilities, type ImageGenerationParameters } from '@platform/ai/imageGenerationConfig';
@@ -23,9 +23,9 @@ interface GenerateImageInput {
 
 const definition: ToolDefinition = {
   name: 'generate_image',
-  description: '使用「AI 生图」中选定的模型生成一张图片。图片存入自己的私有媒体库，返回可用于查看或发送的 mediaAssetId。',
+  description: '生成一张新图片。图片会存进自己的图库，并返回 mediaAssetId，可以交给 view_image 看或 send_image 发出去。',
   parameters: { type: 'object', properties: {
-    prompt: { type: 'string', minLength: 1, maxLength: IMAGE_GENERATION_PROMPT_MAX_LENGTH },
+    prompt: { type: 'string', minLength: 1 },
     file_name: { type: 'string', minLength: 1, maxLength: 120, description: '用于显示与之后按关键词找回图片，不作为文件路径；建议取有意义的名字，如“雪山日落.png”。省略时根据真实图片格式自动命名。' },
   }, required: ['prompt'], additionalProperties: false },
 };
@@ -87,7 +87,6 @@ export async function createConfiguredGenerateImageTool(): Promise<typeof Genera
   const capabilities = getImageGenerationCapabilities(model.profile, model.model);
   const properties: Record<string, JsonSchema> = {
     ...GenerateImageTool.definition.parameters.properties,
-    prompt: { type: 'string', minLength: 1, maxLength: capabilities.promptMaxLength },
   };
   if (capabilities.aspectRatios.length > 0) properties.aspect_ratio = {
     type: 'string', enum: [...capabilities.aspectRatios], description: '本次图片比例，省略使用模型默认。',
@@ -108,7 +107,7 @@ export async function createConfiguredGenerateImageTool(): Promise<typeof Genera
   };
   return { ...GenerateImageTool,
     definition: { ...GenerateImageTool.definition,
-      description: `${GenerateImageTool.definition.description}本次使用模型 ${model.model}；只支持下列已列出的参数与选项，省略可选参数使用模型默认。`,
+      description: `${GenerateImageTool.definition.description}这次用的是 ${model.model}；只有下面列出的参数可用，可选的没填就用模型默认。`,
       parameters: { ...GenerateImageTool.definition.parameters, properties,
         required: capabilities.referenceRequired ? ['prompt', 'reference_media_asset_id'] : ['prompt'] },
     },

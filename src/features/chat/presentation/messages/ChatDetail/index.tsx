@@ -193,6 +193,7 @@ export default function ChatDetailModule({
     capturePhotoAttachment,
     selectDocumentAttachment,
     attachPastedText,
+    attachPastedTextFile,
     removeAttachment,
   } = useAttachmentDraft(sessionId);
   const previousSessionIdRef = useRef(sessionId);
@@ -614,6 +615,7 @@ export default function ChatDetailModule({
                 onCameraPress={capturePhotoAttachment}
                 onFilePress={selectDocumentAttachment}
                 onAttachPastedText={attachPastedText}
+                onAttachPastedFile={attachPastedTextFile}
                 onStickerPress={handleStickerPress}
                 onMoonKimiQuickActionPress={aiAssistant && onOpenMemory ? handleMoonKimiQuickAction : undefined}
                 onVideoCallPress={startVideoCall}

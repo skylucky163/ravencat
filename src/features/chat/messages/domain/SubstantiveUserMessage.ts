@@ -2,7 +2,7 @@
 import type { ChatMessage } from './ChatMessage';
 import { parseMessageMetadata } from './chatMessageMetadata';
 
-export function isSubstantiveUserMessage(message: ChatMessage): boolean {
+export function isSubstantiveUserMessage(message: Pick<ChatMessage, 'isMe' | 'senderType' | 'text' | 'metadataJson'>): boolean {
   if (!message.isMe || message.senderType !== 'user') return false;
   const metadata = parseMessageMetadata(message);
   if (metadata?.type) return false;

@@ -28,6 +28,7 @@ export {
   installDownloadedAssistantApk,
   openAssistantUninstall,
   discardAssistantDownload,
+  addAccessibilityStateChangeListener,
   addAssistantDownloadProgressListener,
   getInstalledLaunchableApps,
   openDeviceObserverAccessibilitySettings,

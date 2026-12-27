@@ -165,15 +165,18 @@ const pending=[];
 let morePage={items:[],nextCursor:null};
 const pagingInputs = [];
 const {default:useCalendar}=loadUI('src/features/companion/presentation/useProactiveLifeCalendar.ts',{
-  '../application/CompanionSettingsFacade':{loadCompanionProductState:async()=>({hostAI:{id:'owner'},state:{desiredEnabled:true}})},
+  '../application/CompanionSettingsFacade':{loadCompanionProductState:async()=>({state:{desiredEnabled:true}})},
   '../application/ProactiveLifeReadQueries':{loadProactiveLifeCalendar:input=>new Promise(resolve=>pending.push({input,resolve})),listProactiveLifeDay:async input=>{pagingInputs.push(input);return morePage;}},
   './proactiveLifeCalendar':calendar,
   './proactiveLifeViewModel':vm,
 });
 let reading;
-function Harness({selected,active=true}){reading=useCalendar(selected,active);return null;}
+function Harness({selected,active=true,owner='owner'}){reading=useCalendar(selected,active,owner);return null;}
 await act(async()=>{renderer=create(React.createElement(Harness,{selected:day}));});
-await act(async()=>{renderer.update(React.createElement(Harness,{selected:day+1}));});
+assert.equal(pending.at(-1).input.ownerAIId,'owner','按所选身份读取日程');
+await act(async()=>{renderer.update(React.createElement(Harness,{selected:day,owner:'other-owner'}));});
+assert.equal(pending.at(-1).input.ownerAIId,'other-owner','AI 独立页按所选身份读取活动记录');
+await act(async()=>{renderer.update(React.createElement(Harness,{selected:day+1,owner:'other-owner'}));});
 const old=pending.find(request=>request.input.day.key===calendar.calendarDayKey(day));
 const current=pending.find(request=>request.input.day.key===calendar.calendarDayKey(day+1));
 const result={counts:[],page:{items:[],nextCursor:null}};
@@ -184,8 +187,15 @@ await act(async()=>{await reading.loadMore();});
 assert.equal(reading.snapshot.items.length,2,'分页合并不能吞掉相同规则在另一时刻的期次');
 await act(async()=>{old.resolve(result);});
 assert.equal(reading.snapshot.day,day+1,'迟到的旧日期不能覆盖当前日期');
+await act(async()=>{renderer.update(React.createElement(Harness,{selected:day+16,owner:'other-owner'}));});
+assert.equal(reading.snapshot.day,day+1,'跨月跳转等待新数据时保留上一份完整列表');
+assert.equal(reading.snapshot.items.length,2);
+await act(async()=>{renderer.update(React.createElement(Harness,{selected:day+2,owner:'other-owner'}));});
+assert.equal(reading.snapshot.day,day+1,'切换到相邻日期也不清空列表');
+assert.equal(reading.refreshing,false,'切换日期不显示下拉刷新指示器');
 await act(async()=>{renderer.update(React.createElement(Harness,{selected:day+2}));});
-const interrupted=pending.find(request=>request.input.day.key===calendar.calendarDayKey(day+2));
+assert.equal(reading.snapshot,null,'切换 AI 时不能继续展示上一位的日程');
+const interrupted=pending.at(-1);
 await act(async()=>{renderer.update(React.createElement(Harness,{selected:day+2,active:false}));});
 await act(async()=>{interrupted.resolve(result);});
 assert.equal(reading.snapshot,null,'失焦后不提交未完成的读取结果');
@@ -220,6 +230,7 @@ try {
   assert.equal(pagingInputs.at(-1).now,firstLoad.input.now,'连续分页沿用首屏的时间基准');
 
   await act(async()=>{pollCalendar();});
+  assert.equal(reading.refreshing,false,'自动复核不弹出下拉刷新指示器');
   const refreshLoad = pending.at(-1);
   assert.equal(refreshLoad.input.limit,26);
   assert.equal(reading.snapshot.items.length,26,'刷新等待期间继续显示已加载的记录');
@@ -242,6 +253,8 @@ const ScreenNative={
   FlatList:props=>React.createElement('FlatList',props,props.ListHeaderComponent,...props.data.map((item,index)=>React.createElement(React.Fragment,{key:props.keyExtractor(item,index)},props.renderItem({item,index}))),props.ListFooterComponent),
 };
 const {default:Screen}=loadUI('src/features/companion/presentation/ProactiveLifeScreen.tsx',{
+  '@features/assistants':{getAIAssistantById:async()=>({name:'甲'}),getAssistantDisplayName:ai=>ai.name},
+  './UpcomingSchedules':{default:'UpcomingSchedules'},
   'react-native':ScreenNative,'react-native-safe-area-context':{SafeAreaView:'SafeAreaView',useSafeAreaInsets:()=>({bottom:0})},
   'expo-router':{useFocusEffect:callback=>React.useEffect(callback,[callback])},
   'lucide-react-native':{CalendarDays:'CalendarDays',ChevronLeft:'ChevronLeft'},
@@ -251,10 +264,10 @@ const {default:Screen}=loadUI('src/features/companion/presentation/ProactiveLife
   '@shared/ui/space':{GalaxyBackground:'GalaxyBackground',ShootingStars:'ShootingStars'},
   './proactiveLifeCalendar':calendar,'./proactiveLifeViewModel':vm,'./ProactiveLifeScreen.styles':{},
   './ProactiveLifeCalendarArc':{default:'CalendarArc'},'./AIScheduleDetailContent':{default:'ScheduleDetail'},
-  './useProactiveLifeCalendar':{default:()=>({snapshot:{ownerAIId:'owner',enabled:true,items:[firstProjected],cursor:null},counts:[],loading:false,loadingMore:false,error:null,refresh(){},loadMore(){}})},
+  './useProactiveLifeCalendar':{default:(selected,active,ownerAIId)=>({snapshot:{ownerAIId:ownerAIId??'owner',enabled:true,items:[firstProjected],cursor:null},counts:[],loading:false,loadingMore:false,error:null,refresh(){},loadMore(){}})},
 });
 try{
-  await act(async()=>{renderer=create(React.createElement(Screen,{onBack(){}}));});
+  await act(async()=>{renderer=create(React.createElement(Screen,{onBack(){},ownerAIId:'owner-by-route'}));});
   await act(async()=>{renderer.root.findAllByType('View').find(node=>node.props.onLayout).props.onLayout({nativeEvent:{layout:{width:400,height:800}}});});
   const source=renderer.root.findByType('GlassBackdrop');
   assert.ok(renderer.root.findAllByType('Text').some(node=>node.props.children==='每天重复'),'首页重点日程也展示重复提示');
@@ -282,6 +295,7 @@ try{
   await act(async()=>{renderer.root.findAllByType('Pressable').find(node=>node.props.accessibilityLabel?.includes('查看日程详情')).props.onPress();});
   assert.equal(renderer.root.findByType('ModalSheet').props.title,'日程');
   assert.equal(renderer.root.findByType('ScheduleDetail').props.scheduleId,firstProjected.item.sourceId);
+  assert.equal(renderer.root.findByType('ScheduleDetail').props.ownerAIId,'owner-by-route','活动详情保持所选 AI 身份');
   assert.equal(renderer.root.findByType('ScheduleDetail').props.occurrenceAt,firstProjected.item.plannedAt,'打开后续日期时携带所选期次时间');
   assert.equal(source.findAllByType('ScheduleDetail').length,0);
   await act(async()=>{renderer.root.findByType('ModalSheet').props.onClose();appStateListener('background');});
@@ -292,45 +306,84 @@ try{
 const actualAt=new Date(Date.now()+86400000).toISOString();
 const previewAt=new Date(Date.now()+3*86400000).toISOString();
 const actualSchedule={scheduleId:'real-next',ownerAIId:'owner',remindAt:actualAt,createdAt:actualAt,
-  claimedAt:null,summary:'每晚来找你',details:'每晚来找你',triggerKind:'scheduled',status:'scheduled',recurrence:dailyRecurrence,systemCalendar:true};
+  claimedAt:null,summary:'每晚来找你',details:'每晚来找你',sourceExcerpt:'晚上见',triggerKind:'scheduled',status:'scheduled',recurrence:dailyRecurrence,systemCalendar:true};
 let detailClosed=0,detailRefreshed=0;
 const calendarRemovals=[];let calendarRemovalStatus='synced';
+const cancelledSchedules=[];let capturedDialog=null,allowDialog=false;
 let resultReason = null;
 const {default:ScheduleDetail}=loadUI('src/features/companion/presentation/AIScheduleDetailContent.tsx',{
-  'react-native':{ActivityIndicator:'ActivityIndicator',ScrollView:'ScrollView',Text:'Text',View:'View'},
-  '@shared/theme':{useTheme:()=>({colors:{brand:{primary:'#fff'}}}),useThemedStyles:()=>({})},
-  '@shared/ui':{Button:'Button',showAppDialog(){throw new Error('只打开详情不应发起取消');}},
-  '../application':{getProactiveLifeScheduleDetail:async()=>({schedule:actualSchedule,resultReason}),removeAIScheduleCalendarEvents:async input=>{
-    calendarRemovals.push(input);actualSchedule.systemCalendar=false;
-    return {status:'updated',calendar:calendarRemovalStatus};
+  'react-native':{ActivityIndicator:'ActivityIndicator',Pressable:'Pressable',ScrollView:'ScrollView',Text:'Text',View:'View'},
+  'lucide-react-native':{CalendarClock:'CalendarClock',ChevronDown:'ChevronDown',ChevronUp:'ChevronUp'},
+  '@shared/theme':{useTheme:()=>({effects:{glass:{enabled:true}},colors:{brand:{primary:'#fff'},text:{inverse:'#fff'}}}),useThemedStyles:()=>({})},
+  '@shared/ui':{Button:'Button',showAppDialog(options){
+    if(!allowDialog) throw new Error('只打开详情不应发起取消');
+    capturedDialog=options;
   }},
-  './proactiveLifeViewModel':vm,'./AIScheduleDetail.styles':{},'./AIScheduleRecurrenceEditor':{AIScheduleRecurrenceEditor:'RecurrenceEditor'},
+  '../application':{
+    getProactiveLifeScheduleDetail:async()=>({schedule:actualSchedule,resultReason}),
+    cancelAIScheduleWithProjection:async input=>{cancelledSchedules.push(input);return {status:'cancelled'};},
+    removeAIScheduleCalendarEvents:async input=>{
+      calendarRemovals.push(input);actualSchedule.systemCalendar=false;
+      return {status:'updated',calendar:calendarRemovalStatus};
+    },
+  },
+  './proactiveLifeViewModel':vm,'./AIScheduleDetail.styles':{},'./AIScheduleEditor':{AIScheduleEditor:'ScheduleEditor'},
 });
+const detailTexts=()=>renderer.root.findAllByType('Text').map(node=>node.children.join(''));
+const toggleRecords=()=>act(async()=>{renderer.root.findByType('Pressable').props.onPress();});
+const pressButton=title=>act(async()=>{renderer.root.findAllByType('Button').find(node=>node.props.title===title).props.onPress();});
 try{
-  await act(async()=>{renderer=create(React.createElement(ScheduleDetail,{scheduleId:'real-next',ownerAIId:'owner',occurrenceAt:previewAt,onClose:()=>detailClosed++,onCancelled:()=>detailRefreshed++}));});
-  const displayed=renderer.root.findAllByType('Text').map(node=>node.children.join(''));
-  assert.ok(displayed.includes(`计划时间：${vm.formatProactiveLifeFullDateTime(previewAt)}`));
-  assert.ok(displayed.some(text=>text.includes(vm.formatProactiveLifeFullDateTime(actualAt))&&text.includes('最近一次安排')));
-  assert.equal(renderer.root.findByType('RecurrenceEditor').props.schedule.scheduleId,'real-next');
-  await act(async()=>{renderer.root.findAllByType('Button').find(node=>node.props.title==='移除系统日历提醒，保留应用内日程').props.onPress();});
+  await act(async()=>{renderer=create(React.createElement(ScheduleDetail,{scheduleId:'real-next',ownerAIId:'owner',occurrenceAt:previewAt,onClose:()=>detailClosed++,onChanged:()=>detailRefreshed++}));});
+  assert.ok(detailTexts().includes(`计划 · ${vm.formatProactiveLifeDate(previewAt)}`));
+  assert.ok(detailTexts().includes(vm.formatProactiveLifeClock(previewAt)));
+  assert.ok(detailTexts().includes('每天重复'));
+  assert.ok(!detailTexts().includes('晚上见'),'来源对话默认收起');
+  assert.ok(!detailTexts().some(text=>text.startsWith('创建于')));
+  await toggleRecords();
+  assert.ok(detailTexts().includes('晚上见'));
+  assert.ok(detailTexts().includes(`创建于 ${vm.formatProactiveLifeFullDateTime(actualAt)}`));
+  await pressButton('移除系列日历提醒');
   assert.deepEqual(calendarRemovals,[{ownerAIId:'owner',scope:'series',scheduleId:'real-next'}]);
-  assert.equal(renderer.root.findByType('RecurrenceEditor').props.schedule.status,'scheduled','移除日历不取消应用内日程');
-  await act(async()=>{renderer.root.findByType('RecurrenceEditor').props.onSaved(actualSchedule);});
+  allowDialog=true;
+  await pressButton('停止后续重复');
+  assert.equal(capturedDialog.title,'停止这条日程的后续重复？');
+  assert.deepEqual(capturedDialog.buttons.map(button=>({text:button.text,style:button.style})),[
+    {text:'终止日程',style:'destructive'},
+    {text:'再想想',style:'cancel'},
+  ]);
+  await act(async()=>{await capturedDialog.buttons[0].onPress();});
+  assert.deepEqual(cancelledSchedules,[{scheduleId:'real-next',ownerAIId:'owner'}]);
+  assert.equal(detailRefreshed,2);assert.equal(detailClosed,1);
+  detailRefreshed=1;detailClosed=0;allowDialog=false;
+  await pressButton('编辑日程');
+  const editor = renderer.root.findByType('ScheduleEditor');
+  assert.equal(editor.props.schedule.scheduleId,'real-next');
+  assert.equal(editor.props.schedule.status,'scheduled','移除日历不取消应用内日程');
+  assert.equal(editor.props.projected,true);
+  assert.ok(!detailTexts().includes('每晚来找你'),'编辑时收起详情');
+  await act(async()=>{editor.props.onCancel();});
+  assert.ok(detailTexts().includes('每晚来找你'),'取消编辑返回详情');
+  await pressButton('编辑日程');
+  await act(async()=>{renderer.root.findByType('ScheduleEditor').props.onSaved(actualSchedule, false);});
   assert.equal(detailRefreshed,2);assert.equal(detailClosed,1,'编辑规则后关闭已失效的后续日期预览');
   actualSchedule.claimedAt=actualAt;actualSchedule.status='consumed';actualSchedule.systemCalendar=true;
   resultReason = 'MODEL_REQUEST_FAILED:network';
-  await act(async()=>{renderer.update(React.createElement(ScheduleDetail,{key:'rolled',scheduleId:'real-next',ownerAIId:'owner',occurrenceAt:previewAt,onClose(){},onCancelled(){}}));});
-  assert.ok(renderer.root.findAllByType('Text').some(node=>node.children.join('')==='实际开始时间：尚未开始'),
-    '打开预览时原最近一期已开始，也不能把它的开始时间冒充成未来期次的执行');
-  assert.equal(renderer.root.findAllByType('Text').some(node=>node.children.join('').includes('网络错误')), false);
-  await act(async()=>{renderer.update(React.createElement(ScheduleDetail,{key:'history',scheduleId:'real-next',ownerAIId:'owner',onClose(){},onCancelled(){}}));});
-  const historyText = renderer.root.findAllByType('Text').map(node=>node.children.join(''));
+  await act(async()=>{renderer.update(React.createElement(ScheduleDetail,{key:'rolled',scheduleId:'real-next',ownerAIId:'owner',occurrenceAt:previewAt,onClose(){},onChanged(){}}));});
+  await toggleRecords();
+  assert.ok(!detailTexts().some(text=>text.startsWith('实际开始于')),
+    '重复日程预览不显示其他期次的实际开始时间');
+  assert.equal(detailTexts().some(text=>text.includes('网络错误')), false);
+  await act(async()=>{renderer.update(React.createElement(ScheduleDetail,{key:'history',scheduleId:'real-next',ownerAIId:'owner',onClose(){},onChanged(){}}));});
+  const historyText = detailTexts();
   assert.ok(historyText.includes('执行情况'));
   assert.ok(historyText.includes('连接 AI 服务时发生网络错误，没能收到完整回复。'));
   assert.equal(historyText.some(text=>text.includes('MODEL_REQUEST_FAILED')), false);
+  assert.ok(!historyText.some(text=>text.startsWith('实际开始于')));
+  await toggleRecords();
+  assert.ok(detailTexts().includes(`实际开始于 ${vm.formatProactiveLifeFullDateTime(actualAt)}`));
   assert.match(vm.describeProactiveLifeScheduleResult(actualSchedule, 'MODEL_REQUEST_FAILED', Date.now()), /当时没有记录具体原因/);
   calendarRemovalStatus='permission_required';
-  await act(async()=>{renderer.root.findAllByType('Button').find(node=>node.props.title==='移除系统日历提醒，保留应用内日程').props.onPress();});
+  await pressButton('移除系列日历提醒');
   assert.equal(calendarRemovals.length,2,'历史日程也能独立移除系统事件');
   assert.equal(actualSchedule.status,'consumed');
   assert.ok(renderer.root.findAllByType('Text').some(node=>node.children.join('').includes('旧系统事件尚未全部移除')),'缺权限明确显示尚未移除，不误报系统清理完成');
@@ -362,4 +415,72 @@ try{
   await act(async()=>{renderer.unmount();});
   globalThis.setInterval=originalSetInterval;globalThis.clearInterval=originalClearInterval;Math.random=originalRandom;
 }
+// 通过表单保存真实修改参数。只改内容须保留重复期次，日期无效时不得提交。
+const timing = loadTypeScriptModule('src/features/companion/domain/AIScheduleTiming.ts');
+const updates = [];
+const formTheme = {useTheme:()=>({effects:{glass:{enabled:true}}}),useThemedStyles:()=>({})};
+const { AIScheduleEditor } = loadUI('src/features/companion/presentation/AIScheduleEditor.tsx',{
+  'react-native':{...ScreenNative,ScrollView:'ScrollView'}, '@shared/theme':formTheme, '@shared/ui':{Button:'Button',InputField:'InputField'},
+  '../domain/AISchedule':loadTypeScriptModule('src/features/companion/domain/AISchedule.ts',{'./AIScheduleTiming':timing}),
+  '../domain/AIScheduleTiming':timing,'./proactiveLifeCalendar':calendar,'./proactiveLifeViewModel':vm,'./AIScheduleDetail.styles':{},
+  './AIScheduleEditor.styles':{},
+  '../application/AIScheduleProjectionOwner':{updateAIScheduleWithProjection:async input=>{
+    updates.push(input);
+    return {status:'updated',schedule:input,projection:{status:'scheduled'},calendar:'internal_only'};
+  }},
+});
+const editSchedule={ ownerAIId:'owner',scheduleId:'real',updatedAt:'2030-01-01T00:00:00Z',summary:'交材料',
+  details:'交材料',remindAt:'2099-04-20T13:00:00.000Z',recurrence:dailyRecurrence };
+const changeField=(label,value)=>act(async()=>{renderer.root.findAllByType('InputField').find(node=>node.props.label===label).props.onChangeText(value);});
+const openEditor=(key,schedule)=>act(async()=>{
+  const form = React.createElement(AIScheduleEditor,{key,schedule,projected:false,onCancel(){},onSaved(){}});
+  if (renderer) renderer.update(form);
+  else renderer=create(form);
+});
+try {
+  renderer=undefined;
+  await openEditor('content',editSchedule);
+  await changeField('日程标题','带证件');
+  await pressButton('保存日程');
+  assert.deepEqual(updates[0],{scheduleId:'real',ownerAIId:'owner',expectedUpdatedAt:editSchedule.updatedAt,summary:'带证件',details:'带证件'});
+  await openEditor('timing',editSchedule);
+  await changeField('起始日期','2099-02-30');
+  await pressButton('保存日程');
+  assert.equal(updates.length,1);
+  await changeField('起始日期','2099-04-22');
+  await changeField('时间（24 小时制）','09:45');
+  await changeField('详细内容','带证件和复印件');
+  await pressButton('保存日程');
+  assert.equal(updates[1].remindAt,'2099-04-22T01:45:00.000Z');
+  assert.equal(updates[1].details,'带证件和复印件');
+  assert.deepEqual(updates[1].recurrence,{...dailyRecurrence,hour:9,minute:45});
+  await openEditor('once',{...editSchedule,recurrence:null});
+  await changeField('日期','2099-04-23');
+  await changeField('时间（24 小时制）','18:30');
+  await pressButton('保存日程');
+  assert.equal(updates[2].remindAt,new Date(2099,3,23,18,30).toISOString());
+  assert.equal(updates[2].recurrence,null);
+} finally { await act(async()=>{renderer.unmount();}); }
+
+const jumpDates=[];
+const future = { scheduleId:'later', summary:'带证件', remindAt:'2099-10-22T07:00:00.000Z' };
+const {default:Upcoming}=loadUI('src/features/companion/presentation/UpcomingSchedules.tsx',{
+  'react-native':{...ScreenNative,FlatList:props=>React.createElement('View',null,props.ListHeaderComponent,
+    ...(props.data??[]).map(item=>React.createElement(React.Fragment,{key:props.keyExtractor(item)},props.renderItem({item}))),props.ListFooterComponent)},
+  '@shared/theme':formTheme,'@shared/ui':{Button:'Button'},'./AIScheduleDetail.styles':{},
+  './proactiveLifeCalendar':calendar,'./proactiveLifeViewModel':vm,
+  '../application':{listFutureAISchedules:async(id,after)=>{
+    assert.equal(id,'owner');
+    return after ? {items:[future],nextCursor:null}
+      : {items:[{...future,scheduleId:'first',summary:'先办这件事'}],nextCursor:{scheduleId:'first',remindAt:future.remindAt}};
+  }},
+});
+try {
+  await act(async()=>{renderer=create(React.createElement(Upcoming,{aiId:'owner',onChoose:date=>jumpDates.push(date)}));});
+  await pressButton('加载更多日程');
+  assert.equal(renderer.root.findAllByType('Pressable').length,2);
+  await act(async()=>{renderer.root.findAllByType('Pressable')[1].props.onPress();});
+  assert.deepEqual(jumpDates,[calendar.calendarDay(new Date(future.remindAt))]);
+} finally { await act(async()=>{renderer.unmount();}); }
+
 console.log('宇宙页面验证通过：可见区域旋转、流星生命周期与两个弹层的正文采样隔离。');

@@ -32,6 +32,7 @@ export interface StickerProcessingProgress {
   embeddingModel: StickerModelSelection;
   embeddingPublished: boolean;
   embeddingCanBackfill: boolean;
-  automaticRecognitionEnabled: boolean;
+  recognitionEnabled: boolean;
+  vectorizationEnabled: boolean;
   embeddingActivity: StickerEmbeddingActivity | null;
 }

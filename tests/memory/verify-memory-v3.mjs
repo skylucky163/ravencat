@@ -253,7 +253,7 @@ try {
     const queue = load('src/host/runtime/StickerEmbeddingQueueCoordinator.ts', {
       'react-native': { InteractionManager: { runAfterInteractions: () => ({ cancel() {} }) } },
       '@features/assistants': { subscribeAuxiliaryModelsChanged: () => () => {} },
-      '@features/stickers': { subscribeStickerEmbeddingPending: () => () => {} },
+      '@features/stickers': { subscribeStickerEmbeddingPending: () => () => {}, subscribeStickerVectorizationChanged: () => () => {} },
       '@features/stickers/composition': { syncStickerEmbeddingModel: async () => {} },
     });
     queue.configureStickerEmbeddingQueue();
@@ -1196,7 +1196,7 @@ try {
   const eventsRaw = (await summary.readContext('events', [108], [])).raw;
   assert.deepEqual(eventsRaw.map((item) => item.messageId), [101, 102, 103, 104, 106, 107]);
   assert.deepEqual(eventsRaw.map((item) => item.kind), ['dialogue', 'app_event', 'app_event', 'app_event', 'dialogue', 'app_event']);
-  assert.ok(eventsRaw[1].content.includes('API Key 无效或已过期'));
+  assert.ok(eventsRaw[1].content.includes('该次回复失败。') && !eventsRaw[1].content.includes('API Key 无效或已过期'));
   assert.ok(eventsRaw[2].content.includes('aiCreateMoment'));
   assert.equal(eventsRaw[3].pending, true, '流式行动进入原文，但尚不能交接给摘要');
   assert.equal(await summary.claim('events', 2, 'pending-activity', now, "2099-01-01T00:00:00.000Z", 'Asia/Shanghai', 0), null,

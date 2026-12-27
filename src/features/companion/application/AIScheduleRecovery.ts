@@ -12,7 +12,7 @@ import type {
   AIScheduleCompletionDisposition,
 } from '../domain/AISchedule';
 import type { AIScheduleRepository } from '../domain/AIScheduleRepository';
-import { getCompanionRuntimeDependencies } from './CompanionRuntimeDependencies';
+import { getCompanionRuntimeDependencies, type CompanionChatPort } from './CompanionRuntimeDependencies';
 
 export type AIScheduleRecoveryMode = 'cold_start' | 'foreground';
 
@@ -26,6 +26,7 @@ export interface AIScheduleRecoveryResult {
 
 export interface AIScheduleRecoveryDependencies {
   schedules: Pick<AIScheduleRepository, 'listAllClaimed' | 'consumeClaimed'>;
+  listAgentActivityEvidence: CompanionChatPort['listAgentActivityEvidence'];
   now(): Date;
 }
 
@@ -106,11 +107,13 @@ export class AIScheduleRecovery {
         }
 
         const completionDisposition = this.pendingTerminalDispositions.get(runId) ?? 'interrupted';
+        const [evidence] = await this.dependencies.listAgentActivityEvidence([runId]);
         const outcome = await this.dependencies.schedules.consumeClaimed({
           scheduleId: schedule.scheduleId,
           runId,
           consumedAt: this.dependencies.now().toISOString(),
           completionDisposition,
+          firstVisibleAt: evidence?.firstVisibleAt,
         });
         if (outcome.status === 'consumed') {
           recovered += 1;
@@ -162,6 +165,7 @@ const aiScheduleRecovery = new AIScheduleRecovery({
   get schedules() {
     return getCompanionRuntimeDependencies().repositories.aiSchedules;
   },
+  listAgentActivityEvidence: runIds => getCompanionRuntimeDependencies().chat.listAgentActivityEvidence(runIds),
   now: () => new Date(),
 });
 

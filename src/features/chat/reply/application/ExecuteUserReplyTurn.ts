@@ -52,7 +52,7 @@ export async function executeUserReplyTurn(
   const presentation = new ChatTurnPresentation(run, aiConfig.agentId, aiConfig.id, {
     signal: params.signal, executionDeadlineAt: params.executionDeadlineAt,
   });
-  const persistence = createSingleTransactionTurnCommit(run, aiConfig.id, presentation);
+  const persistence = createSingleTransactionTurnCommit(run, presentation);
   await presentation.start();
   persistence.timelineSink = presentation.sink;
   persistence.recordToolExecutionStarted = () => presentation.recordToolStart();

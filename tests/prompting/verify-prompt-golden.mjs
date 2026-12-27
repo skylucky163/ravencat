@@ -35,9 +35,12 @@ for (const relativePath of [
   'src/features/calls/application/CallPromptBlocks.ts',
   'src/features/companion/application/CompanionPromptBlocks.ts',
   'src/host/prompt/compiler/systemPromptPresets.ts',
+  'src/shared/prompt/assistantPersona.ts',
 ]) {
   compile(relativePath);
 }
+fs.mkdirSync(path.join(tempRoot, 'node_modules/@shared/prompt'), { recursive: true });
+fs.writeFileSync(path.join(tempRoot, 'node_modules/@shared/prompt/index.js'), "module.exports = require('../../../src/shared/prompt/assistantPersona.js');\n", 'utf8');
 
 const load = (relativePath) => require(path.join(tempRoot, relativePath.replace(/\.ts$/, '.js')));
 const { parseOutgoingCallDecision } = load(

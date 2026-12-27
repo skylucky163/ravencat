@@ -4,7 +4,8 @@ import type { CallEvent } from '../../domain/CallEvent';
 import type { CallInputAudio } from '../../domain/CallHistory';
 import type { CallAIConfig } from '../../domain/CallAIConfig';
 import { createAIClient, getErrorDisplayInfo } from '@platform/ai';
-import { BaseAIClientAgentModelGateway } from '@platform/agentRuntime';
+import { sanitizeUserFacingErrorMessage } from '@shared/errors/userFacingError';
+import { BaseAIClientAgentModelGateway, BaseAIClientAgentModelRequestError } from '@platform/agentRuntime';
 import { ToolContext } from '@shared/aiTools';
 import { DEFAULT_PRIVATE_CONTEXT_PRIMARY_LIMIT } from '@shared/prompt';
 import { appendAISpeechText, appendUserSpeechText } from '../events/AppendCallTranscriptEvent';
@@ -125,7 +126,9 @@ export async function processCallAIReply(params: {
       model: callAIConfig.model,
       temperature: callAIConfig.temperature,
       topP: callAIConfig.topP,
-      disableThinking: callAIConfig.disableThinking,
+      thinkingMode: callAIConfig.thinkingMode,
+      disableThinking: callAIConfig.thinkingMode === undefined ? callAIConfig.disableThinking : undefined,
+      thinkingPolicy: callAIConfig.thinkingPolicy,
       reasoningEffort: callAIConfig.reasoningEffort,
       maxTokens: callAIConfig.maxTokens,
       maxTokensField: callAIConfig.maxTokensField,
@@ -155,7 +158,7 @@ export async function processCallAIReply(params: {
         modelTransport: 'stream',
         maxSteps: 10,
         maxToolCalls: 30,
-        maxToolCallsPerStep: 3,
+        maxToolCallsPerStep: 8,
         createdAt: new Date().toISOString(),
       },
       initialHistory: [],
@@ -202,8 +205,8 @@ export async function processCallAIReply(params: {
     }
     if (result.status !== 'completed') {
       throw result.terminalCode === 'MODEL_REQUEST_FAILED'
-        ? modelGateway.requireModelRequestError()
-        : result.error ?? new Error(`通话 Agent 执行失败：${result.terminalCode}`);
+        ? (result.error ?? modelGateway.requireModelRequestError())
+        : result.error ?? new Error('通话回复处理时遇到异常，请稍后再试。');
     }
 
     await assertCallReplyCanCommit(call.id, params.signal);
@@ -229,7 +232,12 @@ export async function processCallAIReply(params: {
         userEvent,
       };
     }
-    const detail = getErrorDisplayInfo(error instanceof Error ? error : String(error), { includeDetails: true }).message;
+    const rawError = error instanceof Error ? error : String(error);
+    const displayInfo = getErrorDisplayInfo(rawError);
+    // 模型传输或明确归类的接口错误使用统一映射；内部抛出的中文业务说明保留，仅清洗技术异常。
+    const detail = error instanceof BaseAIClientAgentModelRequestError || displayInfo.type !== 'request'
+      ? displayInfo.message
+      : sanitizeUserFacingErrorMessage(rawError, '通话回复失败，请稍后再试。');
     const errorMessage = `${failureStage}失败（${params.aiConfig.model}）：${detail}`;
     await appendCallErrorEvent({
       callId: call.id,

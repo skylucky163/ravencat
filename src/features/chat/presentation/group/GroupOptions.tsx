@@ -1,13 +1,13 @@
-/** 群聊信息页：群头像、群名称、成员、管理员入口、聊天背景与删除群聊。 */
+/** 群聊信息页维护群资料、成员、回复设置与管理入口。 */
 
 import React, { useCallback, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Camera, ChevronRight, Pencil } from 'lucide-react-native';
-import { useTheme, useThemedStyles } from '@shared/theme';
+import { getChatInteractionProfile, useTheme, useThemedStyles } from '@shared/theme';
 import type { PresentationTheme } from '@shared/theme';
 import NavigationHeader from '@shared/ui/NavigationHeader';
-import { GroupAvatar, KeyboardAvoidingContainer, showAppDialog } from '@shared/ui';
+import { GroupAvatar, KeyboardAvoidingContainer, showAppDialog, ToggleField } from '@shared/ui';
 import {
   PERSISTENT_IMAGE_CATEGORY,
   usePersistentAvatarDraft,
@@ -24,14 +24,14 @@ import type {
 
 interface GroupOptionsProps {
   groupId: string;
-  groupDetails?: GroupChatDetails | null;
+  groupDetails: GroupChatDetails;
   chatBackgroundKey: string;
   onBack?: () => void;
   onAdminSettings?: () => void;
   onSummary(): void;
   onSearchMessages(): void;
   onDeleteGroup?: () => void | Promise<void>;
-  onUpdateProfile?: (input: UpdateGroupChatProfileInput, draft?: PersistentAvatarDraft | null) => Promise<GroupChat>;
+  onUpdateProfile: (input: UpdateGroupChatProfileInput, draft?: PersistentAvatarDraft | null) => Promise<GroupChat>;
 }
 
 const createStyles = (theme: PresentationTheme) =>
@@ -90,6 +90,16 @@ const createStyles = (theme: PresentationTheme) =>
       color: theme.colors.text.primary,
       textAlign: 'center',
     },
+    replySettings: {
+      backgroundColor: theme.colors.surface.default,
+      paddingHorizontal: theme.spacing.lg,
+      paddingTop: theme.spacing.md,
+      marginBottom: theme.spacing.md,
+    },
+    sectionTitle: {
+      fontSize: 13,
+      color: theme.colors.text.secondary,
+    },
     menuItem: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -128,13 +138,15 @@ export default function GroupOptions({
   onSummary,
   onSearchMessages,
   onDeleteGroup,
-  onUpdateProfile,
+  onUpdateProfile: persistProfile,
 }: GroupOptionsProps) {
   const theme = useTheme();
   const styles = useThemedStyles(createStyles);
 
-  const group = groupDetails?.group;
-  const groupName = group?.name || '群聊';
+  const { group } = groupDetails;
+  const canSegment = getChatInteractionProfile(theme).enableAssistantMessageSegmentation;
+  const [savingReplySettings, setSavingReplySettings] = useState(false);
+  const groupName = group.name;
 
   const {
     avatarUri,
@@ -147,7 +159,7 @@ export default function GroupOptions({
   } = usePersistentAvatarDraft({
     category: PERSISTENT_IMAGE_CATEGORY.groupAvatar,
     entityId: groupId,
-    committedUri: group?.avatar ?? null,
+    committedUri: group.avatar,
   });
   const avatarBusy = isPickingAvatar || isCommittingAvatar;
 
@@ -157,16 +169,20 @@ export default function GroupOptions({
   const nameEditingRef = useRef(false);
   const nameInputRef = useRef<TextInput>(null);
 
-  const persistProfile = useCallback(async (input: UpdateGroupChatProfileInput, draft?: PersistentAvatarDraft | null) => {
-    if (!onUpdateProfile) {
-      throw new Error('群聊资料更新能力不可用');
-    }
-    return onUpdateProfile(input, draft);
-  }, [onUpdateProfile]);
-
   const showProfileUpdateError = useCallback((error: unknown) => {
     showAppDialog({ title: '错误', message: error instanceof Error ? error.message : '更新群聊信息失败', tone: 'error' });
   }, []);
+
+  const saveReplySettings = async (change: UpdateGroupChatProfileInput) => {
+    setSavingReplySettings(true);
+    try {
+      await persistProfile(change);
+    } catch (error) {
+      showProfileUpdateError(error);
+    } finally {
+      setSavingReplySettings(false);
+    }
+  };
 
   const handleChangeAvatar = useCallback(async () => {
     try {
@@ -199,7 +215,7 @@ export default function GroupOptions({
   }, [commitAvatar, discardAvatarDraft, persistProfile, resetAvatar, showProfileUpdateError]);
 
   const handleAvatarPress = useCallback(() => {
-    if (!onUpdateProfile || avatarBusy) {
+    if (avatarBusy) {
       return;
     }
     showAppDialog({ title: '群聊头像', message: '你可以从相册选择群头像，或恢复默认头像。', buttons: [
@@ -209,16 +225,13 @@ export default function GroupOptions({
         : []),
       { text: '从相册选择', onPress: () => void handleChangeAvatar() },
     ] });
-  }, [avatarBusy, avatarUri, handleChangeAvatar, handleResetAvatar, onUpdateProfile]);
+  }, [avatarBusy, avatarUri, handleChangeAvatar, handleResetAvatar]);
 
   const startEditingName = useCallback(() => {
-    if (!onUpdateProfile) {
-      return;
-    }
-    setNameDraft(group?.name || '');
+    setNameDraft(groupName);
     nameEditingRef.current = true;
     setIsEditingName(true);
-  }, [group?.name, onUpdateProfile]);
+  }, [groupName]);
 
   const commitName = useCallback(() => {
     if (!nameEditingRef.current) {
@@ -228,11 +241,11 @@ export default function GroupOptions({
     setIsEditingName(false);
 
     const nextName = nameDraft.trim();
-    if (!nextName || nextName === group?.name) {
+    if (!nextName || nextName === groupName) {
       return;
     }
     void persistProfile({ name: nextName }).catch(showProfileUpdateError);
-  }, [group?.name, nameDraft, persistProfile, showProfileUpdateError]);
+  }, [groupName, nameDraft, persistProfile, showProfileUpdateError]);
 
   const finishNameEditing = useCallback(() => {
     if (!nameEditingRef.current) {
@@ -312,7 +325,27 @@ export default function GroupOptions({
             )}
           </View>
 
-          <GroupMembersSection groupId={groupId} members={groupDetails?.members ?? []} />
+          <GroupMembersSection groupId={groupId} members={groupDetails.members} />
+
+          <View style={styles.replySettings}>
+            <Text style={styles.sectionTitle}>回复设置 · 下次召唤生效</Text>
+            <ToggleField
+              layout="inline"
+              label="流式输出"
+              hint="群内所有 AI 边生成边显示回复"
+              value={group.streamingReply}
+              disabled={savingReplySettings}
+              onValueChange={streamingReply => void saveReplySettings({ streamingReply })}
+            />
+            <ToggleField
+              layout="inline"
+              label="允许多气泡回复"
+              hint={canSegment ? '全群按空行分段，可与流式同时开启' : '当前主题使用单气泡，切回支持分段的主题后恢复原设置'}
+              value={canSegment && group.allowMultipleBubbles}
+              disabled={!canSegment || savingReplySettings}
+              onValueChange={allowMultipleBubbles => void saveReplySettings({ allowMultipleBubbles })}
+            />
+          </View>
 
           <TouchableOpacity style={styles.menuItem} activeOpacity={0.7} onPress={onSearchMessages}>
             <Text style={styles.menuItemTitle}>搜索聊天记录</Text>

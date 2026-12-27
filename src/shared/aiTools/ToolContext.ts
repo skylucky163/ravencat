@@ -197,25 +197,25 @@ export class ToolContext {
     const snapshot = this.getRuntimeSnapshot();
     const actorName = snapshot.actorName || '未知AI';
     const actorAgentId = snapshot.actorAgentId || '未绑定';
-    const sourceLabel = this.#describeTriggerSource(snapshot.triggerSource);
-    const reasonLabel = this.#describeTriggerReason(snapshot.triggerReason);
-    const entityLabel = this.#describeRelatedEntity(
-      snapshot.relatedEntityType,
-      snapshot.relatedEntityId
-    );
     const capabilityLabel =
       snapshot.capabilities.length > 0
         ? snapshot.capabilities.join(', ')
         : '未声明额外能力';
 
-    return [
+    const identity = [
       '【当前运行上下文】',
       `- 你的名称：${actorName}`,
       `- 你的稳定身份ID：${actorAgentId}`,
-      `- 当前触发来源：${sourceLabel}`,
-      `- 当前触发原因：${reasonLabel}`,
-      `- 当前关联对象：${entityLabel}`,
-      `- 当前能力边界：${capabilityLabel}`,
+    ];
+    const boundary = `- 当前能力边界：${capabilityLabel}`;
+    // 思念的起因只由交互环境说明。工具仍可读取完整的运行快照。
+    if (snapshot.triggerSource === 'raven_cat_longing') return [...identity, boundary].join('\n');
+    return [
+      ...identity,
+      `- 当前触发来源：${this.#describeTriggerSource(snapshot.triggerSource)}`,
+      `- 当前触发原因：${this.#describeTriggerReason(snapshot.triggerReason)}`,
+      `- 当前关联对象：${this.#describeRelatedEntity(snapshot.relatedEntityType, snapshot.relatedEntityId)}`,
+      boundary,
       '- 上述内容用于解释你为什么会被唤起，不代表用户输入。',
     ].join('\n');
   }
@@ -226,7 +226,6 @@ export class ToolContext {
       ledger: '羽库记账自动触发（ledger）',
       moments: '时刻动态触发（moments）',
       host: '主理AI管理链路（host）',
-      raven_cat_wake: 'RavenCat Self Wake 自主运行（raven_cat_wake）',
       raven_cat_ai_schedule: 'RavenCat AI Schedule 自主运行（raven_cat_ai_schedule）',
       diary: '日记链路（diary）【已移除该功能】',
     };
@@ -243,8 +242,7 @@ export class ToolContext {
       moment_manual_comment: '用户手动要求你为指定时刻生成评论',
       moment_auto_interaction: '系统正在为指定时刻执行自动互动',
       moment_manual_interaction: '用户手动要求你与指定时刻互动',
-      self_wake: '主理 AI 的 Self Wake 已取得本次行动机会',
-      ai_schedule: '主理 AI 的一条 AI Schedule 已到期并取得本次行动机会',
+      ai_schedule: '你的日程已到期，你可以根据当前情况决定是否行动',
     };
 
     return reasonMap[triggerReason] || `未命名原因（${triggerReason || 'unknown'}）`;
@@ -264,7 +262,6 @@ export class ToolContext {
       ledger_record_batch: '记账记录批次',
       moment: '时刻动态',
       moment_comment_draft: '时刻评论草稿',
-      raven_cat_self_wake: 'Self Wake',
       raven_cat_ai_schedule: 'AI Schedule',
     };
 

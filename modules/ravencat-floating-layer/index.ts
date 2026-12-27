@@ -33,6 +33,7 @@ export {
   recordCompanionRunnerCompletion,
   recordFloatingMessageTaskCompletion,
   setCompanionSchedulingEnabled,
+  scheduleLongingReview,
   scheduleAIScheduleTrigger,
   setAppForeground,
   startFloatingLayer,

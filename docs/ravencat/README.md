@@ -7,7 +7,8 @@
 | 文档 | 职责 |
 | --- | --- |
 | [能力模型](capability-model.md) | 用户功能、底层能力、开关与依赖边界 |
-| [主动伴随](proactive-companion.md) | 主理 AI 的日程执行、开关、响应证据、Headless 与有界执行期 |
+| [主动伴随](proactive-companion.md) | 每位 AI 的日程执行、开关、响应证据、Headless 与有界执行期 |
+| [主动联系与思念引擎](proactive-wake-development-plan.md) | 每位 AI 的计分、复核、活动与未回复跟进 |
 | [AI 日程](ai-schedule.md) | 唯一日程状态、工具、投影、claim 与升级 |
 | [悬浮交互](floating-interaction.md) | 悬浮球、快捷聊天、Extract/Shot 与 Overlay FGS |
 | [系统访问与权限](system-access-and-permissions.md) | 能力状态、按需授权、设置引导与 OEM 限制 |
@@ -17,7 +18,9 @@
 | [网易云工具包](netease-music-tool-package.md) | 公开数据、官方 App 点歌与 MediaSession 的八个工具 |
 | [一起听](together-listening.md) | 独立 Activity、双向邀请与跨 Feature 展示 |
 
-## 唯一自主执行链
+## 主动联系的执行链
+
+日程到期和思念达到阈值都可以获得行动机会。两者独立开关，共用 Chat 单聊执行权和 Agent。下图是日程路径。
 
 Self Wake 已合并到 AI 日程。用户提醒与 AI 自己安排未来行动使用同一套 `raven_cat_ai_schedules`、scheduleId、管理工具、keyed 原生投影与执行入口。不存在第二套单值 Self Wake 计划或 successor 工具。
 
@@ -25,7 +28,7 @@ Self Wake 已合并到 AI 日程。用户提醒与 AI 自己安排未来行动�
 日程工具 → SQLite scheduled
 → commit 后 keyed Alarm / WorkManager 投影
 → native gate → Companion execution host
-→ Host bootstrap 与主理身份解析 → SQLite claim
+→ Host bootstrap 与日程所属 AI 身份解析 → SQLite claim
 → 正常 Agent Runtime / 已授权工具 / Chat 事实
 → consume 与 runner 终态回执
 ```

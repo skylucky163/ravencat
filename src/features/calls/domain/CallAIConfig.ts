@@ -9,8 +9,13 @@ export interface CallAIConfig {
   apiKey: string;
   apiBaseUrl: string;
   systemPrompt?: string;
+  gender?: string | null;
+  age?: number | null;
+  signature?: string | null;
   temperature?: number | null;
   topP?: number | null;
+  thinkingMode?: import('@platform/ai').ThinkingMode;
+  thinkingPolicy?: import('@platform/ai').ThinkingPolicy;
   disableThinking?: boolean;
   reasoningEffort?: import('@platform/ai').ReasoningEffort;
   maxTokens?: number | null;

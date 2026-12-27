@@ -333,7 +333,7 @@ const toolSources = [
   'TogetherListeningToolRuntime.ts',
 ].map((name) => fs.readFileSync(path.join(repoRoot, 'src/features/togetherListening/aiTools', name), 'utf8')).join('\n');
 for (const forbidden of [
-  'requestProactiveChatReply', 'scheduleSelfWake', 'appendExternalAssistantMessage',
+  'requestProactiveChatReply', 'appendExternalAssistantMessage',
   'sendMessage', 'AIMessageDeliveryCoordinator',
 ]) assert.equal(toolSources.includes(forbidden), false, `Together Listening AI Tool 不得调用 ${forbidden}`);
 

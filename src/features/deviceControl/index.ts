@@ -5,6 +5,7 @@
  */
 
 export {
+  addAccessibilityStateChangeListener,
   addAssistantDownloadProgressListener,
   captureDeviceObserverScreenshot,
   clearInstalledAppIconCache,

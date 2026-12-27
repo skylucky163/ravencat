@@ -3,7 +3,7 @@
 import type { PromptPackBlock, PromptPackScenario } from '../prompt';
 
 export interface HostModelRunPreparationInput {
-  scenario: PromptPackScenario;
+  scenario: PromptPackScenario | 'mail.reply';
   currentAiId: string;
   isHostAI: boolean;
   persistentAllowedToolNames: readonly string[];

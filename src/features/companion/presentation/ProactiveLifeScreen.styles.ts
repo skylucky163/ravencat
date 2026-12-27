@@ -13,7 +13,7 @@ export const createStyles = (theme: PresentationTheme) => {
     navigation: { paddingHorizontal: 20, paddingVertical: 4, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
     iconButton: { width: 48, height: 44, justifyContent: 'center' },
     navSpacer: { width: 48 },
-    navTitle: { color: light, fontSize: 17, letterSpacing: 3 },
+    navTitle: { flexShrink: 1, color: light, fontSize: 17, letterSpacing: 3 },
     intro: { alignItems: 'center', paddingHorizontal: 20, marginTop: 28 },
     eyebrow: { color: light, opacity: 0.65, fontSize: 10, letterSpacing: 2 },
     title: { color: light, fontSize: 28, fontWeight: '300', letterSpacing: 9, marginTop: 13, marginBottom: 7, paddingLeft: 9 },

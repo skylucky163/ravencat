@@ -5,19 +5,22 @@ import { ActivityIndicator, BackHandler, ScrollView, Text, View } from 'react-na
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { ListItem, ModelPickerModal, NavigationHeader, ToggleField, showAppDialog, useModelManagementNavigation } from '@shared/ui';
+import { ListItem, ModelPickerModal, NavigationHeader, ToggleDetailRow, showAppDialog, useModelManagementNavigation } from '@shared/ui';
 import { ThemedSurface, useTheme } from '@shared/theme';
 import {
   listStickerModelCandidates,
   setStickerEmbeddingModel,
   setStickerRecognitionModel,
-  setStickerAutomaticRecognitionEnabled,
+  setStickerRecognitionEnabled,
+  setStickerVectorizationEnabled,
 } from '../../application/StickerSystemModels';
 import type {
   StickerModelConfigRef,
   StickerModelSelection,
 } from '../../domain/StickerSystemConfig';
 import { useStickerSystemStyles } from './styles';
+import StickerExportScreen from './StickerExportScreen';
+import StickerImportScreen from './StickerImportScreen';
 import StickerSystemGroupsScreen from './StickerSystemGroupsScreen';
 import StickerSystemLibraryScreen from './StickerSystemLibraryScreen';
 import { StickerProcessingSummary } from './StickerProcessingSummary';
@@ -25,11 +28,13 @@ import { useStickerProcessingProgress } from './useStickerProcessingProgress';
 
 type PickerKind = 'recognition' | 'embedding';
 
-type StickerSystemView = 'system' | 'library' | 'groups';
+type StickerSystemView = 'system' | 'library' | 'groups' | 'import' | 'export';
 
 interface StickerSystemHomeScreenProps {
   onOpenLibrary: () => void;
   onOpenGroups: () => void;
+  onOpenImport: () => void;
+  onOpenExport: () => void;
   onOpenProgress: () => void;
 }
 
@@ -43,10 +48,11 @@ function getErrorMessage(error: unknown): string {
  * 其余失效原因（incomplete / deleted / capability 不匹配）统一显示不可用。
  */
 function modelSelectionSubtitle(
-  selection: StickerModelSelection | null,
-  unconfiguredText: string,
+  selection: StickerModelSelection | undefined,
+  modelLabel: string,
 ): string {
-  if (!selection || selection.status === 'unconfigured') return unconfiguredText;
+  if (!selection) return '状态读取失败';
+  if (selection.status === 'unconfigured') return `选择${modelLabel}`;
   if (selection.status === 'active' && selection.name) return selection.name;
   return '所选模型不可用';
 }
@@ -54,42 +60,64 @@ function modelSelectionSubtitle(
 export default function StickerSystemScreen({ onBack, onOpenProgress }: { onBack: () => void; onOpenProgress: () => void }) {
   const styles = useStickerSystemStyles();
   const [view, setView] = useState<StickerSystemView>('system');
+  const [transferBusy, setTransferBusy] = useState(false);
   const returnToSystem = useCallback(() => setView('system'), []);
 
   useFocusEffect(useCallback(() => {
     if (view === 'system') return;
     // 内部视图不占导航栈记录；失焦后交还系统返回事件所有权。
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      // 导入导出正在执行时只消费返回事件，避免打断原生保存或分享流程。
+      if (transferBusy) return true;
       returnToSystem();
       return true;
     });
     return () => subscription.remove();
-  }, [returnToSystem, view]));
+  }, [returnToSystem, transferBusy, view]));
 
-  const title = view === 'library' ? '全部表情包' : view === 'groups' ? '分组管理' : '表情包系统';
+  const title = view === 'library' ? '全部表情包'
+    : view === 'groups' ? '分组管理'
+      : view === 'import' ? '导入表情包'
+        : view === 'export' ? '导出表情包' : '表情包系统';
+
+  const handleGoBack = useCallback(() => {
+    if (view === 'system') {
+      onBack();
+      return;
+    }
+    if (transferBusy) return;
+    returnToSystem();
+  }, [onBack, returnToSystem, transferBusy, view]);
 
   // 内部切换只替换内容，保留原生安全区和导航栏，避免重新挂载时的布局跳动。
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       <NavigationHeader
         title={title}
-        onGoBack={view === 'system' ? onBack : returnToSystem}
+        onGoBack={handleGoBack}
         help={view === 'system' ? { sections: [
-          { title: '选择模型', body: '模型在辅助模型中心统一管理，这里只选择表情包系统使用的模型。' },
-          { title: '自动识别', body: '默认关闭，仍可在处理进度中手动识别单张。开启后在 App 前台空闲时逐张识别，切到后台会暂停；手动填写过的内容不会被自动覆盖。动态图需手动填写含义。' },
-          { title: '识别与语义索引', body: '识别生成表情含义，完成后即可发送和关键词搜索。语义索引由向量化模型另行建立，用于按含义搜索；识别完成不代表索引已齐全。未配置向量模型或向量化失败不影响发送和关键词搜索，失败项需手动补齐或重建。' },
+          { title: '选择模型', body: '点开关下方的说明可选择或更换模型。选择模型不会打开开关，两项能力可以独立使用。' },
+          { title: '视觉识别表情', body: '默认关闭。开启后在 App 前台空闲时逐张识别，切到后台会暂停；手动填写过的内容不会被自动覆盖。关闭后识别与重新识别都会提示先开启。未标注的动态图需手动填写名称，含义选填。' },
+          { title: '向量化表情', body: '可为已标注的表情建立索引，只有手填名称也可以。关闭后保留已有索引，搜索只匹配关键词。补齐或重建索引前需开启向量化。' },
           { title: '切换与维护索引', body: '切换模型保留旧向量；切回同一模型版本可继续使用匹配索引，新增项可在处理进度中补齐。没有匹配索引的新模型需手动重建；全部成功后才替换旧索引，失败或取消保留旧数据。' },
+          { title: '导入与导出', body: '导入支持本地图片、图床直链、标准 JSON 和离线 ZIP，确认前不会联网，也不会把清单或链接交给模型。导出按全部、按分组或自由多选打包成 ZIP，可保存到文件或唤起系统分享。' },
         ] } : undefined}
       />
       {view === 'library' ? (
         <StickerSystemLibraryScreen />
       ) : view === 'groups' ? (
         <StickerSystemGroupsScreen />
+      ) : view === 'import' ? (
+        <StickerImportScreen onBusyChange={setTransferBusy} />
+      ) : view === 'export' ? (
+        <StickerExportScreen onFinished={returnToSystem} onBusyChange={setTransferBusy} />
       ) : (
         <StickerSystemHomeScreen
           onOpenProgress={onOpenProgress}
           onOpenLibrary={() => setView('library')}
           onOpenGroups={() => setView('groups')}
+          onOpenImport={() => setView('import')}
+          onOpenExport={() => setView('export')}
         />
       )}
     </SafeAreaView>
@@ -99,6 +127,8 @@ export default function StickerSystemScreen({ onBack, onOpenProgress }: { onBack
 function StickerSystemHomeScreen({
   onOpenLibrary,
   onOpenGroups,
+  onOpenImport,
+  onOpenExport,
   onOpenProgress,
 }: StickerSystemHomeScreenProps) {
   const styles = useStickerSystemStyles();
@@ -106,7 +136,7 @@ function StickerSystemHomeScreen({
   const { progress: processing, error: processingError, refresh } = useStickerProcessingProgress();
   const manageModels = useModelManagementNavigation();
   const [pickerKind, setPickerKind] = useState<PickerKind | null>(null);
-  const [candidates, setCandidates] = useState<StickerModelConfigRef[]>([]);
+  const [candidates, setCandidates] = useState<StickerModelConfigRef[] | null>(null);
   const [working, setWorking] = useState(false);
   const loading = processing === null && processingError === null;
 
@@ -116,34 +146,40 @@ function StickerSystemHomeScreen({
     }
   }, [processing, processingError]);
 
-  const openPicker = useCallback(async (kind: PickerKind) => {
-    setPickerKind(kind);
-    setCandidates([]);
-    try {
-      const models = await listStickerModelCandidates(kind === 'recognition' ? 'ocr' : 'embedding');
-      setCandidates(models);
-    } catch (error) {
-      showAppDialog({ title: '加载失败', message: getErrorMessage(error), tone: 'error' });
+  useEffect(() => {
+    if (!pickerKind) {
+      setCandidates(null);
+      return;
     }
-  }, []);
+    // 关闭后再打开另一行时，旧弹窗的候选列表不能覆盖新用途。
+    let active = true;
+    void listStickerModelCandidates(pickerKind === 'recognition' ? 'ocr' : 'embedding').then(models => {
+      if (active) setCandidates(models);
+    }).catch(error => {
+      if (!active) return;
+      setPickerKind(null);
+      showAppDialog({ title: '加载失败', message: getErrorMessage(error), tone: 'error' });
+    });
+    return () => { active = false; };
+  }, [pickerKind]);
 
-  const handleSelectModel = useCallback(async (modelConfigId: string | null) => {
-    if (!pickerKind) return;
+  const save = async (operation: () => Promise<unknown>) => {
     setWorking(true);
     try {
-      if (pickerKind === 'recognition') {
-        await setStickerRecognitionModel(modelConfigId);
-      } else {
-        await setStickerEmbeddingModel(modelConfigId);
-      }
-      setPickerKind(null);
+      await operation();
       await refresh();
     } catch (error) {
       showAppDialog({ title: '保存失败', message: getErrorMessage(error), tone: 'error' });
     } finally {
       setWorking(false);
     }
-  }, [pickerKind, refresh]);
+  };
+
+  const handleSelectModel = (modelConfigId: string | null) => save(async () => {
+    const select = pickerKind === 'recognition' ? setStickerRecognitionModel : setStickerEmbeddingModel;
+    await select(modelConfigId);
+    setPickerKind(null);
+  });
 
   // picker 的选中标记只看当前 picker 对应的那一个绑定，两个 picker 互不干扰。
   const boundModelConfigId = pickerKind === 'recognition'
@@ -158,32 +194,18 @@ function StickerSystemHomeScreen({
         <ScrollView showsVerticalScrollIndicator={false}>
           <Text style={styles.sectionTitle}>模型配置</Text>
           <ThemedSurface variant="card" style={styles.card}>
-            <ToggleField label="自动识别新表情" layout="inline" rowStyle={styles.row}
-              value={processing?.automaticRecognitionEnabled ?? false} disabled={working || processing === null}
-              onValueChange={enabled => {
-                setWorking(true);
-                void setStickerAutomaticRecognitionEnabled(enabled).then(refresh).catch(error => {
-                  showAppDialog({ title: '保存失败', message: getErrorMessage(error), tone: 'error' });
-                }).finally(() => setWorking(false));
-              }} />
-            <ListItem
-              title="视觉识别模型"
-              subtitle={processing ? modelSelectionSubtitle(
-                processing.recognitionModel,
-                '未配置视觉识别模型',
-              ) : '状态读取失败'}
-              rightContent={<Ionicons name="chevron-forward" size={16} color={theme.colors.text.secondary} />}
-              onPress={() => void openPicker('recognition')}
-            />
-            <ListItem
-              title="向量化模型"
-              subtitle={processing ? modelSelectionSubtitle(
-                processing.embeddingModel,
-                '未配置向量化模型，当前使用文本搜索',
-              ) : '状态读取失败'}
-              rightContent={<Ionicons name="chevron-forward" size={16} color={theme.colors.text.secondary} />}
-              onPress={() => void openPicker('embedding')}
-            />
+            <ToggleDetailRow title="视觉识别表情" divider
+              description={`自动识别图片含义 · ${modelSelectionSubtitle(processing?.recognitionModel, '视觉识别模型')}`}
+              detailAccessibilityLabel="选择视觉识别模型"
+              onOpenDetail={() => setPickerKind('recognition')}
+              value={processing?.recognitionEnabled ?? false} disabled={working || processing === null}
+              onValueChange={enabled => void save(() => setStickerRecognitionEnabled(enabled))} />
+            <ToggleDetailRow title="向量化表情"
+              description={`按含义搜索表情 · ${modelSelectionSubtitle(processing?.embeddingModel, '向量化模型')}`}
+              detailAccessibilityLabel="选择向量化模型"
+              onOpenDetail={() => setPickerKind('embedding')}
+              value={processing?.vectorizationEnabled ?? false} disabled={working || processing === null}
+              onValueChange={enabled => void save(() => setStickerVectorizationEnabled(enabled))} />
           </ThemedSurface>
           <Text style={styles.sectionTitle}>处理进度</Text>
           <View style={{ marginHorizontal: theme.spacing.lg }}>
@@ -204,13 +226,29 @@ function StickerSystemHomeScreen({
             />
           </ThemedSurface>
 
+          <Text style={styles.sectionTitle}>导入与导出</Text>
+          <ThemedSurface variant="card" style={styles.card}>
+            <ListItem
+              title="导入表情包"
+              subtitle="本地图片、图床直链、标准 JSON 或离线 ZIP"
+              rightContent={<Ionicons name="chevron-forward" size={16} color={theme.colors.text.secondary} />}
+              onPress={onOpenImport}
+            />
+            <ListItem
+              title="导出表情包"
+              subtitle="全部、按分组或自由多选，保存或分享 ZIP"
+              rightContent={<Ionicons name="chevron-forward" size={16} color={theme.colors.text.secondary} />}
+              onPress={onOpenExport}
+            />
+          </ThemedSurface>
+
           <View style={{ height: 32 }} />
         </ScrollView>
       )}
 
       <ModelPickerModal visible={pickerKind !== null} onClose={() => setPickerKind(null)}
         title={pickerKind === 'recognition' ? '选择视觉识别模型' : '选择向量化模型'}
-        models={candidates} selectedModel={boundModelConfigId} disabled={working}
+        models={candidates ?? []} loading={candidates === null} selectedModel={boundModelConfigId} disabled={working}
         onSelect={id => { void handleSelectModel(id); }} onClear={() => { void handleSelectModel(null); }}
         onManageModels={() => manageModels(pickerKind === 'recognition' ? 'ocr' : 'embedding')}
         emptyText="暂无可选模型，请先到辅助模型中心添加配置。" />

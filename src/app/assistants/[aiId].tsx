@@ -10,9 +10,9 @@ export default function AssistantProfileRoute() {
     onEdit={() => router.push(`/assistants/${encodeURIComponent(aiId)}/edit` as Href)}
     onSendMessage={() => router.dismissTo(`/chat/${encodeURIComponent(aiId)}` as Href)}
     onOpenMoments={() => router.push(`/assistants/${encodeURIComponent(aiId)}/moments` as Href)}
+    onOpenActivity={() => router.push(`/raven-cat/recent?aiId=${encodeURIComponent(aiId)}` as Href)}
+    onOpenLonging={() => router.push(`/raven-cat/longing?aiId=${encodeURIComponent(aiId)}` as Href)}
+    onOpenSchedule={() => router.push(`/raven-cat/proactive-life?aiId=${encodeURIComponent(aiId)}` as Href)}
     onOpenCodeLibrary={() => router.push(`/assistants/${encodeURIComponent(aiId)}/works` as Href)}
-    onOpenModelSettings={() => router.push(`/assistants/${encodeURIComponent(aiId)}/model-settings` as Href)}
-    onOpenContextSettings={() => router.push(`/assistants/${encodeURIComponent(aiId)}/context-settings` as Href)}
-    onOpenSummary={() => router.push(`/chat/${encodeURIComponent(aiId)}/summary` as Href)}
   /> : <Redirect href={'/conversations' as Href} />;
 }

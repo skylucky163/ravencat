@@ -185,8 +185,8 @@ const phoneToolsSources = [
 ].map(readRepoFile).join('\n');
 assert.doesNotMatch(
   phoneToolsSources,
-  /@features\/companion|SelfWake|Autonomous/u,
-  'Protected Apps owner 不得依赖 Companion 或 WAKE runtime',
+  /@features\/companion|Autonomous/u,
+  'Protected Apps 不得依赖 Companion 或自主执行模块',
 );
 
 const screenCaptureSources = [

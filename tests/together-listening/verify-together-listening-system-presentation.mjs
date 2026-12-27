@@ -169,7 +169,6 @@ for (const forbidden of [
   'ProcessAIReply',
   'runHostAgent',
   'requestProactiveChatReply',
-  'scheduleSelfWake',
   'appendExternalAssistantMessage',
 ]) {
   assert.equal(combinedNewSources.includes(forbidden), false, `LISTEN-7 禁止依赖 ${forbidden}`);

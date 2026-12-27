@@ -13,7 +13,8 @@ interface AIAssistantConfig {
   maxTokensField?: AIClientConfig['maxTokensField'];
   topP?: number | null;
   systemPrompt?: string;
-  omitHttpDiagnosticBodies?: true;
+  thinkingMode?: import('./reasoning').ThinkingMode;
+  thinkingPolicy?: AIClientConfig['thinkingPolicy'];
   disableThinking?: boolean;
   reasoningEffort?: import('./reasoning').ReasoningEffort;
   thinkTagMode?: AIClientConfig['thinkTagMode'];
@@ -39,7 +40,8 @@ export function createAIClient(aiAssistant: AIAssistantConfig): BaseAIClient {
     maxTokensField: aiAssistant.maxTokensField,
     topP: aiAssistant.topP,
     systemPrompt: aiAssistant.systemPrompt,
-    omitHttpDiagnosticBodies: aiAssistant.omitHttpDiagnosticBodies,
+    thinkingMode: aiAssistant.thinkingMode,
+    thinkingPolicy: aiAssistant.thinkingPolicy,
     disableThinking: aiAssistant.disableThinking,
     reasoningEffort: aiAssistant.reasoningEffort,
     thinkTagMode: aiAssistant.thinkTagMode,

@@ -12,7 +12,7 @@ export const IMAGE_GENERATION_STAGE_LABELS = {
   preparing: '准备画面', generating: '正在绘制', downloading: '取回图片', checking: '整理图片', saving: '完成处理中',
 };
 interface Props {
-  busy: boolean;
+  startedAt: number | null;
   ratio: number;
   ratioLabel: string;
   progress: ImageGenerationProgress | null;
@@ -20,16 +20,16 @@ interface Props {
   onOpenImage(): void;
 }
 
-function DrawingActivity({ stage, previewIndex }: { stage: string; previewIndex?: number }) {
+function DrawingActivity({ stage, previewIndex, startedAt }: { stage: string; previewIndex?: number; startedAt: number }) {
   const styles = useThemedStyles(createStyles);
-  const [seconds, setSeconds] = useState(0);
+  const [now, setNow] = useState(Date.now);
 
   useEffect(() => {
-    const started = Date.now();
-    // 本次等待的计时由画布持有；阶段更新和中间预览不重置，也不参与请求裁决。
-    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    // 等待时长以任务开始时间为准，画布重新挂载后仍能显示同一段等待。
+    const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+  const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
 
   return <View pointerEvents="none" style={styles.activity}>
     <View style={styles.timerContent}>
@@ -40,7 +40,8 @@ function DrawingActivity({ stage, previewIndex }: { stage: string; previewIndex?
   </View>;
 }
 
-export default function ImageGenerationCanvas({ busy, ratio, ratioLabel, progress, imageUri, onOpenImage }: Props) {
+export default function ImageGenerationCanvas({ startedAt, ratio, ratioLabel, progress, imageUri, onOpenImage }: Props) {
+  const busy = startedAt !== null;
   const theme = useTheme();
   const styles = useThemedStyles(createStyles);
   const reducedMotion = useReducedMotion();
@@ -73,7 +74,7 @@ export default function ImageGenerationCanvas({ busy, ratio, ratioLabel, progres
         <ImageGenerationPixelEffect key={effectRun} reducedMotion={reducedMotion} hasPreview={busy && preview !== undefined}
           reveal={!busy && imageUri !== null && decodedUri === imageUri} onFinished={finishEffect} />
       </View>}
-      {busy && <DrawingActivity stage={stage} previewIndex={preview?.index} />}
+      {startedAt !== null && <DrawingActivity stage={stage} previewIndex={preview?.index} startedAt={startedAt} />}
       {imageUri && !busy && <View style={styles.expand}><Expand size={17} color={theme.colors.text.primary} /></View>}
     </Pressable>
   </View>;

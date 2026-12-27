@@ -15,6 +15,7 @@ interface UseModelSelectionProps {
 
 interface UseModelSelectionReturn {
   selectedModel: string;
+  selectedInfo?: ModelInfo;
   availableModels: ModelInfo[];
   isLoadingModels: boolean;
   showModelPicker: boolean;
@@ -32,13 +33,15 @@ export default function useModelSelection({
   resetKey,
   onNoModels,
 }: UseModelSelectionProps): UseModelSelectionReturn {
-  const [availableModels, setAvailableModels] = useState<ModelInfo[]>([]);
+  const [catalog, setCatalog] = useState<{ apiBaseUrl: string; apiKey: string; models: ModelInfo[] }>();
+  // 连接切换后的首次渲染也不能把旧列表中同名模型的元数据交给新连接。
+  const availableModels = catalog && catalog.apiBaseUrl === apiBaseUrl && catalog.apiKey === apiKey ? catalog.models : [];
   const [isLoadingModels, setIsLoadingModels] = useState(false);
   const [showModelPicker, setShowModelPicker] = useState(false);
   const request = useRef({ revision: 0 });
   const resetModelSelection = useCallback(() => {
     request.current.revision++;
-    setAvailableModels([]);
+    setCatalog(undefined);
     setShowModelPicker(false);
     setIsLoadingModels(false);
   }, []);
@@ -72,7 +75,7 @@ export default function useModelSelection({
         return;
       }
 
-      setAvailableModels(models);
+      setCatalog({ apiBaseUrl, apiKey, models });
 
       if (models.length > 0) {
         setShowModelPicker(true);
@@ -91,6 +94,7 @@ export default function useModelSelection({
 
   return {
     selectedModel,
+    selectedInfo: availableModels.find(item => item.id === selectedModel.trim()),
     availableModels,
     isLoadingModels,
     showModelPicker,

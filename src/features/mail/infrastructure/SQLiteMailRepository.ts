@@ -111,7 +111,8 @@ export const sqliteMailRepository: MailRepository = {
     return attempts;
   }),
 
-  sendFromAssistant: ({ assistantRecipient, ...mail }, operationId, deliverAt) => databaseCoordinator.transaction(task('assistant-send'), async tx => {
+  sendFromAssistant: ({ assistantRecipient, ...mail }, operationId, deliverAt, assertCurrent) => databaseCoordinator.transaction(task('assistant-send'), async tx => {
+    await assertCurrent?.(tx);
     const pending = await tx.getFirstAsync<{ deliverAt: number }>(`
       SELECT deliver_at AS deliverAt FROM mail_pending_deliveries WHERE tool_operation_id = ?`, [operationId]);
     if (pending) return { status: 'scheduled', deliverAt: pending.deliverAt };
@@ -148,16 +149,17 @@ export const sqliteMailRepository: MailRepository = {
       SELECT * FROM mail_messages WHERE thread_id = ? AND id < ? ORDER BY id DESC LIMIT ?
     ) ORDER BY id`, [threadId, beforeId, limit]),
 
-  completeReply: ({ messageId, attempt }, body, deliverAt) => databaseCoordinator.transaction(task('complete'), async tx => {
+  completeReply: ({ messageId, attempt }, body) => databaseCoordinator.transaction(task('complete'), async tx => {
+    const now = new Date().toISOString();
     const source = await tx.getFirstAsync<MailMessage>(`
       UPDATE mail_messages SET reply_state = 'replied', reply_expires_at = NULL
       WHERE id = ? AND reply_attempt = ? AND reply_state = 'running' AND reply_expires_at > ?
-      RETURNING ${storedMessage}`, [messageId, attempt, new Date().toISOString()]);
+      RETURNING ${storedMessage}`, [messageId, attempt, now]);
     if (!source) return false;
     await tx.runAsync(`
-      INSERT INTO mail_pending_deliveries (${deliveryEnvelope}, deliver_at, reply_to_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [source.threadId, source.assistantId, source.assistantName, source.subject, body, deliverAt, source.id]);
+      INSERT INTO mail_messages (${deliveryEnvelope}, direction, transport, created_at, reply_to_id)
+      VALUES (?, ?, ?, ?, ?, 'from_assistant', 'in_app', ?, ?)`,
+    [source.threadId, source.assistantId, source.assistantName, source.subject, body, now, source.id]);
     return true;
   }),
 

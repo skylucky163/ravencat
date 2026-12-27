@@ -6,6 +6,11 @@ export class ImageFileReadError extends Error {
   constructor(message: string, options?: ErrorOptions) { super(message, options); this.name = 'ImageFileReadError'; }
 }
 
+/** 已检查的静态图片等比缩小，输出保留透明通道。使用方持有并释放返回的缓存。 */
+export async function resizeStaticPng(uri: string, maxEdge: number, maxBytes: number) {
+  return nativeVisionImage.resizeStaticPng(uri, maxEdge, maxBytes);
+}
+
 /** 文件边界确认的图片事实：真实容器格式、原始像素尺寸、字节数与动画标记。 */
 export interface LocalImageInspection {
   mimeType: string;

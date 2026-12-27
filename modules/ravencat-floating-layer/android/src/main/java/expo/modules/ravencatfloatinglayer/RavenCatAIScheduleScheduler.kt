@@ -13,11 +13,15 @@ import expo.modules.ravencatfloatinglayer.companion.RavenCatCompanionExecutionOu
 import expo.modules.ravencatfloatinglayer.companion.RavenCatCompanionWakeDispatcher
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 
+// 思念只有一个待复核位置。这个原生键不属于任何 AI 日程，也不参与日程对账。
+internal const val LONGING_REVIEW_ID = "longing-review"
+
 /**
- * 单条 AI Schedule 的 keyed native projection（执行镜像）。
+ * 日程与思念共用的原生执行镜像。
  *
  * 每条 scheduleId 拥有独立 Alarm 与 OneTimeWork，二者汇入同一执行 gate。
  * 原生只保存可重建的执行副本，SQLite 仍是业务真值。
@@ -127,16 +131,16 @@ internal object RavenCatAIScheduleWorkScheduler {
       .addTag(WORK_TAG)
       .build()
     WorkManager.getInstance(context).enqueueUniqueWork(
-      uniqueWorkName(projection.scheduleId),
+      uniqueWorkName(projection.scheduleId, projection.projectionToken),
       ExistingWorkPolicy.REPLACE,
       request,
     ).result.get()
   }
 
   @Synchronized
-  fun cancelTrigger(context: Context, scheduleId: String) {
+  fun cancelTrigger(context: Context, scheduleId: String, token: String? = null) {
     WorkManager.getInstance(context)
-      .cancelUniqueWork(uniqueWorkName(scheduleId))
+      .cancelUniqueWork(uniqueWorkName(scheduleId, token))
       .result
       .get()
   }
@@ -152,7 +156,9 @@ internal object RavenCatAIScheduleWorkScheduler {
   private fun delayUntil(epochMs: Long) = max(0L, epochMs - System.currentTimeMillis())
 
   /** scheduleId 不是合法 raw work name 时退化为稳定哈希，避免非法 / 超长 identity。 */
-  internal fun uniqueWorkName(scheduleId: String): String {
+  private fun uniqueWorkName(scheduleId: String, token: String?): String {
+    // 复核结束前就要登记下一轮。按投递版本区分，避免 REPLACE 停掉仍在等待本轮回执的 Worker。
+    if (scheduleId == LONGING_REVIEW_ID) return "ravencat_longing_${checkNotNull(token)}"
     if (SAFE_ID.matches(scheduleId)) return UNIQUE_PREFIX + scheduleId
     val digest = MessageDigest.getInstance("SHA-256")
       .digest(scheduleId.toByteArray(Charsets.UTF_8))
@@ -184,7 +190,7 @@ internal object RavenCatAIScheduleScheduler {
     retireLegacySelfWakeProjection(context)
     RavenCatAIScheduleStore.setEnabled(context, enabled)
     if (!enabled) {
-      RavenCatAIScheduleStore.list(context).forEach { cancel(context, it.scheduleId) }
+      list(context).forEach { cancel(context, it.scheduleId) }
     } else {
       restoreFutureAlarms(context)
     }
@@ -192,7 +198,24 @@ internal object RavenCatAIScheduleScheduler {
 
   @Synchronized
   fun schedule(context: Context, projection: RavenCatAIScheduleProjection): RavenCatAIScheduleProjection {
+    require(projection.scheduleId != LONGING_REVIEW_ID)
     check(RavenCatAIScheduleStore.isEnabled(context)) { "主动伴随关闭时不能建立日程投影" }
+    return arm(context, projection)
+  }
+
+  @Synchronized
+  fun scheduleLongingReview(context: Context, aiId: String?, reviewAt: Long) {
+    val previous = RavenCatAIScheduleStore.get(context, LONGING_REVIEW_ID)
+    if (previous != null) {
+      if (previous.ownerAIId == aiId && previous.expectedRemindAtEpochMs == reviewAt) return
+      revoke(context, LONGING_REVIEW_ID, previous.projectionToken)
+    }
+    if (aiId != null) {
+      arm(context, RavenCatAIScheduleProjection(LONGING_REVIEW_ID, aiId, reviewAt, UUID.randomUUID().toString()))
+    }
+  }
+
+  private fun arm(context: Context, projection: RavenCatAIScheduleProjection): RavenCatAIScheduleProjection {
     RavenCatAIScheduleStore.put(context, projection)
     try {
       RavenCatAIScheduleWorkScheduler.scheduleTrigger(context, projection)
@@ -209,13 +232,21 @@ internal object RavenCatAIScheduleScheduler {
 
   @Synchronized
   fun cancel(context: Context, scheduleId: String) {
+    require(scheduleId != LONGING_REVIEW_ID)
+    revoke(context, scheduleId, null)
+  }
+
+  private fun revoke(context: Context, scheduleId: String, token: String?) {
     RavenCatAIScheduleStore.remove(context, scheduleId)
     RavenCatAIScheduleAlarmScheduler.cancel(context, scheduleId)
-    RavenCatAIScheduleWorkScheduler.cancelTrigger(context, scheduleId)
+    RavenCatAIScheduleWorkScheduler.cancelTrigger(context, scheduleId, token)
   }
 
   fun list(context: Context): List<RavenCatAIScheduleProjection> =
-    RavenCatAIScheduleStore.list(context)
+    RavenCatAIScheduleStore.list(context).filterNot { it.scheduleId == LONGING_REVIEW_ID }
+
+  private fun isEnabled(context: Context, id: String) =
+    id == LONGING_REVIEW_ID || RavenCatAIScheduleStore.isEnabled(context)
 
   /**
    * 只有版本完全匹配才清镜像并取得执行权；这也是 AI Schedule delivery 的唯一 native gate。
@@ -234,7 +265,7 @@ internal object RavenCatAIScheduleScheduler {
     expectedRemindAtEpochMs: Long,
     projectionToken: String,
   ): RavenCatAIScheduleConsumeOutcome {
-    if (!RavenCatAIScheduleStore.isEnabled(context)) return RavenCatAIScheduleConsumeOutcome.ABSENT
+    if (!isEnabled(context, scheduleId)) return RavenCatAIScheduleConsumeOutcome.ABSENT
     val current = RavenCatAIScheduleStore.get(context, scheduleId)
       ?: return RavenCatAIScheduleConsumeOutcome.ABSENT
     if (
@@ -251,7 +282,7 @@ internal object RavenCatAIScheduleScheduler {
   /** 与 Worker 消费在同一锁内串行；过期 Alarm 不能替换已在执行的新 Work。 */
   @Synchronized
   fun enqueueFromAlarm(context: Context, scheduleId: String, expectedAt: Long, token: String) {
-    if (!RavenCatAIScheduleStore.isEnabled(context)) return
+    if (!isEnabled(context, scheduleId)) return
     val current = RavenCatAIScheduleStore.get(context, scheduleId) ?: return
     if (current.expectedRemindAtEpochMs != expectedAt || current.projectionToken != token) return
     RavenCatAIScheduleWorkScheduler.scheduleTrigger(context, current, immediate = true)
@@ -261,9 +292,8 @@ internal object RavenCatAIScheduleScheduler {
 
   @Synchronized
   fun restoreFutureAlarms(context: Context) {
-    if (!RavenCatAIScheduleStore.isEnabled(context)) return
     RavenCatAIScheduleStore.list(context)
-      .filter { it.expectedRemindAtEpochMs > System.currentTimeMillis() }
+      .filter { isEnabled(context, it.scheduleId) && it.expectedRemindAtEpochMs > System.currentTimeMillis() }
       .forEach { RavenCatAIScheduleAlarmScheduler.schedule(context, it) }
   }
 
@@ -330,12 +360,12 @@ class RavenCatAIScheduleWorker(
       source = "work-manager",
       eventId = scheduleId,
       scheduleRevision = -1L,
-      hostAIId = ownerAIId,
-      triggerKind = "ai_schedule",
+      ownerAIId = ownerAIId,
+      triggerKind = if (scheduleId == LONGING_REVIEW_ID) "longing" else "ai_schedule",
       expectedRemindAtEpochMs = expectedRemindAt,
       projectionToken = projectionToken,
     ) ?: return Result.success()
-    // 与 Self Wake 共用同一个 execution host：一次 delivery 的执行生命周期只由一个 owner 持有。
+    // 由执行宿主统一管理本次日程投递的生命周期。
     return when (RavenCatCompanionExecutionHost.execute(applicationContext, dispatch)) {
       RavenCatCompanionExecutionOutcome.COMPLETED -> Result.success()
       RavenCatCompanionExecutionOutcome.START_REJECTED,

@@ -17,7 +17,7 @@ export interface NetEaseSearchPublicPlaylistsArgs {
 
 export const netEaseSearchPublicPlaylistsDefinition = {
   name: 'netease_search_public_playlists',
-  description: '搜索网易云公开歌单候选。',
+  description: '找一份想听的歌单。',
   parameters: {
     type: 'object',
     properties: {

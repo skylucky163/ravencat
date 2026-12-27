@@ -3,6 +3,7 @@ import {
   MEDIA_ASSET_STORAGE_BACKEND,
   type CreateMediaAssetInput,
 } from '@features/media';
+import { CoordinatedDatabaseError } from '@platform/persistence';
 import { throwIfAbortSignalAborted } from '@shared/runtime/abortSignal';
 import { MomentDomainError } from '../domain/MomentErrors';
 import type { Moment, MomentAudience } from '../domain/MomentRepository';
@@ -22,6 +23,7 @@ export interface MomentMediaDraft {
 }
 
 export interface CreateUserMomentWithMediaInput {
+  mentionAgentIds?: readonly string[];
   content: string;
   media: readonly MomentMediaDraft[];
   /** 可选显示地点；与 Moment 行在同一次事务提交。 */
@@ -98,6 +100,7 @@ export async function createUserMomentWithMedia(
         '时刻媒体发布失败且 prepared backing 清理失败'
       );
     }
+    if (error instanceof CoordinatedDatabaseError && error.cause instanceof MomentDomainError) throw error.cause;
     throw error;
   }
 

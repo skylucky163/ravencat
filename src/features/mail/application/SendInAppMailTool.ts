@@ -15,7 +15,7 @@ export const SendInAppMailTool = {
   name: SEND_IN_APP_MAIL_TOOL,
   definition: {
     name: SEND_IN_APP_MAIL_TOOL,
-    description: '发送一封新应用内邮件，支持定时发送。',
+    description: '寄出应用内邮件。定时发送必须填写 sendAt，省略时立即投递。',
     parameters: {
       type: 'object',
       properties: {
@@ -30,13 +30,22 @@ export const SendInAppMailTool = {
   } satisfies ToolDefinition,
   async execute({ recipient, subject, body, sendAt }: SendInAppMailInput, context: AgentToolExecutionContext): Promise<AgentToolExecutionResult<{ recipient: string; sendAt?: string }>> {
     throwIfAbortSignalAborted(context.abortSignal);
+    const reaction = context.task.type === 'direct_block_reaction';
+    if (reaction && (recipient !== 'user' || sendAt !== undefined)) {
+      return { status: 'error', code: 'INVALID_REACTION_MAIL', retryable: false, modelContent: '关系变更回应只能即时寄给当前用户。' };
+    }
     const deliverAt = sendAt === undefined ? undefined : Date.parse(sendAt);
     if (deliverAt !== undefined && (!Number.isFinite(deliverAt) || deliverAt <= Date.now())) {
       return { status: 'error', code: 'INVALID_MAIL_SEND_TIME', retryable: false, modelContent: '定时发送时间须晚于现在，请重新选择时间。' };
     }
     try {
       const submission = await sendMailFromAssistant({ recipient, subject, body, deliverAt, assistantId: context.task.assistantId,
-        operationId: JSON.stringify([context.runId, context.toolCallId]) });
+        // 同一次关系变化最多寄一封，工具续步换了调用 ID 也不能重复投递。
+        operationId: JSON.stringify(reaction ? [context.runId] : [context.runId, context.toolCallId]),
+        reaction: reaction ? context : undefined });
+      if (reaction && submission.status === 'sent' && !submission.added) {
+        return { status: 'success', data: { recipient }, modelContent: '本次关系变更已寄出过邮件，未重复投递。' };
+      }
       if (submission.status === 'scheduled') {
         const scheduledAt = new Date(submission.deliverAt).toISOString();
         return { status: 'success', data: { recipient, sendAt: scheduledAt }, modelContent: `已设定邮件发送时间为 ${scheduledAt}。` };

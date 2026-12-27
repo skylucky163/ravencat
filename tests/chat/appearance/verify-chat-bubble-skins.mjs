@@ -42,8 +42,12 @@ const asyncStorage = { __esModule: true, default: {
 const footerSettings = load('src/shared/theme/chatFooterSettings.ts', { '@react-native-async-storage/async-storage': asyncStorage });
 const themeStorage = load('src/shared/theme/themeStorage.ts', {
   '@react-native-async-storage/async-storage': asyncStorage,
-  './themeRegistry': themeRegistry, './glassBlur': load('src/shared/theme/glassBlur.ts'), './chatFooterSettings': footerSettings,
+  './themeVariants': themeVariants, './themeRegistry': themeRegistry, './glassBlur': load('src/shared/theme/glassBlur.ts'), './chatFooterSettings': footerSettings,
 });
+for (const [id, canSplit] of [['paper-note', false], ['liquid-glass', true], ['default-dark', true]]) {
+  await themeStorage.saveThemeId(id);
+  assert.equal(await themeStorage.loadChatSegmentationSupport(), canSplit, `${id} 在没有聊天页面时使用相同分段规则`);
+}
 const oldColors = { userText: '#123456', aiText: '#654321' };
 storedSettings.set('presentation.theme.selectedThemeId', 'custom-bubble');
 storedSettings.set('presentation.theme.chatColorOverrides.custom-bubble', JSON.stringify(oldColors));
@@ -61,6 +65,23 @@ assert.deepEqual(themeStorage.parseStoredThemeBackupState({ ...oldBackup,
   chatColorOverrides: { 'custom-bubble': oldColors, 'default-light': { userText: '#abcdef' } } }).chatColorOverrides['default-light'],
 { userText: '#abcdef' }, '不覆盖 daylight 已有配色');
 assert.throws(() => themeStorage.parseStoredThemeBackupState({ selectedThemeId: 'unknown', chatColorOverrides: {} }), /主题标识/);
+
+const daylightColors = { ...oldColors, bubbleUser: '#C0FFEE', bubbleAI: '#FFF8E0' };
+const nightColors = { bubbleAI: '#233B55' };
+await themeStorage.saveChatColorOverrides('default-light', daylightColors);
+await themeStorage.saveChatColorOverrides('default-dark', nightColors);
+const colorBackup = await themeStorage.loadStoredThemeBackupState();
+assert.deepEqual(colorBackup.chatColorOverrides['default-light'], daylightColors);
+assert.deepEqual(colorBackup.chatColorOverrides['default-dark'], nightColors);
+await themeStorage.restoreStoredThemeBackupState({ ...colorBackup, chatColorOverrides: {
+  ...colorBackup.chatColorOverrides, 'liquid-glass': { userText: '#ABC', bubbleUser: '#C0FFEE' },
+} });
+assert.deepEqual(await themeStorage.loadChatColorOverrides('default-light'), daylightColors);
+assert.deepEqual(await themeStorage.loadChatColorOverrides('default-dark'), nightColors);
+assert.deepEqual(await themeStorage.loadChatColorOverrides('liquid-glass'), { userText: '#ABC' }, '玻璃主题仅保留文字色');
+assert.throws(() => themeStorage.parseStoredThemeBackupState({
+  selectedThemeId: 'default-light', chatColorOverrides: { 'default-light': { bubbleUser: 'invalid' } },
+}), /默认气泡底色无效/);
 
 // 大尺寸但文件很小的 PNG 也应自动适配；始终保留 PNG 透明格式、比例和原文件。
 let pickedImage = { width: 3500, height: 2500, mimeType: 'image/png', byteSize: 2 * 1024 * 1024 };
@@ -369,10 +390,13 @@ const runtime = load('src/features/chat/appearance/application/ChatBubbleSkinRun
   '../domain/ChatBubbleSkin': domain,
 });
 runtime.configureChatBubbleSkins(repository);
+assert.equal(runtime.getBubbleSkinSnapshot().ready, false, '冷启动尚未读取前皮肤状态为未就绪');
 const firstLoad = runtime.loadChatBubbleSkins();
 assert.equal(firstLoad, runtime.loadChatBubbleSkins(), '同时挂载的消息合并加载');
+assert.equal(runtime.getBubbleSkinSnapshot().ready, false, '解码完成前不提前标记就绪');
 assert.equal(runtime.getBubbleSkinSnapshot().user, null, '解码完成前不发布皮肤');
 decodeResolve(); blockDecoding = false; await firstLoad;
+assert.equal(runtime.getBubbleSkinSnapshot().ready, true, '首轮读取与解码完成后标记就绪');
 assert.equal(runtime.getBubbleSkinSnapshot().user.uri, 'file:///persistent/skin-a.png');
 let draft = await runtime.openBubbleSkinDraft('ai', null);
 assert.equal(draft.image, null);
@@ -411,6 +435,51 @@ assert.equal(runtime.getBubbleSkinSnapshot().presets.length, 2);
 await runtime.removeChatBubblePreset(draft.id);
 assert.equal(runtime.getBubbleSkinSnapshot().ai, null, '删除作品撤销对应选择');
 assert.ok(released.some(id => id.startsWith('imported-')));
+
+// 重置与读取失败边界：重置后丢弃旧在途结果；首次读取异常也必须放行 ready 且允许后续重试。
+let staleDecodeResolve;
+blockDecoding = true;
+const staleDecoding = new Promise(resolve => { staleDecodeResolve = resolve; });
+const flakyRuntime = load('src/features/chat/appearance/application/ChatBubbleSkinRuntime.ts', {
+  '@platform/device': { createRandomUUID: () => `flaky-${++serial}` },
+  '@platform/persistence': { databaseCoordinator: coordinator },
+  '@features/media': {
+    resolveMediaAsset: async id => ({ localUri: `file:///persistent/${id}.png` }),
+    releaseMediaAssetCandidates: async () => {},
+    MEDIA_ASSET_STORAGE_BACKEND: { persistentMedia: 'persistent-media' },
+    prepareMediaAssetBatch: async () => { throw new Error('unused'); },
+  },
+  '@platform/device/MessageBubbleBackground': { prepareBubbleImage: async uri => {
+    if (blockDecoding) await staleDecoding;
+    const id = uri.split('/').at(-1).slice(0, -4);
+    return dimensions.get(id);
+  } },
+  '@shared/runtime/RuntimeSlot': { createRuntimeSlot: () => { let value; return { configure: input => { value = input; }, get: () => value }; } },
+  '../domain/ChatBubbleSkin': domain,
+});
+let rejectNextList = false;
+flakyRuntime.configureChatBubbleSkins({
+  async list() {
+    if (rejectNextList) throw new Error('SQLite 繁忙');
+    return { presets: [{ ...preset, revision: 1 }], selected: { user: preset.id, ai: null } };
+  },
+});
+const staleLoad = flakyRuntime.loadChatBubbleSkins();
+flakyRuntime.resetChatBubbleSkins();
+assert.equal(flakyRuntime.getBubbleSkinSnapshot().ready, false);
+staleDecodeResolve();
+blockDecoding = false;
+await staleLoad;
+assert.equal(flakyRuntime.getBubbleSkinSnapshot().ready, false, '重置前的旧读取不得回写新生命周期状态');
+assert.equal(flakyRuntime.getBubbleSkinSnapshot().user, null);
+rejectNextList = true;
+await flakyRuntime.loadChatBubbleSkins();
+assert.equal(flakyRuntime.getBubbleSkinSnapshot().ready, true, '读取异常仍标记 ready 以免阻塞聊天列表');
+assert.match(flakyRuntime.getBubbleSkinSnapshot().error, /SQLite 繁忙/);
+rejectNextList = false;
+await flakyRuntime.loadChatBubbleSkins();
+assert.equal(flakyRuntime.getBubbleSkinSnapshot().error, null, '失败后再次加载可恢复正常皮肤');
+assert.equal(flakyRuntime.getBubbleSkinSnapshot().user.uri, 'file:///persistent/skin-a.png');
 db.close();
 
 // 154 的共享作品迁为各侧独立副本，未启用收藏与空槽也不能丢失。

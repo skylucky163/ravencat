@@ -12,7 +12,7 @@ RavenCat 在同一 Android 应用中集成可配置的模型服务、单聊与�
 
 这是一个个人维护、持续开发中的项目。部分后台行为和跨设备恢复还需要更多真机验证，尚未确认在所有手机上的可靠性。
 
-公开安装包下载见 [GitHub Releases](https://github.com/skylucky163/ravencat/releases)，各版本的发布状态以对应发行版页面为准。[v2.3.6 更新说明](docs/releases/v2.3.6.md)。
+公开安装包下载见 [GitHub Releases](https://github.com/skylucky163/ravencat/releases)，各版本的发布状态以对应发行版页面为准。[v2.4.0 更新说明](docs/releases/v2.4.0.md)。
 
 固定消息上下文起点：固定后，起点至最新消息的全部原文进入上下文，自动生成摘要暂停；对话增长可能增加 Token 消耗并超出模型的上下文额度。取消固定后，自动生成摘要需手动重新开启。
 
@@ -80,6 +80,6 @@ npm start
 
 ## 致谢与许可
 
-RavenCat 基于 React Native 和 Expo 构建，使用 Lucide 图标、FlashList、Reanimated 等第三方组件。液态玻璃效果通过本地原生模块封装 [AndroidLiquidGlassView](https://github.com/QmDeve/AndroidLiquidGlassView)。完整依赖清单、上游版权及许可原文见[第三方软件声明](docs/third-party-notices.md)。
+RavenCat 基于 React Native 和 Expo 构建，使用 Lucide 图标、FlashList、Reanimated 等第三方组件。液态玻璃效果由本地原生模块渲染，着色器改写自 [AndroidLiquidGlassView](https://github.com/QmDeve/AndroidLiquidGlassView)。完整依赖清单、上游版权及许可原文见[第三方软件声明](docs/third-party-notices.md)。
 
 项目原创代码、文档与已确认的原创图片采用 [MIT 许可证](LICENSE)，允许使用、修改和商用，分发时请保留版权与许可声明。中文说明见[MIT 许可说明](docs/license-options.md)。第三方组件及 Expo 模板图片遵循各自的许可证，图片来源与授权见[素材说明](docs/asset-sources.md)。

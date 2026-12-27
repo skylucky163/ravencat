@@ -5,7 +5,7 @@ import { ThemedSurface, useTheme, useThemedStyles } from '@shared/theme';
 import NavigationHeader from '@shared/ui/NavigationHeader';
 import { ModalSheet, ToggleField } from '@shared/ui';
 import { Check, ChevronDown, Download } from 'lucide-react-native';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -35,6 +35,7 @@ import {
 } from '@features/floatingLayer';
 
 import {
+  addAccessibilityStateChangeListener,
   addAssistantDownloadProgressListener,
   discardAssistantDownload,
   downloadAssistantApk,
@@ -80,13 +81,13 @@ interface SystemAccessSnapshot {
   usageAccessGranted: boolean;
   notificationListenerGranted: boolean;
   updateInstallAllowed: boolean;
-  assistant: AccessibilityAssistantState;
   location: DeviceLocationAccessState;
 }
 
 type AssistantInstallState =
   | { phase: 'idle' }
   | { phase: 'downloading'; receivedBytes: number; totalBytes: number }
+  | { phase: 'verified' }
   | { phase: 'ready' }
   | { phase: 'installing' };
 
@@ -107,22 +108,36 @@ export default function CompanionSystemAccessScreen({ onBack }: CompanionSystemA
   const [switchingProvider, setSwitchingProvider] = useState(false);
   const [assistantInstall, setAssistantInstall] = useState<AssistantInstallState>({ phase: 'idle' });
   const [showProviderPicker, setShowProviderPicker] = useState(false);
+  const [access, setAccess] = useState<AccessibilityAssistantState | null>(null);
+  const accessRevision = useRef(0);
+
+  // 开关变化、服务首帧和回前台可能紧随发生，慢速握手不能覆盖较新的状态。
+  const refreshAccess = useCallback(async () => {
+    const revision = ++accessRevision.current;
+    try {
+      const state = await getAccessibilityAssistantState();
+      if (revision === accessRevision.current) setAccess(state);
+    } catch (error) {
+      if (revision === accessRevision.current) setErrorMessage(toMessage(error, '无法读取无障碍状态。'));
+    }
+  }, []);
 
   const refresh = useCallback(async (pullToRefresh = false) => {
     if (pullToRefresh) setRefreshing(true);
+    setErrorMessage(null);
     try {
-      const [overlayGranted, notification, battery, assistant, incomingCallDiagnostics, usageAccessGranted, notificationListener, location, calendarGranted, background] =
+      const [overlayGranted, notification, battery, incomingCallDiagnostics, usageAccessGranted, notificationListener, location, calendarGranted, background] =
         await Promise.all([
           isOverlayPermissionGranted(),
           getCompanionNotificationDiagnostics(),
           getBatteryOptimizationState(),
-          getAccessibilityAssistantState(),
           getIncomingCallDiagnostics(),
           isUsageAccessGranted(),
           getNotificationListenerAccessState(),
           getDeviceLocationAccessState(),
           isSystemCalendarPermissionGranted(),
           getBackgroundRuntimeState(),
+          refreshAccess(),
         ]);
       setSnapshot({
         overlayGranted,
@@ -137,17 +152,15 @@ export default function CompanionSystemAccessScreen({ onBack }: CompanionSystemA
         usageAccessGranted,
         notificationListenerGranted: notificationListener.status === 'granted',
         updateInstallAllowed: isApplicationUpdateInstallAllowed(),
-        assistant,
         location,
       });
-      setErrorMessage(null);
     } catch (error) {
       setErrorMessage(toMessage(error, '无法读取系统访问状态。'));
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [refreshAccess]);
 
   const changeBackground = async (enabled: boolean) => {
     setChangingBackground(true);
@@ -163,6 +176,7 @@ export default function CompanionSystemAccessScreen({ onBack }: CompanionSystemA
   };
 
   useEffect(() => {
+    const accessEvents = addAccessibilityStateChangeListener(() => void refreshAccess());
     void refresh();
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
@@ -170,15 +184,18 @@ export default function CompanionSystemAccessScreen({ onBack }: CompanionSystemA
         void refresh();
       }
     });
-    return () => subscription.remove();
-  }, [refresh]);
+    return () => {
+      accessEvents.remove();
+      subscription.remove();
+    };
+  }, [refresh, refreshAccess]);
 
   useEffect(() => {
-    if (snapshot?.assistant.assistant.installed && assistantInstall.phase === 'ready') {
+    if (access?.assistant.installed && assistantInstall.phase === 'ready') {
       setAssistantInstall({ phase: 'idle' });
       void discardAssistantDownload().catch(() => undefined);
     }
-  }, [snapshot?.assistant.assistant.installed, assistantInstall.phase]);
+  }, [access?.assistant.installed, assistantInstall.phase]);
 
   const openNotificationSettings = useCallback(async () => {
     if (!snapshot?.notificationGranted) {
@@ -201,18 +218,19 @@ export default function CompanionSystemAccessScreen({ onBack }: CompanionSystemA
   /** 切换无障碍能力来源；切换期间结束旧来源的在途请求并清空窗口事实。 */
   const switchProvider = useCallback(async (provider: AccessibilityProvider) => {
     setShowProviderPicker(false);
-    if (switchingProvider || provider === snapshot?.assistant.provider) return;
+    if (switchingProvider || provider === access?.provider) return;
     setSwitchingProvider(true);
     try {
+      const revision = ++accessRevision.current;
       const assistant = await setAccessibilityProvider(provider);
-      setSnapshot((current) => current && { ...current, assistant });
+      if (revision === accessRevision.current) setAccess(assistant);
       setErrorMessage(null);
     } catch (error) {
       setErrorMessage(toMessage(error, '无法切换无障碍能力来源。'));
     } finally {
       setSwitchingProvider(false);
     }
-  }, [snapshot?.assistant.provider, switchingProvider]);
+  }, [access?.provider, switchingProvider]);
 
   const openObserverSettings = () => {
     void openDeviceObserverSettings().catch((error: unknown) => {
@@ -220,9 +238,10 @@ export default function CompanionSystemAccessScreen({ onBack }: CompanionSystemA
     });
   };
 
-  /** 下载 → 校验 → 打开系统安装确认页；实际安装由回到应用后的重新检测确认。 */
-  const installAssistant = useCallback(async () => {
-    if (assistantInstall.phase !== 'idle' && assistantInstall.phase !== 'ready') return;
+  /** 两版共用下载校验，只有配套版本继续请求系统安装。 */
+  const downloadAssistant = useCallback(async (canInstall: boolean) => {
+    if (assistantInstall.phase === 'downloading' || assistantInstall.phase === 'installing') return;
+    setErrorMessage(null);
     setAssistantInstall({ phase: 'downloading', receivedBytes: 0, totalBytes: -1 });
     const subscription = addAssistantDownloadProgressListener(({ receivedBytes, totalBytes }) => {
       setAssistantInstall((current) => current.phase === 'downloading'
@@ -231,8 +250,11 @@ export default function CompanionSystemAccessScreen({ onBack }: CompanionSystemA
     });
     let verified = false;
     try {
-      // 原生安装器会直接复用已经校验的缓存。
       await downloadAssistantApk();
+      if (!canInstall) {
+        setAssistantInstall({ phase: 'verified' });
+        return;
+      }
       verified = true;
       setAssistantInstall({ phase: 'installing' });
       if (isApplicationUpdateInstallAllowed()) {
@@ -260,6 +282,7 @@ export default function CompanionSystemAccessScreen({ onBack }: CompanionSystemA
     );
   }
 
+  const provider = access && describeCurrentProvider(access);
   return (
     <SafeAreaView style={styles.screenContainer} edges={['top', 'left', 'right']}>
       <NavigationHeader title="权限与后台运行" onGoBack={onBack} />
@@ -300,12 +323,13 @@ export default function CompanionSystemAccessScreen({ onBack }: CompanionSystemA
             </ThemedSurface>
 
             <Text style={styles.sectionTitle}>无障碍服务 · 设备观察</Text>
-            <ThemedSurface variant="card" style={styles.card}>
+            {access ? <ThemedSurface variant="card" style={styles.card}>
               <View style={styles.cardContent}>
                 <TouchableOpacity style={styles.permissionRow} onPress={() => setShowProviderPicker(true)}
                   disabled={switchingProvider} accessibilityRole="button" accessibilityHint="选择无障碍来源">
                   <View style={styles.permissionText}>
-                    <Text style={styles.permissionLabel}>{formatCurrentProvider(snapshot.assistant)}</Text>
+                    <Text style={styles.permissionLabel}>{provider.label}</Text>
+                    <Text style={styles.permissionHint}>{provider.hint}</Text>
                   </View>
                   {switchingProvider
                     ? <ActivityIndicator color={theme.colors.brand.primary} />
@@ -313,15 +337,15 @@ export default function CompanionSystemAccessScreen({ onBack }: CompanionSystemA
                 </TouchableOpacity>
                 <PermissionRow
                   label={PROVIDER_LABELS.builtin}
-                  value={snapshot.assistant.builtin.enabled}
+                  value={access.builtin.enabled}
                   onPress={openObserverSettings}
-                  description={snapshot.assistant.builtin.enabled ? undefined : '在系统设置中开启「RavenCat 设备观察」。'}
+                  description={access.builtin.enabled ? undefined : '在系统设置中开启「RavenCat 设备观察」。'}
                   styles={styles}
                 />
                 <AssistantLifecycleRow
-                  state={snapshot.assistant}
+                  state={access}
                   install={assistantInstall}
-                  onInstall={() => void installAssistant()}
+                  onInstall={() => void downloadAssistant(access.companion.canInstall)}
                   onOpenSettings={openObserverSettings}
                   onUninstall={() => {
                     void openAssistantUninstall().catch((error: unknown) => {
@@ -331,7 +355,7 @@ export default function CompanionSystemAccessScreen({ onBack }: CompanionSystemA
                   styles={styles}
                 />
               </View>
-            </ThemedSurface>
+            </ThemedSurface> : null}
 
             <Text style={styles.sectionTitle}>应用更新</Text>
             <ThemedSurface variant="card" style={styles.card}>
@@ -358,7 +382,7 @@ export default function CompanionSystemAccessScreen({ onBack }: CompanionSystemA
 
             <TouchableOpacity style={styles.entryCard} onPress={() => setShowDiagnostics(true)} accessibilityRole="button">
               <View style={styles.permissionText}>
-                <Text style={styles.entryTitle}>日程运行诊断</Text>
+                <Text style={styles.entryTitle}>日程与思念运行诊断</Text>
                 <Text style={styles.entryHint}>查看闹钟、后台执行与结束记录，可复制用于排查延迟。</Text>
               </View>
               <Ionicons name="chevron-forward" size={20} color={theme.colors.text.tertiary} />
@@ -383,11 +407,11 @@ export default function CompanionSystemAccessScreen({ onBack }: CompanionSystemA
         ) : null}
         <View style={styles.bottomGap} />
       </ScrollView>
-      {snapshot && showProviderPicker ? (
+      {access && showProviderPicker ? (
         <ModalSheet visible onClose={() => setShowProviderPicker(false)} title="选择无障碍来源">
           <View style={styles.pickerList}>
-            <ProviderChoice provider="builtin" state={snapshot.assistant} onSelect={switchProvider} styles={styles} />
-            <ProviderChoice provider="assistant" state={snapshot.assistant} onSelect={switchProvider} styles={styles} />
+            <ProviderChoice provider="builtin" state={access} onSelect={switchProvider} styles={styles} />
+            <ProviderChoice provider="assistant" state={access} onSelect={switchProvider} styles={styles} />
           </View>
         </ModalSheet>
       ) : null}
@@ -452,18 +476,24 @@ function assistantCompatibilityIssue(assistant: AccessibilityAssistantState['ass
 }
 
 function assistantSelectionIssue(assistant: AccessibilityAssistantState['assistant']): string | null {
-  if (!assistant.installed) return '请先下载助手。';
+  if (!assistant.installed) return '请先安装配套助手。';
   return assistantCompatibilityIssue(assistant)
-    ?? (!assistant.accessibilityEnabled ? '请先为助手授权。' : null)
     ?? (!assistant.contractCompatible ? '暂未连接，无法确认助手版本。' : null);
 }
 
-function formatCurrentProvider(state: AccessibilityAssistantState): string {
-  const active = state.provider === 'builtin'
-    ? state.builtin.enabled && state.builtin.connected
-    : assistantSelectionIssue(state.assistant) === null && state.assistant.accessibilityConnected;
-  const source = state.provider === 'builtin' ? PROVIDER_LABELS.builtin : '无障碍助手';
-  return `${active ? '当前生效' : '当前来源'}：${source}`;
+function describeCurrentProvider(state: AccessibilityAssistantState) {
+  const builtin = state.provider === 'builtin';
+  const issue = builtin ? null : assistantSelectionIssue(state.assistant);
+  const enabled = builtin ? state.builtin.enabled : state.assistant.accessibilityEnabled;
+  const connected = builtin ? state.builtin.connected : state.assistant.accessibilityConnected;
+  const source = builtin ? PROVIDER_LABELS.builtin : '无障碍助手';
+  const service = builtin ? 'RavenCat 设备观察' : 'RavenCat 无障碍助手';
+  return {
+    label: `${!issue && enabled && connected ? '当前生效' : '当前来源'}：${source}`,
+    hint: issue ?? (enabled
+      ? connected ? '已开启，服务已连接。' : '已开启，等待服务连接。'
+      : `未开启。若回桌面后自动关闭，可在系统无障碍设置中为「${service}」启用快捷方式，再在应用内点系统快捷按钮。`),
+  };
 }
 
 function ProviderChoice({
@@ -483,7 +513,9 @@ function ProviderChoice({
   const disabled = !selected && issue !== null;
   const description = provider === 'builtin'
     ? (state.builtin.enabled ? '已授权' : '尚未授权，可在权限页开启。')
-    : (issue ?? (state.assistant.accessibilityConnected ? undefined : '已授权，等待系统连接。'));
+    : (issue ?? (!state.assistant.accessibilityEnabled
+      ? '可先选用，再用系统无障碍快捷按钮或在设置中开启。'
+      : state.assistant.accessibilityConnected ? '已开启' : '已开启，等待服务连接。'));
   return (
     <TouchableOpacity
       style={[styles.permissionRow, provider === 'assistant' && styles.lastRow, disabled && styles.disabledItem]}
@@ -518,35 +550,53 @@ function AssistantLifecycleRow({
 }) {
   const theme = useTheme();
   const assistant = state.assistant;
-  const installed = assistant.installed;
-  const issue = installed ? assistantCompatibilityIssue(assistant) : null;
-  const canAuthorize = installed && !issue && !assistant.accessibilityEnabled;
-  const label = installed ? '无障碍助手' : '下载无障碍助手（可选）';
-  const description = installed
-    ? (issue ?? (canAuthorize
-      ? '在系统设置中开启「RavenCat 无障碍助手」。'
-      : state.provider === 'assistant' ? '卸载后可从上方切回直接授权。' : undefined))
-    : (!state.companion.downloadAvailable ? '配套助手尚未发布。' : undefined);
-  const action = installed
-    ? (canAuthorize ? '去授权' : '卸载')
-    : install.phase === 'downloading'
-      ? `下载中 ${formatDownloadProgress(install.receivedBytes, install.totalBytes)}`
-      : install.phase === 'installing'
-        ? '等待系统操作'
-        : install.phase === 'ready' ? '继续安装' : null;
-  const disabled = !installed && (!state.companion.downloadAvailable
-    || install.phase === 'downloading' || install.phase === 'installing');
+  if (assistant.installed) {
+    const issue = assistantCompatibilityIssue(assistant);
+    const enabled = assistant.accessibilityEnabled;
+    const description = issue ?? (enabled ? null : '在系统设置中开启「RavenCat 无障碍助手」。');
+    return (
+      <View style={[styles.permissionRow, styles.lastRow]}>
+        <TouchableOpacity
+          style={[styles.permissionRow, styles.lastRow, styles.featureCopy]}
+          onPress={onOpenSettings}
+          disabled={!!issue}
+          accessibilityRole="button"
+        >
+          <View style={styles.permissionText}>
+            <Text style={styles.permissionLabel}>无障碍助手</Text>
+            {description ? <Text style={styles.permissionHint}>{description}</Text> : null}
+          </View>
+          {!issue ? (
+            <Text style={enabled ? styles.statusGranted : styles.permissionStatus}>
+              {enabled ? '已开启' : '去授权'}
+            </Text>
+          ) : null}
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.testButton} onPress={onUninstall} accessibilityRole="button" accessibilityLabel="卸载无障碍助手">
+          <Text style={styles.permissionStatus}>卸载</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+  const downloadOnly = !state.companion.canInstall;
+  const action = install.phase === 'downloading'
+    ? `下载中 ${formatDownloadProgress(install.receivedBytes, install.totalBytes)}`
+    : install.phase === 'installing'
+      ? '等待系统操作'
+      : install.phase === 'ready' ? '继续安装'
+        : install.phase === 'verified' ? '校验通过，再次下载' : null;
+  const disabled = install.phase === 'downloading' || install.phase === 'installing';
   return (
     <TouchableOpacity
       style={[styles.permissionRow, styles.lastRow]}
-      onPress={installed ? (canAuthorize ? onOpenSettings : onUninstall) : onInstall}
+      onPress={onInstall}
       disabled={disabled}
       accessibilityRole="button"
       accessibilityState={{ disabled }}
     >
       <View style={styles.permissionText}>
-        <Text style={styles.permissionLabel}>{label}</Text>
-        {description ? <Text style={styles.permissionHint}>{description}</Text> : null}
+        <Text style={styles.permissionLabel}>下载无障碍助手（可选）</Text>
+        {downloadOnly ? <Text style={styles.permissionHint}>开发版仅测试正式助手的下载和校验，不会安装。</Text> : null}
       </View>
       {action
         ? <Text style={styles.permissionStatus}>{action}</Text>

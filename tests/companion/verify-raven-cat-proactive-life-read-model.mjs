@@ -107,6 +107,16 @@ enriched = await queries.listProactiveLifeDay({...base,limit:25});
 assert.equal(enriched.items.find(row=>row.item.sourceId==='history').item.completionDisposition,'failed');
 for (const input of [{...base,limit:0,days:[day]},{...base,days:[]}]) await assert.rejects(()=>queries.loadProactiveLifeCalendar(input));
 
+const upcoming = await queries.listScheduleTimeline({ period: 'future', now, limit: 2 });
+assert.deepEqual(upcoming.items.map(row => row.item.sourceId), ['future-a', 'future-b']);
+const upcomingTail = await queries.listScheduleTimeline({ period: 'future', now, limit: 10, after: upcoming.nextCursor });
+assert.deepEqual(upcomingTail.items.map(row => row.item.sourceId), ['foreign', 'next-midnight'], '按时间跨 AI 分页，同一时间有稳定顺序');
+const before = await queries.listScheduleTimeline({ period: 'history', now, limit: 10 });
+assert.deepEqual(before.items.map(row => row.item.sourceId), ['merged', 'expired', 'missed', 'running', 'history']);
+assert.equal(before.items.find(row => row.item.sourceId === 'history').item.completionDisposition, 'failed');
+const laterHistory = await queries.listScheduleTimeline({ period: 'history', now: day.until, limit: 10 });
+assert.equal(laterHistory.items.find(row => row.item.sourceId === 'user-cancelled').item.completionDisposition, 'cancelled');
+
 // 只保存 11 号最近一期，12 号以后也必须显示重复规则对应的安排，不创建未来任务行。
 const daily = {frequency:'daily',timeZone:'Asia/Shanghai',hour:21,minute:0};
 function localDay(key) {

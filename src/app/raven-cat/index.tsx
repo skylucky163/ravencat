@@ -21,7 +21,8 @@ export default function RavenCatRoute() {
       onOpenScreen={(screen) => {
         const path = screen === 'blacklist'
           ? '/raven-cat/blacklist'
-          : '/raven-cat/proactive-life';
+          : screen === 'longing' ? '/raven-cat/longing'
+          : screen === 'schedules' ? '/raven-cat/schedules' : '/raven-cat/recent';
         router.push(path as Href);
       }}
     />

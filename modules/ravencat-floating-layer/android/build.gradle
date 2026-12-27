@@ -36,11 +36,13 @@ tasks.named('preBuild').configure { dependsOn prepareBubbleSkinResources }
 dependencies {
   implementation project(':background-runtime')
   implementation project(':android-overlay-runtime')
+  implementation project(':device-observer')
   compileOnly "com.facebook.react:react-android"
   implementation "androidx.core:core-ktx:1.13.1"
   implementation "androidx.work:work-runtime:2.8.0"
   implementation "com.caverock:androidsvg-aar:1.4"
   testImplementation "junit:junit:4.13.2"
+  testImplementation project(':assistant-core')
   // 桥接参数回归测试直接使用 React Native ReadableMap / ReadableArray。
   testImplementation "com.facebook.react:react-android"
   testImplementation "androidx.work:work-testing:2.8.0"

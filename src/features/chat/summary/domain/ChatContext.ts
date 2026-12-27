@@ -1,8 +1,10 @@
 /** 同一投影决定摘要与尚未总结原文；对话计数，应用事件随所属范围交接。 */
 import type { ChatMessage } from '../../messages/domain/ChatMessage';
+import type { PromptModelReplay, PromptReplayTarget } from '@shared/prompt';
+import type { ChatToolExecutionSnapshot } from '../../messages/domain/chatMessageMetadata';
 import { formatChatFileReference } from '../../messages/domain/ChatAttachment';
 import { buildChatCodeWorkReference } from '../../messages/domain/ChatCodeBlock';
-import { buildChatSystemEventModelText, buildSessionPreviewTextFromMessage, buildVoiceMessageModelText, buildReplyQuoteModelText, getMessageAttachments, getMessageSticker, getMessageSharedRecord, getMessageSharedMoment, isCallStatusMessageMetadata, isTogetherListeningMessageMetadata, parseMessageMetadata } from '../../messages/domain/chatMessageMetadata';
+import { buildChatSystemEventModelText, buildSessionPreviewTextFromMessage, buildVoiceMessageModelText, buildReplyQuoteModelText, getMessageAttachments, getMessageSticker, getMessageSharedRecord, getMessageSharedMoment, isCallStatusMessageMetadata, isCurrentRunOnlyToolExecution, isTogetherListeningMessageMetadata, parseMessageMetadata } from '../../messages/domain/chatMessageMetadata';
 import { buildStickerModelText } from '../../messages/domain/ChatSticker';
 import { buildSharedChatRecordText, type SharedChatRecord } from '../../messages/domain/SharedChatRecord';
 import { buildSharedMomentText, type SharedMoment } from '../../messages/domain/SharedMoment';
@@ -27,6 +29,7 @@ export interface ChatContextItem {
   actor?: { assistantId: string | null; agentId: string | null; name: string };
   message?: ChatMessage;
   groupPlanId?: string | null;
+  modelReplay?: { messageIds: number[]; payload: PromptModelReplay };
 }
 export function projectChatContextMessage(message: ChatMessage, cursor: ChatCanonicalCursor, includePrivateDeclineReason?: boolean): ChatContextItem | null {
   if (message.status === 'sent' && message.deliveryStatus !== 'cancelled' && parseMessageMetadata(message)?.blockedScheduleMessage) {
@@ -63,6 +66,68 @@ export function projectChatContextMessage(message: ChatMessage, cursor: ChatCano
     ...(voice !== null ? { isVoiceMessage: true as const } : {}),
     ...(sharedRecord ? { sharedRecord, sharedComment: message.text } : {}),
     ...(sharedMoment ? { sharedMoment } : {}) };
+}
+
+/** 只允许当前主会话中完整、同源的步骤替代展示投影。被摘要或清理过的半个步骤仍按可见事件提供。 */
+export function attachChatModelReplays(items: ChatContextItem[], rows: ChatMessage[], target: PromptReplayTarget) {
+  const visible = new Map(items.map(item => [item.messageId, item]));
+  const segments = new Map<string, number[]>();
+  const tools = new Map<string, { id: number; executions: readonly ChatToolExecutionSnapshot[] }>();
+  for (const row of rows) {
+    if (row.senderType === 'assistant' && row.logicalMessageId && (row.segmentTotal ?? 1) > 1
+      && visible.get(row.id)?.kind === 'dialogue') {
+      const ids = segments.get(row.logicalMessageId) ?? [];
+      ids.push(row.id);
+      segments.set(row.logicalMessageId, ids);
+    }
+    if (row.senderType === 'system' && row.turnRunId && visible.has(row.id)) {
+      const metadata = parseMessageMetadata(row);
+      if (metadata?.type === 'toolStatus' && metadata.toolExecutions) {
+        tools.set(`${row.turnRunId}:${metadata.stepIndex}`, { id: row.id, executions: metadata.toolExecutions });
+      }
+    }
+  }
+  for (const row of rows) {
+    if (!row.modelReplayJson) continue;
+    const item = visible.get(row.id);
+    if (!item || item.pending || (item.actor && item.actor.assistantId !== target.assistantId)) continue;
+    const saved = JSON.parse(row.modelReplayJson);
+    if (saved.assistantId !== target.assistantId || saved.endpoint !== target.endpoint || saved.model !== target.model) continue;
+    const raw = saved.message;
+    const message: PromptModelReplay['message'] = {};
+    if (raw.content === null || typeof raw.content === 'string' || Array.isArray(raw.content)) message.content = raw.content;
+    const native = raw.reasoning_content ?? raw.reasoning;
+    if (typeof native === 'string') message.reasoning_content = native;
+    if (Array.isArray(raw.reasoning_details)) message.reasoning_details = raw.reasoning_details;
+    if (typeof raw.thought_signature === 'string') message.thought_signature = raw.thought_signature;
+    if (typeof raw.thoughtSignature === 'string') message.thoughtSignature = raw.thoughtSignature;
+    if (raw.extra_content?.google) message.extra_content = { google: raw.extra_content.google };
+    const payload: PromptModelReplay = { message };
+    const ids = row.senderType === 'assistant' && row.logicalMessageId && (row.segmentTotal ?? 1) > 1
+      ? segments.get(row.logicalMessageId) : [row.id];
+    if (!ids || ids.length !== (row.segmentTotal ?? 1)) continue;
+    const messageIds = [...ids];
+    if (raw.tool_calls?.length) {
+      const tool = tools.get(`${row.turnRunId}:${saved.stepIndex}`);
+      if (!tool || !Array.isArray(raw.tool_calls) || tool.executions.length !== raw.tool_calls.length) continue;
+      const results: NonNullable<PromptModelReplay['results']> = [];
+      for (const [index, call] of raw.tool_calls.entries()) {
+        const outcome = tool.executions[index];
+        if (call?.id !== outcome.toolCallId || call.function?.name !== outcome.name
+          || typeof call.function.arguments !== 'string'
+          || isCurrentRunOnlyToolExecution(outcome)
+          || outcome.modelContent === undefined) break;
+        results.push({ role: 'tool', tool_call_id: call.id, name: outcome.name, content: outcome.modelContent });
+      }
+      if (results.length !== raw.tool_calls.length) continue;
+      // 无正文调用可能省略 content，不能借用工具状态卡片的文字填充 assistant 正文。
+      if (message.content === undefined) message.content = null;
+      message.tool_calls = raw.tool_calls;
+      payload.results = results;
+      if (tool.id !== row.id) messageIds.push(tool.id);
+    } else if (row.senderType !== 'assistant') continue;
+    item.modelReplay = { messageIds, payload };
+  }
 }
 
 export function parseChatContextCursor(value: string | null): ChatCanonicalCursor | null {

@@ -16,7 +16,12 @@ const toolExecutorModule = loadTypeScriptModule('src/platform/agentRuntime/Agent
   '@shared/aiTools': agentToolSchemaModule,
   './AgentRunState': runStateModule,
 });
+const protocolRejections = [];
+const aiHttpDiagnosticsMock = {
+  attachProtocolRejection: async (input) => { protocolRejections.push(input); },
+};
 const runLoopModule = loadTypeScriptModule('src/platform/agentRuntime/AgentRunLoop.ts', {
+  '@platform/ai': { aiHttpDiagnostics: aiHttpDiagnosticsMock },
   './AgentRuntimeGuards': guardsModule,
   './AgentRunState': runStateModule,
   './AgentToolExecutor': toolExecutorModule,
@@ -34,7 +39,7 @@ const { LegacyAgentToolAdapter } = loadTypeScriptModule(
 
 const { AgentRuntime } = runtimeModule;
 const { AgentToolRegistry } = registryModule;
-const { AGENT_TOOL_BATCH_TIMEOUT_MS } = guardsModule;
+const { AGENT_MODEL_TURN_TIMEOUT_MS, AGENT_TOOL_BATCH_TIMEOUT_MS } = guardsModule;
 const { CHAT_AGENT_TASK_BUDGET_PRESET } = loadTypeScriptModule('src/features/chat/reply/agent/ChatAgentTask.ts');
 
 function createClock() {
@@ -59,7 +64,7 @@ function createTask(overrides = {}) {
     modelTransport: 'complete',
     maxSteps: 5,
     maxToolCalls: 8,
-    maxToolCallsPerStep: 3,
+    maxToolCallsPerStep: 8,
     createdAt: new Date(0).toISOString(),
     ...overrides,
   };
@@ -153,6 +158,8 @@ async function runCase({
   collectEvents = true,
   observeEvent,
   resolveVisibleToolNames,
+  resolveDeferredToolPackage,
+  runId = 'run-1',
 }) {
   const registry = new AgentToolRegistry();
   const executions = [];
@@ -179,7 +186,7 @@ async function runCase({
     clock: clock.clock,
   });
   const result = await runtime.run({
-    runId: 'run-1',
+    runId,
     task: createTask({ ...task, allowedToolNames: task.allowedToolNames ?? tools.map((tool) => tool.descriptor.name) }),
     initialHistory: [],
     signal,
@@ -188,6 +195,7 @@ async function runCase({
       return observeEvent?.(event);
     } : undefined,
     resolveVisibleToolNames,
+    resolveDeferredToolPackage,
   });
   return { result, gateway, executions, events, clock };
 }
@@ -390,9 +398,21 @@ const unknownTool = await runCase({
 assert.equal(unknownTool.result.terminalCode, 'COMPLETED', 'AR-06 未知工具应作为 observation 后正常回复');
 assert.equal(unknownTool.executions.length, 0);
 assert.equal(unknownTool.result.steps[0].toolCalls[0].outcome.code, 'TOOL_NOT_FOUND');
-assert.match(unknownTool.result.history[1].content, /未注册.*没有执行/u);
-assert.equal(unknownTool.gateway.requests[1].tools.length, 0, '未知工具后必须关闭工具能力');
-assert.equal(unknownTool.gateway.requests[1].toolBudget.forceFinalResponse, true);
+assert.match(unknownTool.result.history[1].content, /未执行.*lookup/u);
+assert.deepEqual(unknownTool.gateway.requests[1].tools.map(tool => tool.name), ['lookup']);
+assert.equal(unknownTool.gateway.requests[1].toolBudget.forceFinalResponse, false);
+const repeatedTypo = await runCase({
+  turns: [
+    createTurn({ toolCalls: [createToolCall('wrong-1', 'missing')] }),
+    createTurn({ toolCalls: [createToolCall('wrong-2', 'missing')] }),
+    createTurn({ text: '未执行。' }),
+  ],
+  tools: [createTool('lookup', async () => assert.fail('不得猜测并代执行'))],
+  task: { maxToolCalls: 2, maxToolCallsPerStep: 1 },
+});
+assert.equal(repeatedTypo.result.toolCallCount, 2);
+assert.equal(repeatedTypo.gateway.requests[2].toolBudget.forceFinalResponse, true);
+assert.deepEqual(repeatedTypo.gateway.requests[2].tools, []);
 
 const forbiddenTool = await runCase({
   turns: [
@@ -458,6 +478,44 @@ assert.equal(
   disabledUnexpectedTool.events.some((event) => event.type === 'tool_call_proposed'),
   false,
   '协议错误必须在 tool proposal 前终止',
+);
+
+let deferredOpened = false;
+const unopenedDeferredTool = await runCase({
+  turns: [
+    createTurn({ toolCalls: [createToolCall('unopened-1', 'cancel_ai_schedule', { schedule_id: '123', reason: '非法猜测字段' })] }),
+    createTurn({ toolCalls: [createToolCall('open-1', 'open_tool_package', { package_id: 'companion' })] }),
+    createTurn({ toolCalls: [createToolCall('cancel-2', 'cancel_ai_schedule', { schedule_id: '123' })] }),
+    createTurn({ text: '日程已取消' }),
+  ],
+  tools: [
+    createTool('open_tool_package', async () => {
+      deferredOpened = true;
+      return { status: 'success', data: { packageId: 'companion' }, modelContent: '工具包 companion 已拆开。', metadata: { currentRunOnly: true } };
+    }, { type: 'object', properties: { package_id: { type: 'string' } }, required: ['package_id'], additionalProperties: false }),
+    createTool('cancel_ai_schedule', async (input) => ({ status: 'success', data: input, modelContent: '已取消' }), {
+      type: 'object',
+      properties: { schedule_id: { type: 'string' } },
+      required: ['schedule_id'],
+      additionalProperties: false,
+    }),
+  ],
+  resolveVisibleToolNames: () => deferredOpened ? ['open_tool_package', 'cancel_ai_schedule'] : ['open_tool_package'],
+  resolveDeferredToolPackage: (name) => name === 'cancel_ai_schedule'
+    ? { packageId: 'companion', loaderToolName: 'open_tool_package' }
+    : undefined,
+});
+assert.equal(unopenedDeferredTool.result.terminalCode, 'COMPLETED');
+assert.equal(unopenedDeferredTool.result.steps[0].toolCalls[0].outcome.code, 'TOOL_PACKAGE_NOT_OPEN');
+assert.equal(unopenedDeferredTool.result.steps[0].toolCalls[0].outcome.retryable, true);
+assert.equal(
+  unopenedDeferredTool.result.history[1].content,
+  'cancel_ai_schedule 尚未加载，本次调用未执行。请先调用 open_tool_package 加载 companion，下一步按工具定义重新调用。',
+);
+assert.deepEqual(
+  unopenedDeferredTool.executions.map(({ name }) => name),
+  ['open_tool_package', 'cancel_ai_schedule'],
+  '未加载调用不得提前执行或走参数校验，主动拆包后只执行一次业务调用',
 );
 
 const invalidInput = await runCase({
@@ -631,6 +689,79 @@ assert.deepEqual(
   ['TOOL_BATCH_LIMIT_EXCEEDED', 'TOOL_BATCH_LIMIT_EXCEEDED'],
 );
 
+const batchOrder = [];
+const batchOfEight = await runCase({
+  turns: [
+    createTurn({
+      toolCalls: Array.from({ length: 8 }, (_, index) => ({
+        ...createToolCall(`batch-8-${index}`, 'lookup', { index }),
+        index,
+      })),
+    }),
+    createTurn({ text: '八个工具已按顺序执行完成' }),
+  ],
+  tools: [createTool('lookup', async (input) => {
+    batchOrder.push(`start-${input.index}`);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    batchOrder.push(`end-${input.index}`);
+    return { status: 'success', data: input.index, modelContent: `结果 ${input.index}` };
+  })],
+  task: { maxToolCalls: 30, maxToolCallsPerStep: 8 },
+});
+assert.equal(batchOfEight.result.terminalCode, 'COMPLETED');
+assert.equal(batchOfEight.result.toolCallCount, 8);
+assert.deepEqual(
+  batchOfEight.executions.map((execution) => execution.input.index),
+  [0, 1, 2, 3, 4, 5, 6, 7],
+  '单批 8 个工具必须全部执行且保持模型返回顺序',
+);
+assert.deepEqual(
+  batchOrder,
+  Array.from({ length: 8 }, (_, index) => [`start-${index}`, `end-${index}`]).flat(),
+  '单批 8 个工具必须串行执行，不得并发重叠',
+);
+assert.deepEqual(
+  batchOfEight.result.history.filter((item) => item.role === 'tool').map((item) => item.toolCallId),
+  Array.from({ length: 8 }, (_, index) => `batch-8-${index}`),
+  '8 个工具 observation 必须按调用顺序回灌',
+);
+
+const batchOfNine = await runCase({
+  turns: [
+    createTurn({
+      toolCalls: Array.from({ length: 9 }, (_, index) => ({
+        ...createToolCall(`batch-9-${index}`, 'lookup', { index }),
+        index,
+      })),
+    }),
+    createTurn({ text: '已改为更小批次或放弃调用' }),
+  ],
+  tools: [createTool('lookup', async () => ({ status: 'success', data: 1, modelContent: '不应执行' }))],
+  task: { maxToolCalls: 30, maxToolCallsPerStep: 8 },
+});
+assert.equal(batchOfNine.result.terminalCode, 'COMPLETED');
+assert.equal(batchOfNine.executions.length, 0, '单批 9 个工具超过上限时整批不得执行');
+assert.equal(batchOfNine.result.steps[0].toolCalls.length, 9);
+assert.deepEqual(
+  batchOfNine.result.steps[0].toolCalls.map((record) => record.outcome.code),
+  Array(9).fill('TOOL_BATCH_LIMIT_EXCEEDED'),
+  '超上限批次每个调用都必须回灌 TOOL_BATCH_LIMIT_EXCEEDED',
+);
+assert.equal(batchOfNine.gateway.requests[1].tools.length, 1, '超批次上限拒绝后仍应保留工具供模型修正');
+assert.equal(batchOfNine.gateway.requests[1].toolBudget.forceFinalResponse, false);
+assert.equal(
+  batchOfNine.gateway.requests[1].history.filter((item) => item.role === 'tool').length,
+  9,
+  '下一轮模型请求必须包含全部 9 条未执行 observation',
+);
+assert.match(batchOfNine.result.finalText, /已改为更小批次/);
+
+await assert.rejects(
+  () => runCase({ turns: [createTurn({ text: '不应启动' })], task: { maxToolCallsPerStep: 9 } }),
+  /maxToolCallsPerStep/,
+  'maxToolCallsPerStep 超过 Runtime hard limit 8 时 task 必须拒绝启动',
+);
+
 const remainingLimit = await runCase({
   turns: [
     createTurn({ toolCalls: [createToolCall('call-1', 'lookup'), { ...createToolCall('call-2', 'lookup'), index: 1 }] }),
@@ -687,13 +818,14 @@ const cancelledController = new AbortController();
 const cancelled = await runCase({
   signal: cancelledController.signal,
   turns: () => {
-    cancelledController.abort();
+    cancelledController.abort('execution_deadline');
     return new Promise(() => {});
   },
 });
 assert.equal(cancelled.result.terminalCode, 'CANCELLED_BY_USER', 'AR-12 模型请求中取消必须主动停止');
 assert.equal(cancelled.gateway.requests.length, 1);
 assert.equal(cancelled.gateway.requests[0].signal.aborted, true, '模型必须收到派生取消信号');
+assert.equal(cancelled.gateway.requests[0].signal.reason, 'execution_deadline', '派生取消信号必须透传上游 abort reason，供诊断区分宿主超时与用户取消');
 
 const completionRaceController = new AbortController();
 let markStepProjectionStarted;
@@ -793,6 +925,7 @@ assert.equal(
 );
 
 assert.equal(AGENT_TOOL_BATCH_TIMEOUT_MS, 10 * 60 * 1000, '单批工具执行总时限必须为 10 分钟');
+assert.equal(AGENT_MODEL_TURN_TIMEOUT_MS, 15 * 60 * 1000, '单次模型请求独立时限必须为 15 分钟');
 
 const originalSetTimeout = globalThis.setTimeout;
 const originalClearTimeout = globalThis.clearTimeout;
@@ -808,6 +941,41 @@ globalThis.clearTimeout = (timerId) => {
   pendingTimers.delete(timerId);
 };
 try {
+  // 单次模型请求独立 15 分钟计时；多步续轮每次重新获得完整 15 分钟，且超时直接中止并携带可读错误。
+  let notifyStep2Started;
+  const step2Started = new Promise((resolve) => {
+    notifyStep2Started = resolve;
+  });
+  let step2Signal;
+  const perTurnClock = createClock();
+  const perTurnTimeoutRun = runCase({
+    clock: perTurnClock,
+    turns: (turnIndex, request) => {
+      if (turnIndex === 1) {
+        perTurnClock.advance(8 * 60 * 1000);
+        return createTurn({ toolCalls: [createToolCall('call-per-turn', 'quick')] });
+      }
+      step2Signal = request.signal;
+      notifyStep2Started();
+      return new Promise(() => {});
+    },
+    tools: [createTool('quick', async () => {
+      perTurnClock.advance(2 * 60 * 1000);
+      return { status: 'success', data: 1, modelContent: '已完成第一步' };
+    })],
+  });
+  await step2Started;
+  assert.equal(pendingTimers.size, 1, '第 2 次模型请求应清理旧计时并独立注册自己的 15 分钟超时');
+  const [[modelTimerId, modelTimer]] = pendingTimers.entries();
+  assert.equal(modelTimer.delay, 15 * 60 * 1000, '单次模型请求每次重新给足 15 分钟，不被前一步耗时扣减');
+  pendingTimers.delete(modelTimerId);
+  modelTimer.callback();
+  const perTurnTimeout = await perTurnTimeoutRun;
+  assert.equal(step2Signal.aborted, true);
+  assert.equal(step2Signal.reason, 'AGENT_MODEL_TURN_TIMEOUT', '单次模型超时必须传递专属 abort reason 供诊断归类为 timeout');
+  assert.equal(perTurnTimeout.result.terminalCode, 'MODEL_REQUEST_FAILED');
+  assert.match(perTurnTimeout.result.error?.message ?? '', /15 分钟.*已自动中止/);
+
   let notifyToolStarted;
   const toolStarted = new Promise((resolve) => {
     notifyToolStarted = resolve;
@@ -927,6 +1095,74 @@ try {
 
 const protocolError = await runCase({ turns: [createTurn()] });
 assert.equal(protocolError.result.terminalCode, 'MODEL_PROTOCOL_ERROR', 'AR-15 空文本无工具必须是协议错误');
+
+// 06D：AgentRunLoop 三个 MODEL_PROTOCOL_ERROR 抛出点（4 种细分原因）在抛出前回填精确 runId/stepIndex。
+{
+  const forcedRunId = 'run-06d-forced-final-tool';
+  const forcedFinal = await runCase({
+    runId: forcedRunId,
+    task: { maxToolCalls: 1, allowedToolNames: ['lookup'] },
+    tools: [createTool('lookup', async () => ({ status: 'success', data: 1, modelContent: '查到结果' }))],
+    turns: [
+      createTurn({ toolCalls: [createToolCall('ff-1', 'lookup')] }),
+      createTurn({ toolCalls: [createToolCall('ff-2', 'lookup')] }),
+    ],
+  });
+  assert.equal(forcedFinal.result.terminalCode, 'MODEL_PROTOCOL_ERROR');
+  assert.equal(forcedFinal.executions.length, 1, '强制收口回合的工具不再执行');
+  assert.equal(forcedFinal.gateway.requests[0].runId, forcedRunId);
+  assert.equal(forcedFinal.gateway.requests[0].stepIndex, 1);
+  assert.equal(forcedFinal.gateway.requests[1].runId, forcedRunId);
+  assert.equal(forcedFinal.gateway.requests[1].stepIndex, 2);
+  assert.equal(forcedFinal.gateway.requests[1].toolBudget.forceFinalResponse, true);
+  assert.deepEqual(protocolRejections.filter(item => item.runId === forcedRunId), [
+    { runId: forcedRunId, stepIndex: 2, reason: 'tool_call_in_forced_final_step' },
+  ]);
+
+  const noExposedRunId = 'run-06d-no-exposed-tools';
+  const noExposed = await runCase({
+    runId: noExposedRunId,
+    task: { allowedToolNames: [] },
+    tools: [createTool('lookup', async () => ({ status: 'success', data: 1, modelContent: '不应执行' }))],
+    turns: [createTurn({ toolCalls: [createToolCall('ne-1', 'lookup')] })],
+  });
+  assert.equal(noExposed.result.terminalCode, 'MODEL_PROTOCOL_ERROR');
+  assert.deepEqual(protocolRejections.filter(item => item.runId === noExposedRunId), [
+    { runId: noExposedRunId, stepIndex: 1, reason: 'tool_call_with_no_exposed_tools' },
+  ]);
+
+  for (const [tag, deferredHint] of [
+    ['no-hint', undefined],
+    ['hidden-loader', { packageId: 'companion', loaderToolName: 'open_tool_package' }],
+  ]) {
+    const unresolvableRunId = `run-06d-unresolvable-${tag}`;
+    const unresolvable = await runCase({
+      runId: unresolvableRunId,
+      tools: [
+        createTool('lookup', async () => ({ status: 'success', data: 1, modelContent: 'ok' })),
+        createTool('cancel_schedule', async () => ({ status: 'success', data: 1, modelContent: '不应执行' })),
+      ],
+      resolveVisibleToolNames: () => ['lookup'],
+      resolveDeferredToolPackage: () => deferredHint,
+      turns: [createTurn({ toolCalls: [createToolCall('up-1', 'cancel_schedule')] })],
+    });
+    assert.equal(unresolvable.result.terminalCode, 'MODEL_PROTOCOL_ERROR');
+    assert.equal(unresolvable.executions.length, 0);
+    assert.deepEqual(protocolRejections.filter(item => item.runId === unresolvableRunId), [
+      { runId: unresolvableRunId, stepIndex: 1, reason: 'tool_package_not_open_unresolvable' },
+    ]);
+  }
+
+  const emptyRunId = 'run-06d-empty-final-turn';
+  const emptyFinal = await runCase({
+    runId: emptyRunId,
+    turns: [createTurn({ text: '', reasoningText: '' })],
+  });
+  assert.equal(emptyFinal.result.terminalCode, 'MODEL_PROTOCOL_ERROR');
+  assert.deepEqual(protocolRejections.filter(item => item.runId === emptyRunId), [
+    { runId: emptyRunId, stepIndex: 1, reason: 'empty_final_turn' },
+  ]);
+}
 
 const toolOwnedVisibleOutput = await runCase({
   turns: [

@@ -55,7 +55,7 @@ RavenCat 早期把“本地伴随”同时承载为：
 
 ### 2.2 Proactive Companion / 主动伴随
 
-主动伴随允许主理 AI 在用户没有新输入时，通过唯一 AI 日程获得一次正常自主执行机会。用户提醒和 AI 自主安排共用日程事实、工具、keyed 投影、claim 与 runner 终态回执；Self Wake 独立链已经退役。
+每位 AI 都可以在用户没有新输入时，通过自己的日程获得一次自主行动机会。用户提醒和 AI 自主安排共用日程记录、工具、原生调度、执行权领取与终态回执。
 
 它拥有开关、日程与活动状态、软勿扰上下文和有界执行期，不预生成联系配额或 contact/defer 决策。AI 可以不发消息；日程不授予额外工具权限。当前契约见[主动伴随](proactive-companion.md)和[AI 日程](ai-schedule.md)。
 
@@ -348,7 +348,7 @@ if (currentPackage === 'com.xingin.xhs') lockBecauseUserShouldSleep();
 ### Proactive Companion owns
 
 - 业务代码 `src/features/companion`；
-- 当前 self wake 与主动活动事实；
+- 每位 AI 的日程与主动活动事实；
 - 主动唤醒任务（Alarm / WorkManager projection）；
 - boot/time/timezone/package replace 后未消费 wake 的恢复；
 - 主动联系 runtime 的开始/停止；

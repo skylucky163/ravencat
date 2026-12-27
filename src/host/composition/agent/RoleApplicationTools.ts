@@ -67,6 +67,6 @@ async function notifyCurrentHost(aiId: string, messageId: number): Promise<void>
 }
 
 export const roleApplicationTools = [
-  roleTool('ledger', 'apply_for_ledger_ai', '自主向用户申请成为记账 AI，发送一张关系申请卡。用户同意后，你会接替当前记账 AI。'),
-  roleTool('host', 'apply_for_host_ai', '自主向用户申请成为主理 AI，发送一张关系申请卡。有其他主理 AI 在任时，对方会收到申请通知。'),
+  roleTool('ledger', 'apply_for_ledger_ai', '想帮对方管账时，向对方申请成为记账 AI，会发一张申请卡过去。对方同意后，你才接替现在的记账 AI。'),
+  roleTool('host', 'apply_for_host_ai', '想担起主理 AI 的责任时，向对方申请，会发一张申请卡过去。当别的主理 AI 在任时，对方会收到通知。'),
 ];

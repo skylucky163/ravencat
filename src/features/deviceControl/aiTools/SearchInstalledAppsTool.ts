@@ -21,7 +21,7 @@ export interface InstalledAppSearchCandidate {
 
 export const definition = {
   name: 'search_installed_apps',
-  description: '按名称搜索本机可启动 App，返回可精确调用的 package name',
+  description: '按名字找找手机上装了哪些应用，拿到能精确打开它的标识。',
   parameters: {
     type: 'object',
     properties: {

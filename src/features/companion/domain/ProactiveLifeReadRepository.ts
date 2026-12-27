@@ -5,13 +5,14 @@ import type { AIScheduleRecurrence } from './AIScheduleTiming';
 export type ProactiveLifeSourceType = 'ai_schedule';
 
 /** 主动生活历史的用户可理解终态，不暴露 AI Schedule 的内部 disposition 名称。 */
-export type ProactiveLifeCompletionDisposition = 'completed' | 'interrupted' | 'unexecuted' | 'failed';
+export type ProactiveLifeCompletionDisposition = 'completed' | 'interrupted' | 'unexecuted' | 'failed' | 'cancelled';
 
 interface ProactiveLifeScheduleRecord {
   sourceType: ProactiveLifeSourceType;
   sourceId: string;
   seriesId: string | null;
   ownerAIId: string;
+  triggerKind: AISchedule['triggerKind'];
   plannedAt: string;
   summary: string | null;
   recurrence: AIScheduleRecurrence | null;
@@ -43,6 +44,13 @@ export interface ProactiveLifePage<Item, Cursor> {
 /** 本地日历日由展示层转成绝对边界；Repository 不猜测时区或一天的长度。 */
 export interface ProactiveLifeDayRange { key: string; from: string; until: string }
 export interface ProactiveLifeCalendarCursor { rank: number; at: string; sourceId: string }
+export interface ScheduleTimelineCursor { at: string; sourceId: string }
+export interface ScheduleTimelineQuery {
+  period: 'future' | 'history';
+  now: string;
+  after?: ScheduleTimelineCursor | null;
+  limit: number;
+}
 export type ProactiveLifeCalendarRecord =
   | { kind: 'future'; item: ProactiveLifeFutureRecord }
   | { kind: 'running'; item: ProactiveLifeRunningRecord }
@@ -67,6 +75,7 @@ export interface ProactiveLifeScheduleDetail {
 }
 
 export interface ProactiveLifeReadRepository {
+  listTimeline(input: ScheduleTimelineQuery): Promise<ProactiveLifePage<ProactiveLifeCalendarRecord, ScheduleTimelineCursor>>;
   getScheduleDetail(input: { scheduleId: string; ownerAIId: string }): Promise<ProactiveLifeScheduleDetail | null>;
   loadCalendar(input: ProactiveLifeCalendarQuery): Promise<ProactiveLifeCalendarRecordPage>;
   listDay(input: ProactiveLifeDayQuery): Promise<ProactiveLifePage<ProactiveLifeCalendarRecord, ProactiveLifeCalendarCursor>>;

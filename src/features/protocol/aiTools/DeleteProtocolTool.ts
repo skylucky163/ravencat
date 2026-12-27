@@ -27,7 +27,7 @@ interface DeleteProtocolResult {
  */
 export const definition = {
   name: 'deleteProtocol',
-  description: '删除当前 AI 协议空间中不再需要的条目。',
+  description: '删掉一条约定/协议。',
   parameters: {
     type: 'object',
     properties: {

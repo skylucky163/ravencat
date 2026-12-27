@@ -12,7 +12,7 @@ export const DownloadImageTool = {
   name: 'download_image',
   definition: {
     name: 'download_image',
-    description: '下载公开 HTTPS 图片到应用私有媒体库，返回 mediaAssetId，相册中不显示。用 file_name 取有意义的名字，之后可用 query_downloaded_images 按文件名找回。返回的 ID 可交给 send_image 发送、view_image 查看，或用于应用设置工具的图片更换与收藏静态表情。',
+    description: '把网上的一张图片存进自己的图库，得到 mediaAssetId，可以交给 send_image 发出去、view_image 看一眼，或者用来换头像、背景、收藏成表情。给个好记的文件名，以后能用 query_downloaded_images 找回来。',
     parameters: { type: 'object', properties: {
       url: { type: 'string', minLength: 1, maxLength: 2048 },
       file_name: { type: 'string', minLength: 1, maxLength: 120, description: '便于之后按关键词查找的图片文件名，如“雪山日落.jpg”；省略时由下载来源命名。' },
@@ -58,7 +58,7 @@ export const QueryDownloadedImagesTool = {
   name: 'query_downloaded_images',
   definition: {
     name: 'query_downloaded_images',
-    description: '查询自己下载过的私有图片。media_asset_id 精确查询，最多返回一张；或用 keyword 按保存的文件名做包含匹配。两个参数二选一，都省略时浏览最近下载的图片。返回媒体 ID、文件名、来源和下载时间，nextOffset 非空时继续查询。',
+    description: '翻翻自己存下来的图片。按 media_asset_id 精确找一张，或者用 keyword 在文件名里找；都不填就是看最近存的。没看全就按 nextOffset 接着翻。',
     parameters: queryDownloadedImagesParameters,
   } satisfies ToolDefinition,
   async execute(input: { media_asset_id?: string; keyword?: string; limit?: number; offset?: number }, context: AgentToolExecutionContext): Promise<AgentToolExecutionResult<unknown>> {
@@ -81,7 +81,7 @@ export const QueryGeneratedImagesTool = {
   name: 'query_generated_images',
   definition: {
     name: 'query_generated_images',
-    description: '查询自己通过 generate_image 生成并保存的私有图片。media_asset_id 精确查询，最多返回一张；或用 keyword 按保存时的文件名做包含匹配，只看文件名。两个参数二选一，都省略时浏览最近生成的图片。返回媒体 ID、文件名和生成时间，按生成时间从新到旧分页，nextOffset 非空时继续查询。查看画面用 view_image，发送用 send_image。',
+    description: '翻翻自己生成过的图片。按 media_asset_id 精确找一张，或者用 keyword 在文件名里找；都不填就是按时间从新到旧看。没看全就按 nextOffset 接着翻；想看画面用 view_image，想发出去用 send_image。',
     parameters: queryGeneratedImagesParameters,
   } satisfies ToolDefinition,
   async execute(input: { media_asset_id?: string; keyword?: string; limit?: number; offset?: number }, context: AgentToolExecutionContext): Promise<AgentToolExecutionResult<unknown>> {
@@ -97,7 +97,7 @@ export const ViewImageTool = {
   name: 'view_image',
   definition: {
     name: 'view_image',
-    description: '主动查看图片或头像，沿用自己配置的视觉能力。media 使用 media_asset_id；user_avatar/self_avatar 不需要 selector；assistant_avatar 用 selector 指定其他 AI 的 id 或名称，重名时返回候选。动态图片只提供当前单帧，理解范围以这一帧为准。',
+    description: '想看看某张图片或头像里到底有什么时，自己看一眼。图片用 media_asset_id；看对方或自己的头像不用 selector；看别的 AI 的头像用 selector 写它的 id 或名字，名字重了就在返回的候选里挑。动态图片只看得到当前这一帧。',
     parameters: { type: 'object', properties: {
       target: { type: 'string', enum: ['media', 'user_avatar', 'self_avatar', 'assistant_avatar'] },
       media_asset_id: { type: 'string', minLength: 1, maxLength: 120 },

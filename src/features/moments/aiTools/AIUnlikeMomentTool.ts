@@ -9,7 +9,7 @@ interface AIUnlikeMomentResult { success: boolean; message?: string; error?: str
 
 export const definition = {
   name: 'aiUnlikeMoment',
-  description: '取消当前 AI 对指定时刻的点赞',
+  description: '取消你之前给某条时刻点的赞。',
   parameters: {
     type: 'object' as const,
     properties: { momentId: { type: 'string' as const, description: '时刻动态ID' } },

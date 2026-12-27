@@ -14,6 +14,7 @@ export const createChatSummaryStyles = (theme: PresentationTheme) => StyleSheet.
   subtitle: { color: theme.colors.text.secondary, fontSize: 13, lineHeight: 21 },
   meta: { color: theme.colors.text.secondary, fontSize: 12, lineHeight: 18 },
   action: { color: theme.colors.brand.primary, fontSize: 14, fontWeight: '600' },
+  disabledAction: { color: theme.colors.text.tertiary, fontSize: 14, fontWeight: '600' },
   danger: { color: theme.colors.feedback.error, fontSize: 14 },
   editor: { color: theme.colors.text.primary, padding: 0, fontSize: 15, lineHeight: 24, minHeight: 300, textAlignVertical: 'top' },
   details: { gap: 8, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },

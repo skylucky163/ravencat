@@ -191,10 +191,12 @@ export interface PresentationTheme {
   components: ThemeComponentTokens;
 }
 
-/** 用户对聊天文字颜色的自定义覆盖（按主题独立存储）。 */
+/** 用户对聊天文字和默认气泡底色的自定义覆盖（按主题独立存储）。 */
 export interface ChatColorOverrides {
   userText?: string;
   aiText?: string;
+  bubbleUser?: string;
+  bubbleAI?: string;
 }
 
 export type ChatColorToken = keyof ChatColorOverrides;
@@ -209,11 +211,11 @@ export interface ThemeContextValue {
     mode: PresentationThemeMode;
     disabledReason?: string;
   }[];
-  /** 当前主题的聊天文字颜色覆盖层 */
+  /** 当前主题的聊天颜色覆盖层 */
   chatColorOverrides: ChatColorOverrides;
-  /** 设置某个聊天文字颜色令牌的覆盖值 */
+  /** 设置某个聊天颜色令牌的覆盖值 */
   setChatColorOverride: (token: ChatColorToken, color: string) => Promise<void>;
-  /** 恢复某个聊天文字颜色令牌为主题默认值 */
+  /** 恢复某个聊天颜色令牌为主题默认值 */
   resetChatColorOverride: (token: ChatColorToken) => Promise<void>;
   /** 统一调整玻璃材质并保存；数值由设置控件的范围契约保证。 */
   setGlassBlurRadius: (radius: number) => Promise<void>;

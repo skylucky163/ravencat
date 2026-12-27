@@ -178,7 +178,7 @@ export async function resolveChatImageModelInput(
           ],
         },
       ],
-      { allowImageContentFallback: false, allowReasoningLengthRetry: false, signal: params.signal },
+      { signal: params.signal },
     );
     // 网络层可能把取消转为失败响应，也可能迟到返回成功；均不得继续当作本轮图片结果。
     throwIfAbortSignalAborted(params.signal);

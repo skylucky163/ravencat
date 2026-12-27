@@ -198,11 +198,40 @@ await new streamingModule.StreamingModelTurnAdapter({
 }).stream({ ...request, signal: abortController.signal });
 assert.equal(completeOptions.signal, abortController.signal, 'complete 必须透传 cancellation signal');
 assert.equal(streamingOptions.signal, abortController.signal, 'stream 必须透传 cancellation signal');
-assert.equal(
-  completeOptions.allowReasoningLengthRetry,
-  false,
-  'Agent complete turn 不得启用隐藏 reasoning-length retry',
-);
+
+const { BaseAIClient } = loadTypeScriptModule('src/platform/ai/BaseAIClient.ts', {
+  './OpenAIMessageDecoder': loadTypeScriptModule('src/platform/ai/OpenAIMessageDecoder.ts'),
+  './reasoning': loadTypeScriptModule('src/platform/ai/reasoning.ts'),
+  './VisionRequestImages': loadTypeScriptModule('src/platform/ai/VisionRequestImages.ts', {
+    '@shared/runtime/abortSignal': loadTypeScriptModule('src/shared/runtime/abortSignal.ts'),
+    '@shared/runtime/RuntimeSlot': loadTypeScriptModule('src/shared/runtime/RuntimeSlot.ts'),
+  }),
+  './HttpExchangeCapture': { beginAIHttpCapture: async () => null },
+  './errorMapping': loadTypeScriptModule('src/platform/ai/errorMapping.ts'),
+  './baseUrl': loadTypeScriptModule('src/platform/ai/baseUrl.ts'),
+});
+const originalFetch = globalThis.fetch;
+const httpBodies = [];
+try {
+  globalThis.fetch = async (_url, options) => {
+    httpBodies.push(JSON.parse(options.body));
+    return Response.json({
+      id: 'length-turn', usage: { prompt_tokens: 10, completion_tokens: 512, total_tokens: 522 },
+      choices: [{ finish_reason: 'length', message: { role: 'assistant', content: '', reasoning_content: '思考耗尽额度' } }],
+    });
+  };
+  const truncatedTurn = await new completeModule.CompleteModelTurnAdapter(
+    new BaseAIClient({ baseURL: 'https://relay.invalid/v1', apiKey: 'fixture-only', model: 'fixture-model', maxTokens: 512 }),
+  ).complete(request);
+  assert.equal(httpBodies.length, 1, 'Agent complete turn 遇 reasoning-only 截断只发送一次 HTTP');
+  assert.equal(httpBodies[0].max_tokens, 512);
+  assert.equal(truncatedTurn.finishReason, 'length');
+  assert.equal(truncatedTurn.assistantText, '');
+  assert.equal(truncatedTurn.reasoningText, '思考耗尽额度');
+  assert.equal(truncatedTurn.usage.completionTokens, 512);
+} finally {
+  globalThis.fetch = originalFetch;
+}
 
 const lateIdTurn = await new streamingModule.StreamingModelTurnAdapter({
   chatWithTools: async () => response(),

@@ -4,4 +4,5 @@ import { callRepository } from '@features/calls/composition';
 
 export const chatSummaryRepository = new SQLiteChatSummaryRepository((tx, conversationId, boundary) => callRepository.readSummarySources(tx, {
   chatSessionId: conversationId, excludedCallIds: boundary.processedCallIds, after: boundary.historyStartsAfter,
+  includedCallIds: boundary.includedCallIds,
 }));

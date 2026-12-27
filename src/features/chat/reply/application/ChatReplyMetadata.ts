@@ -4,7 +4,7 @@ import type {
   ToolStatusMessageMetadata,
   ToolStatusMessageStatus,
 } from '@features/chat/messages/domain';
-import { canUseToolsInRuntimeContext } from './ReplyPolicy';
+import { canUseToolsInRuntimeContext, shouldUseStreamingReply } from './ReplyPolicy';
 
 export function deriveRuntimeCapabilities(
   aiConfig: AIReplyConfig,
@@ -15,13 +15,11 @@ export function deriveRuntimeCapabilities(
   if (runtimeContext.memoryParticipation === 'read_write') {
     capabilities.push('memory.read_write', 'memory.recall');
   }
-  if (canUseToolsInRuntimeContext(aiConfig, runtimeContext)) capabilities.push('tool.call');
-  if (shouldExposeStreamingCapability(aiConfig, runtimeContext)) capabilities.push('chat.streaming');
-  if (
-    canUseToolsInRuntimeContext(aiConfig, runtimeContext)
-    && shouldExposeStreamingCapability(aiConfig, runtimeContext)
-  ) {
-    capabilities.push('chat.streaming_tools');
+  const tools = canUseToolsInRuntimeContext(aiConfig, runtimeContext);
+  if (tools) capabilities.push('tool.call');
+  if (runtimeContext.triggerSource !== 'mail' && shouldUseStreamingReply(aiConfig, runtimeContext)) {
+    capabilities.push('chat.streaming');
+    if (tools) capabilities.push('chat.streaming_tools');
   }
   if (aiConfig.isHostAI) capabilities.push('host.manage');
   return capabilities;
@@ -79,15 +77,4 @@ export function buildChatToolStatusMessageMetadata(params: {
     displayText: params.displayText,
     source: 'chatToolFlow',
   }) as Record<string, unknown> & ToolStatusMessageMetadata;
-}
-
-function shouldExposeStreamingCapability(
-  aiConfig: AIReplyConfig,
-  runtimeContext: AIReplyRuntimeContext
-): boolean {
-  return Boolean(
-    (aiConfig.enableStreamingReply || runtimeContext.capabilities?.includes('chat.streaming')) &&
-    (runtimeContext.triggerSource || 'chat') === 'chat' &&
-    !runtimeContext.groupChat
-  );
 }

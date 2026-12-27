@@ -1,4 +1,4 @@
-import { bindModelService, readModelService } from './SQLiteModelServiceRepository';
+import { bindModelService, readModelServiceSnapshot, readModelServicesByIds, readThinkingPolicy, writeThinkingPolicy } from './SQLiteModelServiceRepository';
 import { getModelServiceConnection } from '../domain/ModelService';
 import { removeConversationWallpaperInTransaction } from '@features/profile';
 /** AI 助手仓储的 SQLite 实现。 */
@@ -12,11 +12,14 @@ import {
   collectAssistantMediaAssetCandidatesInTransaction,
   resolveMediaAssetReferenceUri,
 } from '@features/media';
+import type { ThinkingMode } from '@platform/ai';
 import { createAIProfile, type AIProfile } from '../domain/AIProfile';
 import type {
   AIAssistantDeletionResult,
   AIAssistantSettingsUpdate,
   AIModelSettingsUpdate,
+  ThinkingPolicyTarget,
+  ThinkingPolicyChange,
   AIAssistantSummary,
   AIAvatarMediaAssetReference,
   AIAvatarMediaAssetMigrationCandidate,
@@ -71,11 +74,12 @@ export class AIAssistantRepository implements IAIAssistantRepository {
 
   private async readModelConnection(db: import('@platform/persistence').DatabaseReadExecutor, row: Record<string, unknown>): Promise<Record<string, unknown>> {
     if (!row.service_config_id) return row;
-    const service = await readModelService(db, row.service_config_id as string);
-    return { ...row, api_key: service.apiKey, api_base_url: service.baseUrl };
+    const service = await readModelServiceSnapshot(db, row.service_config_id as string);
+    return { ...row, api_key: service.apiKey, api_base_url: service.baseUrl, thinking_policies_json: service.thinkingPoliciesJson };
   }
 
   private async mapRowToAIProfile(row: Record<string, unknown>): Promise<AIProfile> {
+    const thinkingMode = row.thinking_mode as ThinkingMode;
     const profile = createAIProfile({
       id: row.id as string,
       agentId: row.agent_id as string,
@@ -84,6 +88,9 @@ export class AIAssistantRepository implements IAIAssistantRepository {
       avatar: row.avatar as string | null,
       avatarMediaAssetId: row.avatar_media_asset_id as string | null,
       profileCoverMediaAssetId: row.profile_cover_media_asset_id as string | null,
+      gender: (row.gender as string | null) ?? '',
+      age: row.age === null || row.age === undefined ? null : row.age as number,
+      signature: (row.signature as string | null) ?? '',
       model: row.model as string,
       serviceConfigId: row.service_config_id as string | null,
       apiKey: row.api_key as string | null,
@@ -98,7 +105,11 @@ export class AIAssistantRepository implements IAIAssistantRepository {
       groupContextPrimaryLimit: row.group_context_primary_limit as number,
       groupContextSecondaryLimit: row.group_context_secondary_limit as number,
       enableTools: row.enable_tools === 1,
-      disableThinking: row.disable_thinking === 1,
+      // 07B 过渡桥接：thinkingMode 为权威列，disableThinking 仅作布尔投影，08 切换出站后清理。
+      thinkingMode,
+      thinkingPolicy: row.thinking_policies_json == null ? undefined
+        : readThinkingPolicy(row.thinking_policies_json as string, row.model as string),
+      disableThinking: thinkingMode === 'off',
       reasoningEffort: row.reasoning_effort as AIProfile['reasoningEffort'],
       streamingReply: row.streaming_reply === null ? null : row.streaming_reply === 1,
       showTokenUsage: row.show_token_usage === 1,
@@ -227,7 +238,17 @@ export class AIAssistantRepository implements IAIAssistantRepository {
         ORDER BY a.created_at ASC
       `);
 
-      return Promise.all(rows.map(async row => this.mapRowToAIProfile(await this.readModelConnection(database, row))));
+      const serviceIds = rows
+        .map((row) => row.service_config_id as string | null)
+        .filter((id): id is string => Boolean(id));
+      const services = serviceIds.length > 0 ? await readModelServicesByIds(database, serviceIds) : null;
+      return Promise.all(rows.map((row) => {
+        const serviceId = row.service_config_id as string | null;
+        if (!serviceId) return this.mapRowToAIProfile(row);
+        const service = services!.get(serviceId)!;
+        return this.mapRowToAIProfile({ ...row, api_key: service.apiKey, api_base_url: service.baseUrl,
+          thinking_policies_json: service.thinkingPoliciesJson });
+      }));
     } catch (error) {
       console.error('[AIAssistantRepository] Failed to get all:', error);
       throw error;
@@ -374,14 +395,17 @@ export class AIAssistantRepository implements IAIAssistantRepository {
     const connection = await database.withExclusiveTransactionAsync(async (transaction) => {
       await transaction.runAsync(
         `INSERT INTO ai_assistants
-         (id, agent_id, name, nickname, avatar, avatar_media_asset_id, model, api_key, api_base_url, system_prompt, temperature, top_p, max_tokens, max_tokens_field, private_context_primary_limit, private_context_secondary_limit, group_context_primary_limit, group_context_secondary_limit, enable_tools, disable_thinking, reasoning_effort, enable_short_text_protocol, allow_multiple_bubbles, streaming_reply, show_token_usage, show_action_steps, manual_reply, supports_vision, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,      [
+         (id, agent_id, name, nickname, avatar, avatar_media_asset_id, gender, age, signature, model, api_key, api_base_url, system_prompt, temperature, top_p, max_tokens, max_tokens_field, private_context_primary_limit, private_context_secondary_limit, group_context_primary_limit, group_context_secondary_limit, enable_tools, disable_thinking, thinking_mode, reasoning_effort, enable_short_text_protocol, allow_multiple_bubbles, streaming_reply, show_token_usage, show_action_steps, manual_reply, supports_vision, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,      [
           ai.id,
           ai.agentId,
           ai.name,
           ai.nickname,
           ai.avatarMediaAssetId ? null : ai.avatar || null,
           ai.avatarMediaAssetId || null,
+          ai.gender,
+          ai.age,
+          ai.signature,
           ai.model,
           ai.apiKey || null,
           ai.apiBaseUrl || null,
@@ -395,7 +419,9 @@ export class AIAssistantRepository implements IAIAssistantRepository {
           ai.groupContextPrimaryLimit,
           ai.groupContextSecondaryLimit,
           ai.enableTools ? 1 : 0,
-          ai.disableThinking ? 1 : 0,
+          // 07B 过渡双写：保留 disable_thinking 兼容旧读取，08 切换出站后移除，后续迁移删列。
+          ai.thinkingMode === 'off' ? 1 : 0,
+          ai.thinkingMode,
           ai.reasoningEffort,
           // 2.x 双写旧列供降级安装读取；3.0 删除旧列和这一次写入。
           ai.allowMultipleBubbles === false ? 0 : 1,
@@ -413,8 +439,15 @@ export class AIAssistantRepository implements IAIAssistantRepository {
 
       const serviceId = await bindModelService(transaction, getModelServiceConnection(ai.apiBaseUrl ?? '', ai.apiKey), ai.serviceConfigId);
       if (serviceId) await transaction.runAsync('UPDATE ai_assistants SET service_config_id = ?, api_base_url = NULL, api_key = NULL WHERE id = ?', [serviceId, ai.id]);
-      const service = serviceId ? await readModelService(transaction, serviceId) : null;
-      return { serviceConfigId: serviceId, apiBaseUrl: service ? service.baseUrl : ai.apiBaseUrl, apiKey: service ? service.apiKey : ai.apiKey };
+      const service = serviceId ? await readModelServiceSnapshot(transaction, serviceId) : null;
+      const apiBaseUrl = service ? service.baseUrl : ai.apiBaseUrl;
+      const apiKey = service ? service.apiKey : ai.apiKey;
+      const json = service ? service.thinkingPoliciesJson : null;
+      const declared = ai.thinkingPolicy?.supportedParameters;
+      const thinkingPolicy = declared && apiBaseUrl === ai.apiBaseUrl && apiKey === ai.apiKey
+        ? (await writeThinkingPolicy(transaction, { serviceId, assistantId: ai.id, model: ai.model, json }, { supportedParameters: declared })).policy
+        : readThinkingPolicy(json, ai.model);
+      return { serviceConfigId: serviceId, apiBaseUrl, apiKey, thinkingPolicy };
     });
 
     return this.resolveAvatar(createAIProfile({
@@ -431,19 +464,27 @@ export class AIAssistantRepository implements IAIAssistantRepository {
    * 模型页只更新自己拥有的配置字段，不能写回其他入口的旧实体快照。
    */
   async updateModelSettings(assistantId: string, settings: AIModelSettingsUpdate): Promise<AIProfile> {
-    const columns: Record<keyof AIModelSettingsUpdate, string> = {
+    const columns: Record<keyof Omit<AIModelSettingsUpdate, 'thinkingMode' | 'disableThinking'>, string> = {
       model: 'model', apiKey: 'api_key', apiBaseUrl: 'api_base_url', serviceConfigId: 'service_config_id',
       temperature: 'temperature', topP: 'top_p', maxTokens: 'max_tokens', maxTokensField: 'max_tokens_field',
-      enableTools: 'enable_tools', disableThinking: 'disable_thinking', reasoningEffort: 'reasoning_effort',
+      enableTools: 'enable_tools', reasoningEffort: 'reasoning_effort',
     };
     const fields: string[] = [];
     const values: (string | number | null)[] = [];
-    for (const key of Object.keys(columns) as (keyof AIModelSettingsUpdate)[]) {
+    for (const key of Object.keys(columns) as (keyof typeof columns)[]) {
       const value = settings[key];
       if (value !== undefined && key !== 'apiBaseUrl' && key !== 'apiKey' && key !== 'serviceConfigId') {
         fields.push(`${columns[key]} = ?`);
         values.push(typeof value === 'boolean' ? Number(value) : value);
       }
+    }
+    // 07B 单点双写：thinkingMode 与 disableThinking 同时传入时以 thinkingMode 为准，避免重复 SET 列；08 切换出站后清理。
+    if (settings.thinkingMode !== undefined) {
+      fields.push('thinking_mode = ?', 'disable_thinking = ?');
+      values.push(settings.thinkingMode, settings.thinkingMode === 'off' ? 1 : 0);
+    } else if (settings.disableThinking !== undefined) {
+      fields.push('disable_thinking = ?', 'thinking_mode = ?');
+      values.push(settings.disableThinking ? 1 : 0, settings.disableThinking ? 'off' : 'on');
     }
     const now = new Date().toISOString();
     fields.push('updated_at = ?');
@@ -454,11 +495,15 @@ export class AIAssistantRepository implements IAIAssistantRepository {
       if (settings.apiBaseUrl !== undefined || settings.apiKey !== undefined || settings.serviceConfigId !== undefined) {
         const current = await transaction.getFirstAsync<{ service_config_id: string | null; api_base_url: string | null; api_key: string | null }>('SELECT service_config_id, api_base_url, api_key FROM ai_assistants WHERE id = ? AND deleted_at IS NULL', [assistantId]);
         if (!current) throw new Error(`AI 助手不存在：${assistantId}`);
-        const previous = current.service_config_id ? await readModelService(transaction, current.service_config_id) : null;
+        const previous = current.service_config_id ? await readModelServiceSnapshot(transaction, current.service_config_id) : null;
         const baseUrl = settings.apiBaseUrl !== undefined ? settings.apiBaseUrl ?? '' : previous ? previous.baseUrl : current.api_base_url ?? '';
         const apiKey = settings.apiKey !== undefined ? settings.apiKey : previous ? previous.apiKey : current.api_key;
         const serviceId = await bindModelService(transaction, getModelServiceConnection(baseUrl, apiKey), settings.serviceConfigId);
-        await transaction.runAsync('UPDATE ai_assistants SET service_config_id = ?, api_base_url = ?, api_key = ? WHERE id = ?', [serviceId, serviceId ? null : baseUrl, serviceId ? null : apiKey, assistantId]);
+        // 直填连接没有稳定 ID，换地址、换 Key 或绑定服务时撤销旧连接的全部模型配置。
+        const changed = serviceId !== null || baseUrl !== current.api_base_url || apiKey !== current.api_key;
+        await transaction.runAsync(`UPDATE ai_assistants SET service_config_id = ?, api_base_url = ?, api_key = ?,
+          thinking_policies_json = CASE WHEN ? THEN NULL ELSE thinking_policies_json END WHERE id = ?`,
+        [serviceId, serviceId ? null : baseUrl, serviceId ? null : apiKey, changed ? 1 : 0, assistantId]);
       }
       await transaction.runAsync(`UPDATE ai_assistants SET ${fields.join(', ')} WHERE id = ? AND deleted_at IS NULL`, values);
       const persisted = await transaction.getFirstAsync<Record<string, unknown>>(
@@ -473,6 +518,32 @@ export class AIAssistantRepository implements IAIAssistantRepository {
       return this.readModelConnection(transaction, persisted);
     });
     return this.mapRowToAIProfile(row);
+  }
+
+  async updateThinkingPolicy(assistantId: string, target: ThinkingPolicyTarget, change: ThinkingPolicyChange): Promise<AIProfile[]> {
+    const db = databaseCoordinator.openTaskExecutor({ name: 'assistants.thinkingPolicy', feature: 'assistants', priority: 'interactive' });
+    const now = new Date().toISOString();
+    const rows = await db.withExclusiveTransactionAsync(async tx => {
+      const row = await tx.getFirstAsync<Record<string, unknown>>(
+        'SELECT model, service_config_id, api_base_url, api_key, thinking_policies_json FROM ai_assistants WHERE id = ? AND deleted_at IS NULL', [assistantId]);
+      if (!row) throw new Error('角色已删除');
+      const current = await this.readModelConnection(tx, row);
+      if (target.serviceConfigId !== current.service_config_id || target.model !== current.model
+        || target.apiBaseUrl !== current.api_base_url || target.apiKey !== current.api_key) {
+        throw new Error('角色连接或模型已改变，请重新选择');
+      }
+      const serviceId = current.service_config_id as string | null;
+      const { json } = await writeThinkingPolicy(tx, { serviceId, assistantId, model: target.model, json: current.thinking_policies_json as string | null }, change);
+      const affected = await tx.getAllAsync<Record<string, unknown>>(
+        `SELECT a.*, b.blocked_until, b.reason as block_reason, ${this.buildCanonicalConversationProjection()}
+         FROM ai_assistants a ${this.buildActiveBlockJoin(now)} ${this.buildCanonicalConversationJoin()}
+         WHERE a.deleted_at IS NULL AND ${serviceId ? 'a.service_config_id = ? AND a.model = ?' : 'a.id = ?'}`,
+        serviceId ? [serviceId, target.model] : [assistantId]);
+      if (!serviceId) return affected;
+      return affected.map(item => ({ ...item, api_key: current.api_key, api_base_url: current.api_base_url,
+        thinking_policies_json: json }));
+    });
+    return Promise.all(rows.map(row => this.mapRowToAIProfile(row)));
   }
 
   /** 设置提交返回昵称变更事实，跨 Feature 的历史写入由应用事务组合。 */
@@ -505,6 +576,18 @@ export class AIAssistantRepository implements IAIAssistantRepository {
     if (settings.systemPrompt !== undefined) {
       fields.push('system_prompt = ?');
       values.push(settings.systemPrompt);
+    }
+    if (settings.gender !== undefined) {
+      fields.push('gender = ?');
+      values.push(settings.gender);
+    }
+    if (settings.age !== undefined) {
+      fields.push('age = ?');
+      values.push(settings.age);
+    }
+    if (settings.signature !== undefined) {
+      fields.push('signature = ?');
+      values.push(settings.signature);
     }
     if (settings.allowMultipleBubbles !== undefined) {
       // 2.x 双写旧列供降级安装读取；3.0 只更新 allow_multiple_bubbles。

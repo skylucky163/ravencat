@@ -21,20 +21,22 @@ export function buildCompanionDiagnosticsReport(health: CompanionNativeHealth, d
     else groups.set(event.deliveryEventId, [event]);
   }
   return [
-    'RavenCat 日程运行诊断',
+    'RavenCat 日程与思念运行诊断',
     `采集时间：${capturedAt.toLocaleString('zh-CN', { hour12: false })}`,
     `时区：${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
     `版本：${device.versionName} (${device.versionCode}) / ${device.packageName}`,
     `设备：${device.manufacturer} ${device.model} / Android API ${device.apiLevel}`,
     `当前状态：${powerState(device)}`,
-    `伴随调度开关：${yesNo(diagnostics.companionSchedulingEnabled)}`,
-    `剩余系统投影：${health.companionSchedulerActive ? '有' : '无'}；最近计划时间：${time(health.nextCompanionWakeAtEpochMs)}`,
+    `日程调度开关：${yesNo(diagnostics.companionSchedulingEnabled)}`,
+    `下一条日程：${health.companionSchedulerActive ? time(health.nextCompanionWakeAtEpochMs) : '未登记'}`,
+    `下次思念复核：${diagnostics.nextLongingReviewAtEpochMs === null ? '未登记' : time(diagnostics.nextLongingReviewAtEpochMs)}`,
     `应用持续后台运行：${yesNo(health.applicationBackgroundRunning)}`,
     `悬浮窗前台服务：${yesNo(health.overlayForegroundServiceRunning)}（独立于日程执行）`,
     `最近宿主收口：${health.lastCompanionExecutionOutcome ?? '未记录'} / ${time(health.lastCompanionExecutionAtEpochMs)}`,
     `该次投递：${health.lastCompanionExecutionDeliveryEventId ?? '未记录'}；收口时前台服务：${yesNo(health.lastCompanionExecutionForegroundRunning)}`,
     '',
     `阶段记录（${diagnostics.events.length} 条，最多保留最近 80 条）：`,
+    'longing-review 表示思念复核。复核时会重新检查分数和会话状态，可能无需调用模型。',
     '系统接受 JS 启动、收到终态回执、模型成功和实际发出消息是不同事实。',
     '未记录不等于未发生；旧阶段可能已被保留上限淘汰，升级前的过程无法补录。',
     ...[...groups.entries()].reverse().flatMap(([id, events]) => {
@@ -46,7 +48,7 @@ export function buildCompanionDiagnosticsReport(health: CompanionNativeHealth, d
         ...events.map(event => `${time(event.recordedAtEpochMs)} ${stages[event.stage] ?? event.stage}${event.outcome === null ? '' : ` [${event.outcome}]`}\n  ${powerState(event)}`),
       ];
     }),
-    ...(groups.size === 0 ? ['尚无阶段记录，请在此版本安排一次未来日程后测试。'] : []),
+    ...(groups.size === 0 ? ['尚无阶段记录。'] : []),
   ].join('\n');
 }
 

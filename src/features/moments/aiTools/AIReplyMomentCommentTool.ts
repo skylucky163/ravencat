@@ -9,7 +9,7 @@ interface AIReplyMomentCommentResult { success: boolean; message?: string; error
 
 export const definition = {
   name: 'aiReplyMomentComment',
-  description: '回复时刻中的指定评论。先用 getMomentDetail 阅读并获取 commentId。',
+  description: '回复某条评论。commentId 用 getMomentDetail 读取。',
   parameters: {
     type: 'object' as const,
     properties: {

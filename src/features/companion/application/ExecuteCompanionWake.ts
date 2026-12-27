@@ -1,4 +1,4 @@
-/** 处理正式 Android Headless AI 日程，并向原生执行宿主回写终态（每次 execution 仅一次）。 */
+/** 日程与思念共用 Worker 的取消通道与终态回执。 */
 
 import {
   buildCompanionExecutionCancellationError,
@@ -13,6 +13,7 @@ import {
   type HeadlessAIScheduleData,
   type HeadlessAIScheduleOutcome,
 } from './RunHeadlessAISchedule';
+import { executeLongingReview } from './LongingEngine';
 
 export type CompanionExecutionData = HeadlessAIScheduleData;
 
@@ -30,7 +31,8 @@ const activeExecutions = createCompanionExecutionCancellationRegistry();
 
 export async function runCompanionWake(
   data: CompanionExecutionData,
-  signal?: AbortSignal,
+  signal: AbortSignal,
+  executionDeadlineAt: number,
 ): Promise<void> {
   const dependencies = getCompanionRuntimeDependencies();
   const eventId = data.eventId?.trim() || buildFallbackEventId();
@@ -53,18 +55,26 @@ export async function runCompanionWake(
   // 让一次已经发生的取消静默丢失。
   const controller = new AbortController();
   activeExecutions.register(deliveryEventId, controller);
-  const abort = () => controller.abort(signal!.reason);
-  signal?.addEventListener('abort', abort, { once: true });
-  if (signal?.aborted) abort();
+  const abort = () => controller.abort(signal.reason);
+  signal.addEventListener('abort', abort, { once: true });
+  if (signal.aborted) abort();
   try {
     await catchUpCancellationRequestedBeforeRunnerRegistration(
       dependencies,
       deliveryEventId,
       controller,
     );
-    const outcome = await runHeadlessAISchedule(data, controller.signal);
-    const prefix = 'ai_schedule';
-    const completionError = buildCompletionError(outcome, prefix);
+    let completionError: string | null;
+    if (data.triggerKind === 'longing') {
+      if (data.source !== 'work-manager' || !data.ownerAIId?.trim() || !data.projectionToken?.trim()) {
+        throw new Error('思念复核缺少有效的 Worker 投递身份');
+      }
+      await dependencies.initializeDatabase();
+      const terminal = await executeLongingReview(data.ownerAIId, controller.signal, executionDeadlineAt);
+      completionError = terminal && terminal !== 'COMPLETED' ? `agent_terminal:${terminal}` : null;
+    } else {
+      completionError = buildCompletionError(await runHeadlessAISchedule(data, controller.signal), 'ai_schedule');
+    }
     await dependencies.native.companion.recordRunnerCompletion({
       deliveryEventId,
       succeeded: true,
@@ -83,7 +93,7 @@ export async function runCompanionWake(
     });
     throw error;
   } finally {
-    signal?.removeEventListener('abort', abort);
+    signal.removeEventListener('abort', abort);
     activeExecutions.release(deliveryEventId);
   }
 }

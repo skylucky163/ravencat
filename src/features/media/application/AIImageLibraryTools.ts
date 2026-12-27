@@ -44,7 +44,7 @@ export const RenameOwnImageTool = {
   name: 'rename_own_image',
   definition: {
     name: 'rename_own_image',
-    description: '用图片 ID 修改自己图库里的图片名称。系统在自己的下载库与生图库中查找并更新同一张图，后续可用新名称检索。改名只作用于自己的图库记录。',
+    description: '给自己图库里的一张图片改个名字，改完以后可以用新名字找它。只影响自己的图库。',
     parameters: { type: 'object', properties: {
       media_asset_id: mediaIdParameter,
       file_name: { type: 'string', minLength: 1, maxLength: 120, pattern: '\\S', description: '图库新名称，用于显示和检索。' },
@@ -59,7 +59,7 @@ export const DeleteOwnImageTool = {
   name: 'delete_own_image',
   definition: {
     name: 'delete_own_image',
-    description: '用图片 ID 从自己的下载库与生图库移除一张图片。聊天、表情等已有引用继续保留，只有没有引用的私有图片文件才会被回收。',
+    description: '把自己图库里的一张图片删掉。已经发在聊天里或做成表情的引用不受影响，只有没人引用的图片文件才会真正清掉。',
     parameters: { type: 'object', properties: {
       media_asset_id: mediaIdParameter,
     }, required: ['media_asset_id'], additionalProperties: false },

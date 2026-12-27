@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { loadSqliteModule } from '../helpers/sqlite-bootstrap-fixture.mjs';
+import { loadSqliteModule, SCHEMAS } from '../helpers/sqlite-bootstrap-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
@@ -52,13 +52,14 @@ assert.throws(() => domain.createAISchedule({
 
 await importTypeScriptModule('src/features/companion/domain/CompanionState.ts');
 const db = new DatabaseSync(':memory:');
-db.exec("CREATE TABLE ai_assistants (id TEXT PRIMARY KEY); INSERT INTO ai_assistants VALUES ('host-ai')");
+db.exec("CREATE TABLE ai_assistants (id TEXT PRIMARY KEY, deleted_at TEXT DEFAULT NULL); INSERT INTO ai_assistants VALUES ('host-ai', NULL)");
 db.exec(schema.RAVEN_CAT_COMPANION_STATE_SCHEMA);
 db.exec("INSERT INTO raven_cat_companion_state (id, desired_enabled, activation_status, host_ai_id, created_at, updated_at) VALUES ('default', 1, 'enabled', 'host-ai', '2026-09-01', '2026-09-01')");
 db.exec(schema.RAVEN_CAT_AI_SCHEDULES_SCHEMA);
 db.exec(schema.RAVEN_CAT_AI_SCHEDULE_CONTEXT_SCHEMA);
 db.exec(schema.RAVEN_CAT_AI_SCHEDULE_WAIT_SCHEMA);
-db.exec("CREATE TABLE raven_cat_contact_settings(id TEXT PRIMARY KEY, follow_up_enabled INTEGER DEFAULT 0, follow_up_interval_minutes INTEGER DEFAULT 10); INSERT INTO raven_cat_contact_settings(id) VALUES ('default');");
+db.exec(SCHEMAS.ravenCatLonging);
+db.exec("CREATE TABLE raven_cat_contact_settings(id TEXT PRIMARY KEY, follow_up_enabled INTEGER DEFAULT 0, follow_up_interval_minutes INTEGER DEFAULT 10, follow_up_max_silent_count INTEGER DEFAULT 3); INSERT INTO raven_cat_contact_settings(id) VALUES ('default');");
 db.exec(schema.RAVEN_CAT_AI_SCHEDULES_OWNER_STATUS_TIME_INDEX);
 db.exec(schema.RAVEN_CAT_AI_SCHEDULES_OWNER_TIME_INDEX);
 // fresh schema 与 upgrade migration 复用的语句可重复执行，不能损坏已有 truth。
@@ -110,10 +111,12 @@ fs.writeFileSync(path.join(tmpDir, 'TestCompanionRuntime.mjs'), `
 
 await importTypeScriptModule('src/features/companion/infrastructure/AIScheduleTimingPersistence.ts', source => source
   .replace("'../domain/AISchedule'", "'./AISchedule.mjs'"));
+await importTypeScriptModule('src/features/companion/infrastructure/LongingContactPersistence.ts');
 const repositoryModule = await importTypeScriptModule(
   'src/features/companion/infrastructure/SQLiteAIScheduleRepository.ts',
   (source) => source
     .replace("'@platform/persistence'", "'./TestPersistence.mjs'")
+    .replace("'./LongingContactPersistence'", "'./LongingContactPersistence.mjs'")
     .replace("'../domain/AISchedule'", "'./AISchedule.mjs'")
     .replace("'../domain/CompanionState'", "'./CompanionState.mjs'"),
 );
@@ -308,6 +311,27 @@ assert.equal(detail.schedule.details, '考试前重新结合最新上下文判�
 assert.ok(detail.schedule.sourceExcerpt);
 assert.equal((await application.get({ scheduleId: first.schedule.scheduleId, ownerAIId: 'other-ai' })).code, 'not_owner');
 
+// 普通 AI 只有远期安排时，日历跳转列表仍可按稳定游标读完同一时刻的多条日程。
+db.exec("INSERT INTO ai_assistants VALUES ('other-ai', NULL)");
+const futureIds = [];
+for (let i = 0; i < 51; i++) {
+  const result = await create({ ownerAIId: 'other-ai', remindAt: '2027-09-09T10:00:00.000Z' });
+  futureIds.push(result.schedule.scheduleId);
+}
+const upcoming = await application.listFuture('other-ai', null);
+assert.ok(upcoming.nextCursor);
+const more = await application.listFuture('other-ai', upcoming.nextCursor);
+assert.equal(more.nextCursor, null);
+assert.deepEqual([...upcoming.items, ...more.items].map(item => item.scheduleId), futureIds.sort());
+
+const chosen = await repository.getByScheduleId(futureIds[0]);
+const draft = { scheduleId: chosen.scheduleId, ownerAIId: chosen.ownerAIId, expectedUpdatedAt: chosen.updatedAt };
+now = new Date(now.getTime() + 1000);
+const saved = await application.update({ ...draft, summary: '改为下午面试', details: '带上简历', remindAt: '2027-09-09T14:00:00.000Z' });
+assert.equal(saved.status, 'updated');
+assert.equal((await application.update({ ...draft, summary: '迟到的旧草稿' })).code, 'stale_projection');
+assert.equal((await repository.getByScheduleId(chosen.scheduleId)).summary, '改为下午面试');
+
 // O：新 Repository/Application 实例只从同一个 SQLite durable truth 恢复状态。
 const restartedRepository = new repositoryModule.SQLiteAIScheduleRepository();
 const restarted = await restartedRepository.getByScheduleId(claimable.schedule.scheduleId);
@@ -347,6 +371,7 @@ const interruptedMidRunClaim = await application.claim({ conversationId: 'test-c
 assert.equal(interruptedMidRunClaim.status, 'claimed');
 const recovery = new recoveryModule.AIScheduleRecovery({
   schedules: repository,
+  listAgentActivityEvidence: async () => [],
   now: () => new Date('2026-09-15T09:02:00.000Z'),
 });
 const recovered = await recovery.recover('cold_start');
@@ -411,6 +436,7 @@ const recoveryGate = new Promise((resolve) => {
   releaseRecoveryList = resolve;
 });
 const racingRecovery = new recoveryModule.AIScheduleRecovery({
+  listAgentActivityEvidence: async () => [],
   schedules: {
     listAllClaimed: async () => {
       const rows = await repository.listAllClaimed();
@@ -456,6 +482,7 @@ const recoveryWinsClaim = await application.claim({ conversationId: 'test-chat',
 assert.equal(recoveryWinsClaim.status, 'claimed');
 const recoveryWinsResult = await new recoveryModule.AIScheduleRecovery({
   schedules: repository,
+  listAgentActivityEvidence: async () => [],
   now: () => new Date('2026-09-18T09:02:00.000Z'),
 }).recover('cold_start');
 assert.deepEqual(recoveryWinsResult, {

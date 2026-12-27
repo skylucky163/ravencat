@@ -19,7 +19,7 @@ interface BackupPanelProps {
 export function BackupHelp() {
   return <NavigationHeaderHelp title="备份与恢复" sections={[{
     title: '完整本地备份',
-    body: '备份包含消息、图片、文件、数据库配置、联网搜索 Key、MCP Token，以及 AI 请求诊断的开关和最近 10 条完整记录，无需密码。模型 API Key、联网搜索 Key、MCP Token 等凭据以明文保存，诊断记录可能包含私密聊天和提示词，请妥善保管备份文件。',
+    body: '备份包含消息、图片、文件、数据库配置、联网搜索 Key 与 MCP Token，无需密码；AI 请求诊断只保存在本机，不进入备份或恢复。模型 API Key、联网搜索 Key、MCP Token 等凭据以明文保存，请妥善保管备份文件。',
   }]} />;
 }
 

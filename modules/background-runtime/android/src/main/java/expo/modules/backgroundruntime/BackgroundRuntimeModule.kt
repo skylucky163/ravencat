@@ -13,6 +13,7 @@ private class BackgroundRuntimeException(cause: Exception) : CodedException(caus
 
 class BackgroundRuntimeModule : Module() {
   private var ownedContext: ReactContext? = null
+  private val handler = Handler(Looper.getMainLooper())
   override fun definition() = ModuleDefinition {
     Name("BackgroundRuntime")
     Events("onExecutionRequests")
@@ -36,7 +37,7 @@ class BackgroundRuntimeModule : Module() {
       catch (failure: Exception) { throw BackgroundRuntimeException(failure) }
     }
     OnDestroy {
-      ownedContext?.let { context -> Handler(Looper.getMainLooper()).post { ApplicationExecutionHost.disconnect(context) } }
+      ownedContext?.let { context -> handler.post { ApplicationExecutionHost.disconnect(context) } }
     }
   }
 }

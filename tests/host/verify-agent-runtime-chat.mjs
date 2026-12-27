@@ -13,7 +13,12 @@ const toolExecutorModule = loadTypeScriptModule('src/platform/agentRuntime/Agent
   '@shared/aiTools': agentToolSchemaModule,
   './AgentRunState': runStateModule,
 });
+const protocolRejections = [];
+const aiHttpDiagnosticsMock = {
+  attachProtocolRejection: async (input) => { protocolRejections.push(input); },
+};
 const runLoopModule = loadTypeScriptModule('src/platform/agentRuntime/AgentRunLoop.ts', {
+  '@platform/ai': { aiHttpDiagnostics: aiHttpDiagnosticsMock },
   './AgentRuntimeGuards': guardsModule,
   './AgentRunState': runStateModule,
   './AgentToolExecutor': toolExecutorModule,
@@ -58,6 +63,7 @@ const baseAIClientGatewayModule = loadTypeScriptModule(
 const chatGatewayModule = loadTypeScriptModule(
   'src/features/chat/reply/agent/ChatAgentModelGateway.ts',
   {
+    '@platform/ai': { aiHttpDiagnostics: aiHttpDiagnosticsMock },
     '@platform/agentRuntime': { ...baseAIClientGatewayModule, ...runStateModule },
     '../application/AutonomousReplyContract': loadTypeScriptModule('src/features/chat/reply/application/AutonomousReplyContract.ts'),
   },
@@ -121,6 +127,9 @@ const metadataMock = loadTypeScriptModule('src/features/chat/reply/application/C
 const presentationModule = loadTypeScriptModule(
   'src/features/chat/reply/agent/ToolReplyPresentation.ts',
   {
+    '../../messages/domain/chatMessageMetadata': loadTypeScriptModule('src/features/chat/messages/domain/chatMessageMetadata.ts', {
+      './SharedChatRecord': {}, './SharedMoment': {}, './ChatSticker': {},
+    }),
     '../application/ChatReplyMetadata': metadataMock,
     '../../messages/events/ChatEvents': { emitChatMessagesPatched: () => {} },
   },
@@ -234,6 +243,7 @@ const toolTimelineModule = loadTypeScriptModule(
 const projectorModule = loadTypeScriptModule(
   'src/features/chat/reply/agent/ChatAgentRunProjector.ts',
   {
+    '@shared/aiTools/mailToolNames': loadTypeScriptModule('src/shared/aiTools/mailToolNames.ts'),
     '../application/AssistantReplyPersistence': replyPersistenceMock,
     '../application/ChatReplyAbort': replyAbortMock,
     '../application/AutonomousReplyContract': autonomousReplyContract,
@@ -313,12 +323,12 @@ const chatAgentReplyFlowModule = loadTypeScriptModule(
     './ToolReplyPresentation': presentationModule,
   },
 );
-const { runChatAgentReplyFlow, canFallbackToComplete } = chatAgentReplyFlowModule;
+const { runChatAgentReplyFlow } = chatAgentReplyFlowModule;
 
 assert.deepEqual(CHAT_AGENT_TASK_BUDGET_PRESET, {
   maxSteps: 30,
   maxToolCalls: 30,
-  maxToolCallsPerStep: 3,
+  maxToolCallsPerStep: 8,
 });
 const productionTask = createChatAgentTask({
   runId: 'preset-run',
@@ -445,7 +455,6 @@ for (const [index, testCase] of genericProviderCases.entries()) {
     `generic-message-${index + 1}`,
     '通用 Gateway 必须捕获 Provider messageId',
   );
-  assert.equal(gateway.hasObservedModelOutput(), true);
   assert.ok(genericTimelineEvents.length > 0);
   for (const { context } of genericTimelineEvents) {
     assert.deepEqual(
@@ -529,7 +538,6 @@ await assert.rejects(
   /通用请求失败/u,
 );
 assert.equal(failedGateway.requireModelRequestError().message, '通用请求失败');
-assert.equal(failedGateway.hasObservedModelOutput(), false);
 
 const outputThenFailedProvider = createProvider([
   response({ text: '已经输出', success: false, error: '输出后失败' }),
@@ -543,7 +551,6 @@ await assert.rejects(
   () => outputThenFailedGateway.runTurn(genericTurnRequest({ transport: 'stream', tools: [] })),
   /输出后失败/u,
 );
-assert.equal(outputThenFailedGateway.hasObservedModelOutput(), true);
 assert.equal(outputThenFailedGateway.requireModelRequestError().message, '输出后失败');
 
 function createTool(name, execute, descriptorOverrides = {}) {
@@ -641,11 +648,7 @@ assert.equal(
 assert.equal(plain.projectionLog.persistedReplies.length, 1, '普通文本只能提交一次');
 assert.equal(plain.projectionLog.persistedReplies[0].policy.bubbleDeliveryMode, 'multi-bubble');
 assert.equal(plain.projectionLog.persistedReplies[0].response.messageId, 'message-1');
-assert.equal(
-  plain.provider.requests[0].options.allowReasoningLengthRetry,
-  false,
-  'Chat complete 必须保留 Runtime 禁止隐藏重发的契约',
-);
+assert.equal(plain.provider.requests.length, 1, 'Chat complete 普通回复只发起一次模型请求');
 
 const noToolsComplete = await runChatCase({
   responses: [response({ text: '无工具 complete' })],
@@ -662,17 +665,21 @@ const noToolsStream = await runChatCase({
 assert.equal(noToolsStream.result.terminalCode, 'COMPLETED');
 assert.equal(noToolsStream.provider.requests[0].method, 'chatStream', '无工具 stream 必须穿过 Agent Runtime 的无工具入口');
 
-await assert.rejects(
-  () => runChatCase({
-    responses: [response({ text: '' })],
-    enableTools: false,
-  }),
-  /Chat Agent run failed/,
-  '完全空正文不得作为成功回复',
-);
-assert.equal(capturedRunResult.terminalCode, 'MODEL_PROTOCOL_ERROR');
-
 for (const modelTransport of ['complete', 'stream']) {
+  for (const finishReason of ['stop', 'content_filter']) {
+    await assert.rejects(
+      () => runChatCase({
+        modelTransport,
+        responses: [response({ text: '', finishReason })],
+        enableTools: false,
+      }),
+      error => {
+        assert.equal(error.terminalCode, 'MODEL_PROTOCOL_ERROR');
+        assert.match(error.diagnosticText, finishReason === 'content_filter' ? /content_filter/ : /未返回可用的回复/);
+        return true;
+      },
+    );
+  }
   for (const finishReason of ['stop', 'length']) {
     for (const text of ['', '尚未写完的正文']) {
       const commits = [];
@@ -730,14 +737,63 @@ await assert.rejects(
 assert.equal(capturedRunResult.terminalCode, 'MODEL_PROTOCOL_ERROR');
 assert.equal(disabledToolExecutions, 0, 'tools disabled 时绝不执行意外 tool call');
 
-const streamFallback = await runChatCase({
-  responses: [response({ success: false, error: 'stream 网络失败' })],
-  modelTransport: 'stream',
-  enableTools: false,
+// 定时邮件事故：拆包后猜错函数名和时间字段。模型自行改正前不得立即投递或保存猜测的邮件正文。
+const { SendInAppMailTool } = loadTypeScriptModule('src/features/mail/application/SendInAppMailTool.ts', {
+  '@shared/aiTools/mailToolNames': loadTypeScriptModule('src/shared/aiTools/mailToolNames.ts'),
+  '@shared/runtime/abortSignal': {}, '../domain/Mail': loadTypeScriptModule('src/features/mail/domain/Mail.ts'), './Mail': {},
 });
-assert.equal(streamFallback.result.terminalCode, 'MODEL_REQUEST_FAILED');
-assert.equal(streamFallback.provider.requests.length, 1);
-assert.equal(streamFallback.provider.requests[0].method, 'chatStream');
+for (const modelTransport of ['complete', 'stream']) {
+  const deliveries = [];
+  const committed = [];
+  const { name, description, parameters } = SendInAppMailTool.definition;
+  const input = { recipient: 'user', subject: '提醒', body: '测试邮件正文' };
+  const sendAt = '2030-01-01T09:23:00+08:00';
+  const attempt = (id, fn, args) => {
+    const toolCalls = [toolCall(id, fn, args)];
+    return response({ toolCalls, rawAssistantMessage: { role: 'assistant', content: null, tool_calls: toolCalls },
+      isToolCall: true, finishReason: 'tool_calls' });
+  };
+  const run = await runChatCase({
+    modelTransport,
+    tools: [createTool(name, async args => {
+      deliveries.push(args);
+      return { status: 'success', data: {}, modelContent: '已设定发送时间。' };
+    }, { description, inputSchema: parameters })],
+    responses: [
+      attempt('typo', 'send_mail', { ...input, send_at: sendAt }),
+      attempt('wrong-time-key', name, { ...input, send_at: sendAt }),
+      attempt('corrected', name, { ...input, sendAt }),
+      response({ text: '已定时。' }),
+    ],
+    persistence: { persistsIntermediates: false, commitAgentTimeline: async ({ items }) => {
+      committed.push(...items);
+      return { outcome: 'committed', messages: items.map(({ message }, index) => ({ ...message, id: index + 1 })) };
+    } },
+  });
+  assert.equal(run.result.terminalCode, 'COMPLETED');
+  const declared = run.provider.requests[0].tools[0].function;
+  assert.equal(declared.name, 'send_in_app_mail');
+  assert.deepEqual(Object.keys(declared.parameters.properties).sort(), ['body', 'recipient', 'sendAt', 'subject']);
+  assert.equal(run.result.steps[0].toolCalls[0].outcome.code, 'TOOL_NOT_FOUND');
+  assert.equal(run.result.steps[1].toolCalls[0].outcome.code, 'TOOL_INPUT_INVALID');
+  const correction = run.provider.requests[1].messages.at(-1);
+  assert.equal(correction.tool_call_id, 'typo');
+  assert.match(correction.content, /send_in_app_mail/);
+  assert.match(run.provider.requests[2].messages.at(-1).content, /\bsendAt\b/);
+  assert.deepEqual(deliveries, [{ ...input, sendAt }]);
+  assert.match(JSON.stringify(committed), /send_mail/);
+  assert.doesNotMatch(JSON.stringify(committed), /测试邮件正文|send_at/);
+}
+
+await assert.rejects(
+  () => runChatCase({
+    responses: [response({ success: false, error: 'HTTP 503: 上游服务不可用' })],
+    modelTransport: 'stream',
+    enableTools: false,
+  }),
+  { name: 'ChatAgentModelRequestError', message: 'HTTP 503: 上游服务不可用' },
+);
+assert.equal(capturedRunResult.terminalCode, 'MODEL_REQUEST_FAILED');
 
 await assert.rejects(
   () => runChatCase({
@@ -772,27 +828,6 @@ await assert.rejects(
 );
 assert.equal(capturedRunResult.terminalCode, 'MODEL_REQUEST_FAILED');
 assert.equal(executedToolCalls, 1);
-
-assert.equal(
-  canFallbackToComplete({ terminalCode: 'MODEL_REQUEST_FAILED' }, false, false, false),
-  true,
-  '无输出、无 tool proposal、无执行时允许 fallback',
-);
-assert.equal(
-  canFallbackToComplete({ terminalCode: 'MODEL_PROTOCOL_ERROR' }, true, false, false),
-  false,
-  '已有模型输出时禁止 fallback',
-);
-assert.equal(
-  canFallbackToComplete({ terminalCode: 'MODEL_PROTOCOL_ERROR' }, false, true, false),
-  false,
-  '已有 tool proposal 时禁止 fallback',
-);
-assert.equal(
-  canFallbackToComplete({ terminalCode: 'MODEL_REQUEST_FAILED' }, false, false, true),
-  false,
-  '已有 tool 执行时禁止 fallback',
-);
 
 const multiBubble = await runChatCase({
   responses: [response({
@@ -1628,7 +1663,7 @@ assert.match(failedTool.text, /调用失败/);
   assert.deepEqual(committed, ['我想和你聊聊这张申请卡。', autonomousReplyContract.AUTONOMOUS_SILENT_REPLY]);
 }
 
-// 拆包工具的稳定事实由真实 canonical projector 传给 T3，不由模型文本解析。
+// 拆包只属于当前 Run：工具记录保留调用，成功回执不进入持久工具结果，也不产生跨轮提交状态。
 {
   let committedParams;
   const projector = new projectorModule.ChatAgentRunProjector({
@@ -1645,19 +1680,29 @@ assert.match(failedTool.text, /调用失败/);
   await projector.projectModelTurn(1, createTimelineTurn({
     toolCalls: [modelToolCall('open-package', 'open_tool_package', { package_id: 'memory' })], finishReason: 'tool_calls',
   }));
+  await projector.handleEvent({
+    type: 'tool_call_proposed', stepIndex: 1, toolCallId: 'open-package', toolName: 'open_tool_package',
+  });
+  await projector.handleEvent({
+    type: 'tool_call_completed', stepIndex: 1, toolCallId: 'open-package', toolName: 'open_tool_package',
+    outcome: {
+      status: 'success', data: { packageId: 'memory' }, modelContent: '工具包 memory 已拆开。',
+      metadata: { currentRunOnly: true },
+    },
+  });
   await projector.handleEvent({ type: 'model_turn_started', stepIndex: 2 });
   await projector.projectModelTurn(2, createTimelineTurn({ assistantText: '正式回复' }));
   await projector.completeRun({ terminalCode: 'COMPLETED', steps: [
-    { stepIndex: 1, toolCalls: [
-      { outcome: { status: 'success', data: {}, modelContent: '已拆封', metadata: { toolPackageChange: { packageId: 'memory', action: 'open' } } } },
-      { outcome: { status: 'success', data: {}, modelContent: '已收起', metadata: { toolPackageChange: { packageId: 'memory', action: 'close' } } } },
-      { outcome: { status: 'error', code: 'TEST_FAILED', modelContent: '失败', metadata: { toolPackageChange: { packageId: 'failed-package', action: 'open' } } } },
-    ] },
+    { stepIndex: 1, toolCalls: [] },
     { stepIndex: 2, toolCalls: [] },
   ] });
-  assert.deepEqual(committedParams.toolPackageChanges, [
-    { packageId: 'memory', action: 'open' }, { packageId: 'memory', action: 'close' },
-  ], '开关按执行顺序交给提交 owner，失败的操作不进入状态提交');
+  assert.equal('usedToolPackageIds' in committedParams, false, '正式回复提交不再接收工具包展开状态');
+  const toolMessage = committedParams.items.find(({ message }) => message.senderType === 'system').message;
+  const toolMetadata = JSON.parse(toolMessage.metadataJson);
+  assert.equal(toolMetadata.toolExecutions[0].status, 'success');
+  assert.equal(toolMetadata.toolExecutions[0].currentRunOnly, true);
+  assert.equal(toolMetadata.toolExecutions[0].modelContent, undefined, '拆包回执只供当前 Run，不进入持久工具结果');
+  assert.equal(JSON.stringify(committedParams).includes('已拆开'), false, '持久提交不得保留本轮拆包成功回执');
 }
 
 // 工具直接结束的真实 Runtime → canonical projector 链路，不制造空 final step。

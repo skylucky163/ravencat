@@ -158,7 +158,7 @@ export interface ICallRepository {
   listContextEvents(params: { chatSessionId: string; limit: number }): Promise<CallEvent[]>;
   /** 完整的待处理通话事实（含进行中状态），不按近期窗口裁剪；进度由 Chat 提供。 */
   listSummarySources(params: {
-    chatSessionId: string; excludedCallIds: readonly string[]; after: string | null;
+    chatSessionId: string; excludedCallIds: readonly string[]; after: string | null; includedCallIds?: readonly string[];
   }): Promise<CallSummarySource[]>;
 
   appendSnapshot(input: CreateCallSnapshotInput): Promise<CallSnapshotWriteResult>;

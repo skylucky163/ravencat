@@ -25,7 +25,9 @@
 - 上游署名：`Copyright (c) 2024 Moeen Mahmud`、`Copyright (c) 2026 Vipin Sharma`。
 - 许可：[react-native-floating-tab MIT 原文快照](upstream/react-native-floating-tab-main-LICENSE.txt)、[react-native-fluid-bottom-bar MIT 原文快照](upstream/react-native-fluid-bottom-bar-main-LICENSE.txt)，原始地址记录于 [sources.json](upstream/sources.json)。
 
-Glass 通过现有 `modules/liquid-glass` 原生材质绘制一个连续表面：圆角栏体与椭圆球体使用平滑并集距离场，实际位移的滞后量驱动拉伸、压低和融合宽度。模糊、折射、色散与边缘高光共用该轮廓，不再叠加圆球、SVG 连接片和独立底栏。`ravencat_liquidglass_effect.agsl` 基于 AndroidLiquidGlassView 1.0.3 shader 修改，保留文件内 QmDeve 的完整 MIT 许可与版权声明；上游许可另见 [原文快照](upstream/liquid-glass-1.0.3-LICENSE.txt)。
+Glass 通过 `modules/liquid-glass` 原生材质绘制一个连续表面。圆角栏体与椭圆球体使用平滑并集距离场，实际位移的滞后量驱动拉伸、压低和融合宽度。模糊、折射、色散与边缘高光共用该轮廓。
+
+`ravencat_liquidglass_effect.agsl` 基于 AndroidLiquidGlassView 1.0.3 改写，并采用了 [1.1.0 着色器](https://github.com/QmDeve/AndroidLiquidGlassView/blob/v1.1.0/core/src/main/res/raw/liquidglass_effect.agsl) 处理零长度法线的方法。文件内保留 QmDeve 的完整 MIT 许可与版权声明。上游许可见 [1.0.3 原文](upstream/liquid-glass-1.0.3-LICENSE.txt)和 [1.1.0 原文](upstream/liquid-glass-1.1.0-LICENSE.txt)。
 
 ## 生图画布像素动效（img-fx Chromium Flow）
 

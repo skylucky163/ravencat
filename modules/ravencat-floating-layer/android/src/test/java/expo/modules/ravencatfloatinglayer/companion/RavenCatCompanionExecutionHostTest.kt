@@ -347,7 +347,7 @@ class RavenCatCompanionExecutionHostTest {
       eventId = deliveryEventId,
       createdAtEpochMs = System.currentTimeMillis(),
       scheduleRevision = 1L,
-      hostAIId = "host-ai",
+      ownerAIId = "host-ai",
       deliveryEventId = deliveryEventId,
     ),
     deliveryEventId = deliveryEventId,

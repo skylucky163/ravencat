@@ -1,6 +1,7 @@
 /** Moments M3 Social Inbox 行为与 cutoff 契约验证。 */
 import { repoRoot as ROOT } from '../helpers/repo-root.mjs';
 import assert from 'node:assert/strict';
+import { loadTypeScriptModule } from '../helpers/load-typescript-module.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -440,4 +441,124 @@ db.prepare('UPDATE sessions SET blocked_by_assistant_at = NULL WHERE id = ?').ru
 assert.ok((await inboxTool.execute({}, contextA)).data.entries.some(entry => entry.commentId === pendingBeforeBlock.id));
 assert.equal((await searchTool.execute({ commentKeyword: '这条旧提醒先积压' }, contextA)).data.length, 1);
 
-console.log('Moments M3 Social Inbox / cutoff 验证通过。');
+// 用户进入消息页只消费当时看到的那一批，未读不干扰任何 AI。
+await repository.consumeUserInbox((await repository.listUserInbox()).map(row => row.seq));
+const userPost = await createModule.createUserMoment(repository, directory, { content: '用户的测试动态' });
+const aiPost = await createModule.createAgentMoment(repository, directory, {
+  agentId: actorB.agentId, nameSnapshot: 'B', content: '今天出门了',
+});
+assert.equal((await repository.previewUserInbox())[0].posts, 1);
+await access.likeMomentAsAgent(repository, actorA, userPost.id);
+await access.likeMomentAsAgent(repository, actorA, userPost.id);
+await access.commentMomentAsAgent(repository, actorC, userPost.id, ['注意安全']);
+const direct = await userCommands.commentMomentAsUser(repository, aiPost.id, '这只猫真可爱');
+await access.replyMomentCommentAsAgent(repository, actorB, direct.id, ['我也觉得']);
+const page = await repository.listUserInbox();
+assert.deepEqual(page.map(row => row.eventType), ['reply_to_your_comment', 'comment_on_your_moment', 'like_on_your_moment', 'moment_published']);
+assert.equal(page[0].quote, direct.content);
+assert.equal(page[0].content, '我也觉得');
+assert.equal(page[2].quote, userPost.content);
+assert.equal((await repository.previewUserInbox())[0].total, 4);
+await access.unlikeMomentAsAgent(repository, actorA, userPost.id);
+assert.equal((await repository.previewUserInbox())[0].total, 3);
+await access.likeMomentAsAgent(repository, actorA, userPost.id);
+await repository.consumeUserInbox(page.map(row => row.seq));
+assert.deepEqual((await repository.listUserInbox()).map(row => row.eventType), ['like_on_your_moment']);
+await repository.deleteMoment(userPost.id);
+assert.equal((await repository.listUserInbox()).length, 0);
+assert.ok((await unread('agent-a')).some(row => row.sourceMomentId === aiPost.id));
+
+const { respondToMention } = load('src/features/moments/application/RespondToMention.ts');
+const signal = new AbortController().signal;
+const answer = async (request, generate) => respondToMention(repository, request.deliveryId, request.attempt, signal, generate);
+const tagged = await createModule.createUserMoment(repository, directory, {
+  content: '@A @B 你们来看看', mentionAgentIds: ['agent-a', 'agent-b', 'agent-a'],
+});
+const jobs = await repository.pendingMentions(tagged.id, null);
+assert.equal(jobs.length, 2);
+assert.ok((await unread('agent-c')).some(row => row.sourceMomentId === tagged.id));
+assert.ok(!(await unread('agent-a')).some(row => row.sourceMomentId === tagged.id), '点名交给即时回应，普通摘要不重复投递');
+await detailTool.execute({ momentId: tagged.id }, contextA);
+let responses = 0;
+const generate = async (id, input) => {
+  assert.equal(JSON.parse(input).用户点名内容, tagged.content);
+  responses++;
+  return { nameSnapshot: id, body: '我来了' };
+};
+await answer(jobs[0], async (...args) => {
+  await answer(jobs[0], generate);
+  return generate(...args);
+});
+await answer(jobs[0], generate);
+assert.equal(responses, 1, '重复唤起、普通详情阅读均不影响唯一回应');
+await assert.rejects(answer(jobs[1], async () => { throw new Error('网络中断'); }), /网络中断/);
+assert.equal((await repository.failedMentions(tagged.id)).length, 1);
+const retry = await repository.retryMention(jobs[1].deliveryId);
+await answer(jobs[1], generate);
+await answer(retry, generate);
+assert.equal(responses, 2);
+assert.equal((await repository.failedMentions(tagged.id)).length, 0);
+assert.deepEqual((await repository.listUserInbox()).map(row => row.eventType), ['comment_on_your_moment', 'comment_on_your_moment']);
+
+const ping = await userCommands.commentMomentAsUser(repository, aiPost.id, '@B @C 看这里', null, undefined, ['agent-b', 'agent-c']);
+const commentJobs = await repository.pendingMentions(aiPost.id, ping.id);
+assert.equal(commentJobs.length, 2);
+assert.equal((await unread('agent-b')).filter(row => row.sourceCommentId === ping.id).length, 0);
+for (const job of commentJobs) await answer(job, async (id, input) => {
+  assert.equal(JSON.parse(input).用户点名内容, ping.content);
+  return { nameSnapshot: id, body: '看到了' };
+});
+const replies = (await repository.listUserInbox()).slice(0, 2);
+for (const row of replies) {
+  assert.equal(row.quote, ping.content);
+  assert.equal((await repository.getComment(row.commentId)).parentCommentId, ping.id);
+}
+await repository.deleteComment(ping.id);
+assert.equal((await repository.listUserInbox()).length, 2);
+await assert.rejects(createModule.createUserMoment(repository, directory, {
+  content: '@A', audience: { mode: 'selected', viewerAgentIds: ['agent-b'] }, mentionAgentIds: ['agent-a'],
+}), /可见范围/);
+assert.deepEqual((await repository.listMentionCandidates(selectedMoment.id)).map(row => row.agentId), ['agent-b']);
+await assert.rejects(userCommands.commentMomentAsUser(repository, selectedMoment.id, '@A', null, undefined, ['agent-a']), /无法查看/);
+const stale = await userCommands.commentMomentAsUser(repository, tagged.id, '@B', null, undefined, ['agent-b']);
+const [staleJob] = await repository.pendingMentions(tagged.id, stale.id);
+await assert.rejects(answer(staleJob, async () => {
+  await repository.deleteComment(stale.id);
+  return { nameSnapshot: 'B', body: '迟到的回复' };
+}), /评论不存在/);
+assert.equal((await repository.listUserInbox()).length, 2);
+// 从用户发布入口到宿主，替换原生信箱和外部模型，验证交付和消费使用同一条真实记录。
+const notifications = [];
+mocks['@platform/device'] = { postApplicationExecution: async (kind, request) => {
+  notifications.push({ kind, request });
+  return true;
+} };
+mocks['@features/assistants'].getAssistantDisplayName = item => item.name;
+const ui = load('src/features/moments/presentationFacade.ts');
+await ui.consumeUserInbox((await ui.loadUserInbox()).map(item => item.seq));
+await createModule.createAgentMoment(repository, directory, { ...actorA, content: '新消息' });
+assert.equal((await ui.previewUserInbox()).label, 'A发布了新动态');
+await createModule.createAgentMoment(repository, directory, { ...actorB, content: '另一条消息' });
+assert.equal((await ui.previewUserInbox()).label, 'B等发布了新动态');
+const post = await ui.createUserMomentRecord({ content: '看看 @A', mentionAgentIds: ['agent-a'] });
+await ui.createUserMomentComment(post.id, '一起来 @B', null, ['agent-b']);
+assert.deepEqual(notifications.map(job => job.kind), ['moment_mention', 'moment_mention']);
+const host = loadTypeScriptModule('src/host/runtime/ExecuteMomentMention.ts', {
+  '@features/assistants': { listAIAssistants: async () => identity.assistants.map(item => ({ ...item, model: 'model' })) },
+  '@features/moments/composition': { momentRepository: repository, respondToMention },
+  '@features/chat': { resolveCanonicalConversation: async ({ aiId }) => ({ id: aiId }) },
+  '@features/chat/composition': { generateReplyBody: async (input, context) => {
+    assert.deepEqual(context.toolAllowlist, []);
+    assert.equal(context.triggerSource, 'moment_mention');
+    return input.aiConfig.name + ' 的回应';
+  } },
+  '../composition/ensureHostDatabaseReady': { ensureHostDatabaseReady: async () => {} },
+  './ConversationTurnCoordinator': { toHostChatReplyConfig: async assistant => assistant },
+});
+for (const job of notifications) {
+  await host.executeMomentMentionFromHost(job.request, { signal, executionDeadlineAt: Infinity });
+}
+assert.equal((await ui.previewUserInbox()).label, '4 条新消息');
+assert.deepEqual((await ui.loadUserInbox()).slice(0, 2).map(item => [item.content, item.quote]),
+  [['B 的回应', '一起来 @B'], ['A 的回应', '看看 @A']]);
+console.log('Moments 社交盒子、用户未读、定向点名和领取验证通过。');

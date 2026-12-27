@@ -39,6 +39,13 @@ export type {
 } from './messages/application/UpsertCallTimelineEntry';
 
 // 回复配置与主动回复命令。
+export {
+  buildAssistantReplyModelConfig,
+  resolveChatHistoryReplayTarget,
+  buildReplyAIClientConfig,
+} from './reply/application/ChatReplyRuntime';
+export type { AssistantReplyModelProfile } from './reply/application/ChatReplyRuntime';
+export { resolveRoleModelTransport } from './reply/application/ReplyPolicy';
 export { getChatInterruptedTurnContext } from './reply/application/ChatTurnPresentationRuntime';
 export type { AIReplyConfig } from './reply/application/ChatReplyTypes';
 export {
@@ -262,7 +269,7 @@ export {
   conversationKeyOfGroup,
 } from './conversation/domain/ConversationRef';
 
-export { AUTONOMOUS_SILENT_REPLY, PRIVATE_CHAT_SILENCE_INSTRUCTION } from './reply/application/AutonomousReplyContract';
+export { AUTONOMOUS_SILENT_REPLY, PRIVATE_CHAT_SILENCE_INSTRUCTION, readPrivateChatSilenceReason } from './reply/application/AutonomousReplyContract';
 
 // AI 消息事实的观察入口；交付发布与内部 UI 信号仅由 Chat composition 使用。
 export type {
@@ -323,7 +330,7 @@ export { SearchChatMessagesTool } from './messages/aiTools/SearchChatMessagesToo
 export { ReadChatMessageContextTool } from './messages/aiTools/ReadChatMessageContextTool';
 export { ReadChatFileTool } from './messages/aiTools/ReadChatFileTool';
 export { SetDirectChatBlockTool } from './conversation/application/SetDirectChatBlockTool';
-export { getDirectChatBlock } from './conversation/application/DirectChatBlocking';
+export { getDirectChatBlock, subscribeDirectChatBlockChanged } from './conversation/application/DirectChatBlocking';
 export { isDirectChatBlocked } from './conversation/domain/DirectChatBlock';
 export { GetSecondarySummaryTool, EditSecondarySummaryTool, EditPrimarySummaryTool, DeletePrimarySummaryTool } from './summary/aiTools/ChatSummaryTools';
 export { isChatReplyRunCurrentInTransaction } from './reply/application/ChatRunMutationFence';

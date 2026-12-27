@@ -9,6 +9,35 @@
 
 import type { ParamErrorInfo, QuotaErrorInfo, ServiceBusyErrorInfo, ErrorDisplayInfo } from './types';
 
+const HTTP_STATUS_PATTERNS = [
+  /（\s*HTTP\s+([45]\d{2})\s*）/i,
+  /\(\s*HTTP\s+([45]\d{2})\s*\)/i,
+  /(?:^|[\s:：([（,;])HTTP\s+([45]\d{2})(?=$|[\s:：)\]）,;])/i,
+  /\b(?:http[_\s-]?status|status[_\s-]?code)\s*[:=]\s*([45]\d{2})(?=$|[\s,;}])/i,
+];
+
+function extractHttpStatusCode(message: string): number | null {
+  for (const pattern of HTTP_STATUS_PATTERNS) {
+    const match = message.match(pattern);
+    if (match) {
+      const code = Number(match[1]);
+      if (Number.isInteger(code) && code >= 400 && code <= 599) return code;
+    }
+  }
+  return null;
+}
+
+function appendHttpStatusSuffix(message: string, httpStatus?: number | null): string {
+  const trimmed = message.trim();
+  if (!trimmed || httpStatus == null || !Number.isInteger(httpStatus) || httpStatus < 400 || httpStatus > 599) {
+    return trimmed;
+  }
+  if (new RegExp(`HTTP\\s+${httpStatus}\\b`, 'i').test(trimmed)) {
+    return trimmed;
+  }
+  return `${trimmed}（HTTP ${httpStatus}）`;
+}
+
 /** 外部接口可能回显凭据；仅由持有密钥的传输边界在错误离开前调用。 */
 export function redactAIErrorMessage(message: string, apiKey: string): string {
   if (!apiKey) return message;
@@ -101,10 +130,8 @@ function detectParamError(message: string): ParamErrorInfo {
   }
 
   if (
-    (lowerMsg.includes('is not supported') ||
-      /\b(?:unsupported|unknown|unrecognized|invalid)[_ ](?:parameter|argument)\b/.test(lowerMsg))
-    // 仅拒绝流式标志时，非流式请求会发送不同的传输参数。
-    && !/"param"\s*:\s*"stream(?:_options)?(?:\.[a-z_]+)?"|(?:unsupported|unknown|invalid)\s+(?:parameter|field)\s*:?\s*['"`]?stream(?:_options)?\b|\bstream(?:_options)?['"`]?\s+is not supported/.test(lowerMsg)
+    lowerMsg.includes('is not supported') ||
+    /\b(?:unsupported|unknown|unrecognized|invalid)[_ ](?:parameter|argument)\b/.test(lowerMsg)
   ) {
     return {
       isParamError: true,
@@ -134,14 +161,22 @@ function detectQuotaError(message: string): QuotaErrorInfo {
   if (
     hasErrorCode(rawMessage, 402)
     || lowerMsg.includes('insufficient balance')
+    || lowerMsg.includes('insufficient_balance')
     || lowerMsg.includes('balance is insufficient')
     || lowerMsg.includes('insufficient_quota')
+    || lowerMsg.includes('exceeded your current quota')
     || lowerMsg.includes('quota exceeded')
     || lowerMsg.includes('quota_exceeded')
+    || lowerMsg.includes('out of credits')
     || lowerMsg.includes('billing')
     || lowerMsg.includes('credit balance')
     || lowerMsg.includes('payment required')
     || rawMessage.includes('余额不足')
+    || rawMessage.includes('额度不足')
+    || rawMessage.includes('余额用尽')
+    || rawMessage.includes('配额不足')
+    || rawMessage.includes('配额已用尽')
+    || rawMessage.includes('欠费')
   ) {
     return {
       isQuotaError: true,
@@ -187,19 +222,27 @@ function detectServiceBusyError(message: string): ServiceBusyErrorInfo {
 }
 
 /**
- * 获取错误显示信息；调用方通过 includeDetails 在分类提示之外保留具体原因。
+ * 获取面向用户的错误显示信息。
+ * 统一只输出简洁中文分类提示与可识别的 HTTP 状态码，不把原始 JSON、HTML 或 JS 堆栈暴露到界面；
+ * 原始报文保留在请求诊断（HttpExchangeCapture）与日志中。
  * @param error - 错误对象或消息
  * @returns 错误显示信息
  */
-export function getErrorDisplayInfo(error: Error | string, options: { includeDetails?: boolean; httpStatus?: number | null } = {}): ErrorDisplayInfo {
-  const display = mapErrorDisplayInfo(error, options.httpStatus);
-  if (!options.includeDetails) return display;
-  const detail = error instanceof Error ? error.message : error;
-  return { ...display, message: display.type === 'request' ? detail : `${display.message}\n${detail}` };
+export function getErrorDisplayInfo(error: Error | string, options: { httpStatus?: number | null } = {}): ErrorDisplayInfo {
+  const rawMessage = error instanceof Error ? error.message : String(error || '');
+  const inferredStatus = options.httpStatus
+    ?? (error instanceof Error && 'status' in error && typeof (error as { status?: unknown }).status === 'number'
+      ? (error as { status: number }).status
+      : null)
+    ?? extractHttpStatusCode(rawMessage);
+  const display = mapErrorDisplayInfo(rawMessage, inferredStatus);
+  if (display.type === 'request' && (inferredStatus === 503 || hasErrorCode(rawMessage, 503))) {
+    return { ...display, message: appendHttpStatusSuffix('模型服务暂时不可用，请稍后再试。', inferredStatus ?? 503) };
+  }
+  return { ...display, message: appendHttpStatusSuffix(display.message, inferredStatus) };
 }
 
-function mapErrorDisplayInfo(error: Error | string, httpStatus?: number | null): ErrorDisplayInfo {
-  const message = error instanceof Error ? error.message : String(error || '');
+function mapErrorDisplayInfo(message: string, httpStatus?: number | null): ErrorDisplayInfo {
   // 传输层提供的状态码优先于 Provider 正文里的描述。
   if (httpStatus === 408 || httpStatus === 504) {
     return { title: '请求超时', message: '服务器响应超时，请稍后重试', type: 'timeout' };
@@ -238,6 +281,10 @@ function mapErrorDisplayInfo(error: Error | string, httpStatus?: number | null):
   // 只表达接口拒图，不从笼统错误猜测尺寸、比例或文件损坏。原始文案留在请求错误与日志。
   if (/unsupported image|invalid image|image_url|image dimensions|image size|image[^\n]*(?:not supported|failed to decode)|图片[^\n]*(?:不支持|解码失败)/i.test(message)) {
     return { title: '图片处理失败', message: '接口未能处理这张图片，请换一张或稍后再试。', type: 'request' };
+  }
+
+  if (/"param"\s*:\s*"stream(?:_options)?(?:\.[a-z_]+)?"|(?:unsupported|unknown|invalid)\s+(?:parameter|field)\s*:?\s*['"`]?stream(?:_options)?\b|\bstream(?:_options)?['"`]?\s+is not supported/.test(normalizedMessage)) {
+    return { title: '流式请求被拒绝', message: '服务商拒绝了流式参数。可在「对话设置」中关闭「流式输出」后重试。', type: 'param' };
   }
 
   if (paramErrorInfo.isParamError) {

@@ -10,7 +10,7 @@ import { configureChatSummaryRuntime, sessionRepository, groupChatRepository, cr
 import { getChatSummarySettings } from '@features/chat';
 import { resolveChatSummaryPromptOverride } from '@features/prompting';
 import { assembleResolvedSummaryPromptPack } from '@host/prompt';
-import { createAIClient } from '@platform/ai';
+import { createAIClient, getErrorDisplayInfo } from '@platform/ai';
 import { ToolContext } from '@shared/aiTools';
 import type { PromptPackRequestMessage } from '@shared/prompt';
 import { configureChatSummaryQueue } from '../runtime/ChatSummaryQueueCoordinator';
@@ -55,7 +55,8 @@ async function generateSummary(input: ChatSummaryModelInput | SecondaryChatSumma
   if (settings.modelConfigId !== null && !auxiliary) throw new ChatSummaryGenerationError({
     kind: 'request', message: '所选摘要模型不可用，请检查摘要模型配置。', retryable: false });
   const owner = group?.adminConfig ?? assistant!;
-  const model = auxiliary ? { ...auxiliary, apiBaseUrl: auxiliary.baseURL, disableThinking: false } : owner;
+  const ownerThinking = auxiliary ? null : assistant;
+  const model = auxiliary ? { ...auxiliary, apiBaseUrl: auxiliary.baseURL } : owner;
   if (!auxiliary && (!model.apiKey || !model.apiBaseUrl || !model.model)) throw new ChatSummaryGenerationError({
     kind: 'request', message: '当前聊天模型或群管理员连接不完整，摘要任务已暂停。', retryable: false });
   const controller = new AbortController();
@@ -97,7 +98,7 @@ async function generateSummary(input: ChatSummaryModelInput | SecondaryChatSumma
       // 工具目录沿用同一注册与分包规则，只复用稳定说明，不建立 Agent run 或执行工具。
       const registry = createAgentToolRegistry({ createLegacyContext: () => toolContext });
       const packages = registerToolPackagesForHostRun({ registry, allowedToolNames,
-        bindings: getToolPackageRuntimeBindings(registry), openPackageIds: [],
+        bindings: getToolPackageRuntimeBindings(registry),
         directToolNames: await readDirectToolNamesForHostRun(assistant!.id) });
       const slot = pack.toolInstructionsSlot;
       systemPrompt = slot ? [slot.before, packages.instructions().catalog, slot.after].filter(Boolean).join('\n\n') : pack.systemPrompt;
@@ -111,11 +112,14 @@ async function generateSummary(input: ChatSummaryModelInput | SecondaryChatSumma
       modelMessages = [{ role: 'user', content: JSON.stringify(identity) + '\n' + currentInput }];
     }
     const response = await createAIClient({ baseURL: model.apiBaseUrl!, apiKey: model.apiKey!, model: model.model,
-      temperature: model.temperature, topP: model.topP, disableThinking: 'disableThinking' in model ? model.disableThinking : false,
+      temperature: model.temperature, topP: model.topP,
+      thinkingMode: ownerThinking?.thinkingMode,
+      thinkingPolicy: ownerThinking?.thinkingPolicy,
+      disableThinking: ownerThinking && ownerThinking.thinkingMode === undefined ? ownerThinking.disableThinking : undefined,
       reasoningEffort: 'reasoningEffort' in model ? model.reasoningEffort : 'auto',
       maxTokens, maxTokensField: model.maxTokensField }).chat([
       { role: 'system', content: systemPrompt }, ...modelMessages,
-    ], { signal: controller.signal, includeSystemPrompt: false, allowReasoningLengthRetry: false });
+    ], { signal: controller.signal, includeSystemPrompt: false });
     diagnostics.finishReason = response.finishReason ?? null;
     diagnostics.httpStatus = response.httpStatus ?? null;
     diagnostics.contentCharacters = Array.from(response.text).length;
@@ -133,7 +137,7 @@ async function generateSummary(input: ChatSummaryModelInput | SecondaryChatSumma
           message: '这批原文超出了当前模型的上下文上限。请在摘要设置中把「每次整理条数」调小，或给摘要换用上下文更大的模型后重试。',
           retryable: false });
       }
-      throw new ChatSummaryGenerationError({ kind: 'request', message: diagnostics.serverError,
+      throw new ChatSummaryGenerationError({ kind: 'request', message: getErrorDisplayInfo(diagnostics.serverError, { httpStatus: status }).message,
         retryable: status == null || status === 408 || status === 429 || status >= 500 });
     }
     if (response.finishReason === 'length') throw new ChatSummaryGenerationError({ kind: 'output_limit',

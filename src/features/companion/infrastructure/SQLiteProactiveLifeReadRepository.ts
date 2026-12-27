@@ -4,6 +4,7 @@ import type {
   ProactiveLifeCalendarCursor, ProactiveLifeCalendarQuery, ProactiveLifeCalendarRecord,
   ProactiveLifeCalendarRecordPage, ProactiveLifeDayCount, ProactiveLifeDayQuery,
   ProactiveLifePage, ProactiveLifeReadRepository, ProactiveLifeScheduleDetail,
+  ScheduleTimelineQuery,
 } from '../domain/ProactiveLifeReadRepository';
 import { createAIScheduleFromRow, type AIScheduleRow } from '../domain/AISchedule';
 import { isAIScheduleRecurrence, nextAIScheduleTime, type AIScheduleRecurrence } from '../domain/AIScheduleTiming';
@@ -13,6 +14,7 @@ interface CalendarRow {
   kind: 'future' | 'running' | 'history';
   source_id: string;
   owner_ai_id: string;
+  trigger_kind: AIScheduleRow['trigger_kind'];
   planned_at: string;
   summary: string | null;
   display_at: string;
@@ -28,13 +30,13 @@ const CALENDAR_ROWS = `
   SELECT 'future' AS kind, schedule_id AS source_id, owner_ai_id,
     remind_at AS planned_at, summary, remind_at AS display_at,
     NULL AS run_id, NULL AS terminal_at, NULL AS completion_disposition,
-    recurrence_json, series_id, 0 AS is_projected
+    recurrence_json, series_id, trigger_kind, 0 AS is_projected
   FROM raven_cat_ai_schedules
   WHERE owner_ai_id = ? AND status = 'scheduled' AND julianday(remind_at) > julianday(?)
     AND julianday(remind_at) >= julianday(?) AND julianday(remind_at) < julianday(?)
   UNION ALL
   SELECT 'running', schedule_id, owner_ai_id, remind_at, summary, claimed_at,
-    claimed_by_run_id, NULL, NULL, recurrence_json, series_id, 0
+    claimed_by_run_id, NULL, NULL, recurrence_json, series_id, trigger_kind, 0
   FROM raven_cat_ai_schedules
   WHERE owner_ai_id = ? AND status = 'claimed'
     AND julianday(claimed_at) >= julianday(?) AND julianday(claimed_at) < julianday(?)
@@ -42,7 +44,7 @@ const CALENDAR_ROWS = `
   SELECT 'history', schedule_id, owner_ai_id, remind_at, summary,
     COALESCE(claimed_at, remind_at), claimed_by_run_id, COALESCE(consumed_at, remind_at),
     CASE WHEN status IN ('scheduled','cancelled') THEN 'unexecuted' ELSE completion_disposition END,
-    recurrence_json, series_id, 0
+    recurrence_json, series_id, trigger_kind, 0
   FROM raven_cat_ai_schedules
   WHERE owner_ai_id = ? AND (
     status = 'consumed'
@@ -53,7 +55,7 @@ const CALENDAR_ROWS = `
   UNION ALL
   SELECT 'future', s.schedule_id, s.owner_ai_id,
     json_extract(p.value, '$.plannedAt'), s.summary, json_extract(p.value, '$.plannedAt'),
-    NULL, NULL, NULL, s.recurrence_json, s.series_id, 1
+    NULL, NULL, NULL, s.recurrence_json, s.series_id, s.trigger_kind, 1
   FROM json_each(?) p JOIN raven_cat_ai_schedules s ON s.schedule_id=json_extract(p.value, '$.scheduleId')`;
 
 function calendarParams(input: ProactiveLifeDayQuery, projected: string, from = input.day.from, until = input.day.until): string[] {
@@ -61,6 +63,31 @@ function calendarParams(input: ProactiveLifeDayQuery, projected: string, from = 
 }
 
 export class SQLiteProactiveLifeReadRepository implements ProactiveLifeReadRepository {
+  async listTimeline({ period, now, after, limit }: ScheduleTimelineQuery) {
+    const future = period === 'future';
+    const comparison = future ? '>' : '<';
+    const direction = future ? 'ASC' : 'DESC';
+    const selection = future ? "status='scheduled' AND julianday(remind_at)>julianday(?)" : 'julianday(remind_at)<=julianday(?)';
+    const kind = future ? "'future'" : "CASE WHEN status='claimed' THEN 'running' ELSE 'history' END";
+    const cursor = after ? `AND (julianday(remind_at) ${comparison} julianday(?) OR
+      (julianday(remind_at)=julianday(?) AND schedule_id ${comparison} ?))` : '';
+    const rows = await this.openExecutor('timeline').getAllAsync<CalendarRow>(`SELECT
+      ${kind} AS kind,
+      schedule_id AS source_id,owner_ai_id,trigger_kind,remind_at AS planned_at,
+      summary,COALESCE(claimed_at,remind_at) AS display_at,claimed_by_run_id AS run_id,COALESCE(consumed_at,cancelled_at,remind_at) AS terminal_at,
+      CASE WHEN status='cancelled' AND (cancelled_reason IS NULL OR cancelled_reason='owner_revoked') THEN 'cancelled'
+        WHEN status IN ('cancelled','scheduled') THEN 'unexecuted' ELSE completion_disposition END AS completion_disposition,
+      recurrence_json,series_id,0 AS is_projected
+      FROM raven_cat_ai_schedules WHERE ${selection} ${cursor}
+      ORDER BY julianday(remind_at) ${direction},schedule_id ${direction} LIMIT ?`,
+    [now, ...(after ? [after.at, after.at, after.sourceId] : []), limit + 1]);
+    const hasMore = rows.length > limit;
+    const displayed = rows.slice(0, limit);
+    const last = displayed[displayed.length - 1];
+    return { items: displayed.map(toCalendarRecord), hasMore,
+      nextCursor: hasMore ? { at: last.planned_at, sourceId: last.source_id } : null };
+  }
+
   async getScheduleDetail(input: { scheduleId: string; ownerAIId: string }): Promise<ProactiveLifeScheduleDetail | null> {
     const row = await this.openExecutor('detail').getFirstAsync<AIScheduleRow & { result_reason: string | null }>(
       `SELECT s.*, c.reason AS result_reason FROM raven_cat_ai_schedules s
@@ -129,7 +156,7 @@ async function queryDay(
 
 function toCalendarRecord(row: CalendarRow): ProactiveLifeCalendarRecord {
   const item = { sourceType: 'ai_schedule' as const, sourceId: row.source_id, seriesId: row.series_id, ownerAIId: row.owner_ai_id,
-    plannedAt: row.planned_at, summary: row.summary, recurrence: readRecurrence(row.recurrence_json) };
+    plannedAt: row.planned_at, summary: row.summary, recurrence: readRecurrence(row.recurrence_json), triggerKind: row.trigger_kind };
   if (row.kind === 'future') return { kind: 'future', item: { ...item, isProjected: row.is_projected === 1 } };
   // 可空投影列在 SQLite adapter 收口，内部 DTO 保持状态机约束。
   if (row.kind === 'running') {
@@ -137,7 +164,7 @@ function toCalendarRecord(row: CalendarRow): ProactiveLifeCalendarRecord {
     return { kind: 'running', item: { ...item, startedAt: row.display_at, runId: row.run_id } };
   }
   const disposition = row.completion_disposition;
-  if (disposition !== 'unexecuted' && disposition !== 'agent_terminal' && disposition !== 'interrupted') {
+  if (disposition !== 'unexecuted' && disposition !== 'agent_terminal' && disposition !== 'interrupted' && disposition !== 'cancelled') {
     throw new Error(`SQLite AI Schedule completion_disposition 非法：${disposition}`);
   }
   if (row.terminal_at === null) throw new Error('历史日程缺少终态时间');

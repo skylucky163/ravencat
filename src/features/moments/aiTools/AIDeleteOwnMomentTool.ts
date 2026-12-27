@@ -9,7 +9,7 @@ interface AIDeleteOwnMomentResult { success: boolean; message?: string; error?: 
 
 export const definition = {
   name: 'aiDeleteOwnMoment',
-  description: '删除当前 AI 自己发布的时刻；不能删除用户或其他 AI 的时刻',
+  description: '删掉自己发的一条时刻。',
   parameters: {
     type: 'object' as const,
     properties: { momentId: { type: 'string' as const, description: '时刻动态ID' } },

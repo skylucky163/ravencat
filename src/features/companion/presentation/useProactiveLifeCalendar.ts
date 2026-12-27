@@ -11,14 +11,14 @@ const PAGE_SIZE = 25;
 interface CalendarSnapshot {
   day: number;
   now: string;
-  ownerAIId: string | null;
+  ownerAIId: string;
   enabled: boolean;
   counts: ProactiveLifeDayCount[];
   items: ProactiveLifeCalendarItem[];
   cursor: ProactiveLifeCalendarCursor | null;
 }
 
-export default function useProactiveLifeCalendar(day: number, active: boolean) {
+export default function useProactiveLifeCalendar(day: number, active: boolean, ownerAIId: string) {
   const [snapshot, setCalendarSnapshot] = useState<CalendarSnapshot | null>(null);
   const latestSnapshot = useRef<CalendarSnapshot | null>(null);
   const setSnapshot = useCallback((next: CalendarSnapshot) => {
@@ -26,12 +26,15 @@ export default function useProactiveLifeCalendar(day: number, active: boolean) {
     setCalendarSnapshot(next);
   }, []);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const generation = useRef(0);
   const moreInFlight = useRef(false);
   const refresh = useCallback(() => setRevision(value => value + 1), []);
+
+  const pullToRefresh = useCallback(() => { setRefreshing(true); refresh(); }, [refresh]);
 
   useEffect(() => {
     const current = ++generation.current;
@@ -43,26 +46,27 @@ export default function useProactiveLifeCalendar(day: number, active: boolean) {
     setError(null);
     void (async () => {
       try {
-        const product = await loadCompanionProductState();
-        const ownerAIId = product.hostAI?.id ?? null;
         const previous = latestSnapshot.current;
         // 同一日期的刷新在一个 SQLite 快照里重读已展开的范围及其下一页游标。
         const limit = previous?.day === day && previous.ownerAIId === ownerAIId
           ? Math.max(PAGE_SIZE, previous.items.length)
           : PAGE_SIZE;
         const now = new Date().toISOString();
-        const result = ownerAIId ? await loadProactiveLifeCalendar({ ownerAIId, now, day: calendarDayRange(day), days: calendarWindow(day), limit }) : null;
+        const [product, result] = await Promise.all([
+          loadCompanionProductState(),
+          loadProactiveLifeCalendar({ ownerAIId, now, day: calendarDayRange(day), days: calendarWindow(day), limit }),
+        ]);
         if (!cancelled && generation.current === current) {
-          setSnapshot({ day, now, ownerAIId, enabled: product.state.desiredEnabled, counts: result?.counts ?? [], items: result?.page.items ?? [], cursor: result?.page.nextCursor ?? null });
+          setSnapshot({ day, now, ownerAIId, enabled: product.state.desiredEnabled, counts: result.counts, items: result.page.items, cursor: result.page.nextCursor });
         }
       } catch (failure) {
         if (!cancelled && generation.current === current) setError(failure instanceof Error ? failure.message : '无法读取当天日程。');
       } finally {
-        if (!cancelled && generation.current === current) setLoading(false);
+        if (!cancelled && generation.current === current) { setLoading(false); setRefreshing(false); }
       }
     })();
     return () => { cancelled = true; };
-  }, [day, active, revision, setSnapshot]);
+  }, [day, active, revision, ownerAIId, setSnapshot]);
 
   const runningCount = snapshot?.counts.reduce((total, entry) => total + entry.runningCount, 0) ?? 0;
   useEffect(() => {
@@ -72,7 +76,7 @@ export default function useProactiveLifeCalendar(day: number, active: boolean) {
   }, [active, loading, runningCount, refresh]);
 
   const loadMore = useCallback(async () => {
-    if (!active || loading || moreInFlight.current || snapshot?.day !== day || !snapshot.ownerAIId || !snapshot.cursor) return;
+    if (!active || loading || moreInFlight.current || snapshot?.day !== day || snapshot.ownerAIId !== ownerAIId || !snapshot.cursor) return;
     const current = generation.current;
     moreInFlight.current = true;
     setLoadingMore(true);
@@ -87,7 +91,9 @@ export default function useProactiveLifeCalendar(day: number, active: boolean) {
     } finally {
       if (generation.current === current) { moreInFlight.current = false; setLoadingMore(false); }
     }
-  }, [active, day, loading, setSnapshot, snapshot]);
+  }, [active, day, loading, ownerAIId, setSnapshot, snapshot]);
 
-  return { snapshot: snapshot?.day === day ? snapshot : null, counts: snapshot?.counts ?? [], loading, loadingMore, error, refresh, loadMore };
+  // 切日期时让列表和标题一起换帧，不能把上一位 AI 的内容带到下一位。
+  const visible = snapshot?.ownerAIId === ownerAIId ? snapshot : null;
+  return { snapshot: visible, counts: visible?.counts ?? [], loading, loadingMore, refreshing, error, refresh, pullToRefresh, loadMore };
 }

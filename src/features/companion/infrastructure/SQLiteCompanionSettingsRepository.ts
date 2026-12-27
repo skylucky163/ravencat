@@ -10,6 +10,7 @@ import {
   type UpdateCompanionSettingsInput,
 } from '../domain/CompanionSettings';
 import type { CompanionSettingsRepository } from '../domain/CompanionRepositories';
+import { stopAllFollowUps } from './AIScheduleTimingPersistence';
 
 export class SQLiteCompanionSettingsRepository
   implements CompanionSettingsRepository {
@@ -19,7 +20,7 @@ export class SQLiteCompanionSettingsRepository
       `SELECT id, quiet_hours_enabled,
               quiet_hours_start_minutes, quiet_hours_end_minutes,
               user_screen_capture_blacklist_json,
-              follow_up_enabled, follow_up_interval_minutes,
+              follow_up_enabled, stop_follow_up_on_manual_message, follow_up_interval_minutes, follow_up_max_silent_count,
               created_at, updated_at
        FROM raven_cat_contact_settings WHERE id = ? LIMIT 1`,
       [COMPANION_SETTINGS_ID]
@@ -74,7 +75,7 @@ export class SQLiteCompanionSettingsRepository
          SET quiet_hours_enabled = ?,
              quiet_hours_start_minutes = ?, quiet_hours_end_minutes = ?,
              user_screen_capture_blacklist_json = ?,
-             follow_up_enabled = ?, follow_up_interval_minutes = ?,
+             follow_up_enabled = ?, stop_follow_up_on_manual_message = ?, follow_up_interval_minutes = ?, follow_up_max_silent_count = ?,
              updated_at = ?
          WHERE id = ?`,
         [
@@ -83,17 +84,15 @@ export class SQLiteCompanionSettingsRepository
           next.quietHoursEndMinutes,
           JSON.stringify(next.userScreenCaptureBlacklist),
           next.followUpEnabled ? 1 : 0,
+          next.stopFollowUpOnManualMessage ? 1 : 0,
           next.followUpIntervalMinutes,
+          next.followUpMaxSilentCount,
           next.updatedAt,
           next.id,
         ]
       );
       if (updates.followUpEnabled === false) {
-        await tx.runAsync('DELETE FROM raven_cat_ai_schedule_unanswered');
-        await tx.runAsync('UPDATE raven_cat_ai_schedule_wait SET revision=revision+1, active_run_id=NULL');
-        await tx.runAsync(`UPDATE raven_cat_ai_schedules SET status='cancelled', cancelled_at=?,
-          updated_at=?, cancelled_reason='merged_chat' WHERE trigger_kind='unanswered' AND status='scheduled'`,
-        [next.updatedAt,next.updatedAt]);
+        await stopAllFollowUps(tx, next.updatedAt);
       }
       return next;
     });

@@ -87,7 +87,7 @@ const bindings = ['read_memory', 'remember_memory'].map((name) => {
   return { packageId: 'memory', tool };
 });
 const exposure = registerToolPackagesForHostRun({ registry: toolRegistry, bindings,
-  allowedToolNames: ['read_memory', 'remember_memory'], openPackageIds: [], directToolNames: ['read_memory'] });
+  allowedToolNames: ['read_memory', 'remember_memory'], directToolNames: ['read_memory'] });
 const modelRequests = [];
 const { BaseAIClientAgentModelGateway } = load('src/platform/agentRuntime/BaseAIClientAgentModelGateway.ts', {
   '@platform/ai': { AgentModelGateway: class {
@@ -113,14 +113,14 @@ await modelGateway.runTurn({ ...requestWithExposure(),
   ],
 });
 const modelPrefix = modelRequests[0].messages[0].content;
-assert.ok(modelPrefix.indexOf('【用户特批工具】') < modelPrefix.indexOf('聊天摘要'));
-assert.equal(modelPrefix.split('"name":"read_memory"').length - 1, 1);
+assert.doesNotMatch(modelPrefix, /用户特批工具|read_memory|remember_memory|close_tool_package/u);
+assert.ok(modelPrefix.includes('memory：') && modelPrefix.indexOf('memory：') < modelPrefix.indexOf('聊天摘要'));
 assert.equal(modelRequests[1].messages[0].content, modelPrefix, '工具续轮保持稳定前置 system');
 assert.deepEqual(modelRequests[1].messages.slice(0, modelRequests[0].messages.length), modelRequests[0].messages,
   '拆包并消耗额度后，下一请求仍保留上一请求的完整消息前缀');
 assert.equal(modelRequests[0].includeSystemPrompt, false, '请求不能重复注入旧 system');
-assert.deepEqual(new Set(modelRequests[0].tools.map((tool) => tool.function.name)), new Set(['read_memory', 'open_tool_package', 'close_tool_package']));
-assert.equal(modelRequests[1].tools.length, 4);
+assert.deepEqual(new Set(modelRequests[0].tools.map((tool) => tool.function.name)), new Set(['read_memory', 'open_tool_package']));
+assert.equal(modelRequests[1].tools.length, 3);
 assert.deepEqual(modelRequests[1].messages.slice(1, 3), history, '历史继续保持真实消息角色');
 
 // 默认配置与旧 AI 覆盖共同解析，语言不再受旧英文设置影响。
@@ -220,6 +220,7 @@ const registry = new AgentRegistryService();
 const { PromptPackBlockFactory } = load('src/host/prompt/PromptPackBlockFactory.ts', {
   '@shared': {}, '@features/memory': {}, '@features/moments': {},
   '@features/assistants': { agentRegistryService: registry }, './PromptBuiltInContent': {},
+  '@shared/prompt': { formatAssistantPersona: load('src/shared/prompt/assistantPersona.ts') },
 });
 const registryFactory = new PromptPackBlockFactory();
 const { assembleResolvedChatPromptPack: assembleRegistryPack } = load('src/host/prompt/ResolvedPromptPackAssembler.ts', {
@@ -276,7 +277,7 @@ const scopedManagement = load('src/features/prompting/application/ManageAssistan
       { id: 'ai-1', isHostAI: true }, { id: 'ai-2', isHostAI: false }, { id: 'ai-3', isHostAI: false },
     ] },
     tools: {
-      list: async () => [{ name: 'read_memory', hostOnly: false }, { name: 'send_voice_message', hostOnly: false }, { name: 'schedule_self_wake', hostOnly: true }],
+      list: async () => [{ name: 'read_memory', hostOnly: false }, { name: 'send_voice_message', hostOnly: false }, { name: 'search_installed_apps', hostOnly: true }],
       set: async (id, name, enabled) => executor.runAsync(
         'INSERT OR REPLACE INTO assistant_tool_permissions (assistant_id, tool_name, enabled, updated_at) VALUES (?, ?, ?, ?)', [id, name, Number(enabled), 'now']
       ),
@@ -444,21 +445,21 @@ assert.deepEqual(await scopedManagement.listAssistantDirectToolNames('ai-1'), []
 await scopedManagement.setAssistantDirectToolExposure('ai-2', 'send_voice_message', true);
 
 // 全局应用只替换普通星标，主理专属配置和单项权限保留；空快照同样生效。
-await scopedManagement.setAssistantDirectToolExposure('ai-1', 'schedule_self_wake', true);
+await scopedManagement.setAssistantDirectToolExposure('ai-1', 'search_installed_apps', true);
 await scopedManagement.setAssistantDirectToolExposure('ai-1', 'read_memory', true);
-await scopedManagement.setAssistantToolPermission('ai-1', 'schedule_self_wake', false);
+await scopedManagement.setAssistantToolPermission('ai-1', 'search_installed_apps', false);
 await scopedManagement.setAssistantToolPermission('ai-2', 'read_memory', false);
 const permissionsBefore = database.prepare('SELECT * FROM assistant_tool_permissions ORDER BY assistant_id, tool_name').all();
 await scopedManagement.applyAssistantDirectToolsGlobally(await scopedManagement.listAssistantDirectToolNames('ai-1'));
-assert.deepEqual(await scopedManagement.listAssistantDirectToolNames('ai-1'), ['read_memory', 'schedule_self_wake']);
+assert.deepEqual(await scopedManagement.listAssistantDirectToolNames('ai-1'), ['read_memory', 'search_installed_apps']);
 for (const id of ['ai-2', 'ai-3']) assert.deepEqual(await scopedManagement.listAssistantDirectToolNames(id), ['read_memory']);
-await assert.rejects(scopedManagement.setAssistantDirectToolExposure('ai-2', 'schedule_self_wake', true), /只有主理 AI/u);
-await assert.rejects(scopedManagement.setAssistantDirectToolExposure('ai-2', 'schedule_self_wake', false), /只有主理 AI/u);
-await assert.rejects(scopedManagement.setAssistantToolPermission('ai-2', 'schedule_self_wake', true), /只有主理 AI/u);
+await assert.rejects(scopedManagement.setAssistantDirectToolExposure('ai-2', 'search_installed_apps', true), /只有主理 AI/u);
+await assert.rejects(scopedManagement.setAssistantDirectToolExposure('ai-2', 'search_installed_apps', false), /只有主理 AI/u);
+await assert.rejects(scopedManagement.setAssistantToolPermission('ai-2', 'search_installed_apps', true), /只有主理 AI/u);
 await scopedManagement.setAssistantDirectToolExposure('ai-2', 'read_memory', false);
 await scopedManagement.setAssistantDirectToolExposure('ai-2', 'send_voice_message', true);
 await scopedManagement.applyAssistantDirectToolsGlobally(await scopedManagement.listAssistantDirectToolNames('ai-2'));
-assert.deepEqual(await scopedManagement.listAssistantDirectToolNames('ai-1'), ['schedule_self_wake', 'send_voice_message']);
+assert.deepEqual(await scopedManagement.listAssistantDirectToolNames('ai-1'), ['search_installed_apps', 'send_voice_message']);
 for (const id of ['ai-2', 'ai-3']) assert.deepEqual(await scopedManagement.listAssistantDirectToolNames(id), ['send_voice_message']);
 const starsBefore = database.prepare('SELECT * FROM assistant_direct_tools ORDER BY assistant_id, tool_name').all();
 database.exec("CREATE TRIGGER reject_global_star BEFORE INSERT ON assistant_direct_tools WHEN NEW.assistant_id = 'ai-3' BEGIN SELECT RAISE(ABORT, '拒绝全局星标'); END;");
@@ -466,7 +467,7 @@ await assert.rejects(scopedManagement.applyAssistantDirectToolsGlobally(['read_m
 assert.deepEqual(database.prepare('SELECT * FROM assistant_direct_tools ORDER BY assistant_id, tool_name').all(), starsBefore, '中途失败回滚所有 AI 的修改');
 database.exec('DROP TRIGGER reject_global_star');
 await scopedManagement.applyAssistantDirectToolsGlobally([]);
-assert.deepEqual(await scopedManagement.listAssistantDirectToolNames('ai-1'), ['schedule_self_wake']);
+assert.deepEqual(await scopedManagement.listAssistantDirectToolNames('ai-1'), ['search_installed_apps']);
 for (const id of ['ai-2', 'ai-3']) assert.deepEqual(await scopedManagement.listAssistantDirectToolNames(id), []);
 assert.deepEqual(database.prepare('SELECT * FROM assistant_tool_permissions ORDER BY assistant_id, tool_name').all(), permissionsBefore);
 database.exec("INSERT INTO ai_assistants VALUES ('ai-future');");
@@ -502,9 +503,10 @@ const reorderPorts = { __esModule: true, default: ReorderableListFixture,
   useIsActive: () => React.useContext(reorderContext).active,
 };
 const fixture = { overrides: { 'foundation.default_core': '私密正文不会出现在首页' }, userPrompts: [], toolPermissions: {},
-  tools: [{ name: 'read_memory', owner: 'memory', hostOnly: false, defaultEnabled: true, enabled: true, mutating: false, callOnly: false, description: '完整工具说明' },
-    { name: 'remember_memory', owner: 'memory', hostOnly: false, defaultEnabled: true, enabled: true, mutating: false, callOnly: false, description: '另一项工具说明' },
-    { name: 'schedule_self_wake', owner: 'companion', hostOnly: true, defaultEnabled: true, enabled: true, mutating: true, callOnly: false, description: '完整主理工具说明' }] };
+  tools: [{ name: 'read_memory', owner: 'memory', packageId: 'memory', hostOnly: false, defaultEnabled: true, enabled: true, mutating: false, callOnly: false, description: '完整工具说明' },
+    { name: 'remember_memory', owner: 'memory', packageId: 'memory', hostOnly: false, defaultEnabled: true, enabled: true, mutating: false, callOnly: false, description: '另一项工具说明' },
+    { name: 'search_installed_apps', owner: 'deviceControl', packageId: 'deviceControl', hostOnly: true, defaultEnabled: true, enabled: true, mutating: false, callOnly: false, description: '完整主理工具说明' },
+    { name: 'invite_listening_together', owner: 'togetherListening', packageId: 'togetherListening', hostOnly: true, defaultEnabled: true, enabled: true, mutating: true, callOnly: false, description: '发起一起听邀请' }] };
 const actions = [];
 let failPromptReorder = false;
 let promptReorderGate;
@@ -514,8 +516,8 @@ const otherAI = { id: 'ai-2', name: '另一位 AI', persona: '另一份人设', 
 let assistantOptions = [];
 let optionListError = false;
 const aiReads = [];
-const aiDetails = { overrides: [], userPrompts: [], tools: [], directToolNames: [], timeEnabled: true, batteryEnabled: true, messageTimestampsEnabled: false, userStateEnabled: true, socialEnabled: true };
-const otherDetails = { overrides: [], userPrompts: [], tools: [], directToolNames: [], timeEnabled: true, batteryEnabled: true, messageTimestampsEnabled: false, userStateEnabled: true, socialEnabled: true };
+const aiDetails = { overrides: [], userPrompts: [], tools: [], directToolNames: [], timeEnabled: true, batteryEnabled: true, messageTimestampsEnabled: false, userStateEnabled: true, socialEnabled: true, mailSocialEnabled: true };
+const otherDetails = { overrides: [], userPrompts: [], tools: [], directToolNames: [], timeEnabled: true, batteryEnabled: true, messageTimestampsEnabled: false, userStateEnabled: true, socialEnabled: true, mailSocialEnabled: true };
 let summaryGenerationState = { primaryEnabled: true, secondaryEnabled: true };
 const detailsFor = (id) => id === ai.id ? aiDetails : otherDetails;
 const globalSnapshots = [];
@@ -632,7 +634,7 @@ const Screen = load('src/features/prompting/presentation/PromptCenterScreen.tsx'
     },
     getAssistantPromptEditorDetails: async (id) => { aiReads.push(['details', id]); return { ...detailsFor(id) }; },
     saveAssistantDefinitionState: async ({ assistantId, definitionId, enabled }) => {
-      detailsFor(assistantId)[{ 'context.device_battery': 'batteryEnabled', 'context.time_awareness': 'timeEnabled', 'context.message_timestamps': 'messageTimestampsEnabled', 'context.user_state': 'userStateEnabled', 'context.social': 'socialEnabled', 'output.paragraph_breaks': 'paragraphBreaksEnabled', 'output.action_description': 'actionDescriptionEnabled', 'output.format_guidelines': 'formatGuidelinesEnabled', 'input.image_grounding': 'imageGroundingEnabled' }[definitionId]] = enabled;
+      detailsFor(assistantId)[{ 'context.device_battery': 'batteryEnabled', 'context.time_awareness': 'timeEnabled', 'context.message_timestamps': 'messageTimestampsEnabled', 'context.user_state': 'userStateEnabled', 'context.social': 'socialEnabled', 'context.mail_social': 'mailSocialEnabled', 'output.paragraph_breaks': 'paragraphBreaksEnabled', 'output.action_description': 'actionDescriptionEnabled', 'output.format_guidelines': 'formatGuidelinesEnabled', 'input.image_grounding': 'imageGroundingEnabled' }[definitionId]] = enabled;
     },
     saveAssistantDefinitionOverride: async (override) => { detailsFor(override.assistantId).overrides = [override]; },
     resetAssistantDefinitionOverride: async ({ assistantId }) => { detailsFor(assistantId).overrides = []; },
@@ -683,7 +685,7 @@ for (const file of fs.readdirSync(path.join(root, 'src/app/prompt-center'), { re
   const routeName = relative.slice('src/app/'.length, -4);
   routeComponents.set(routeName, load(relative, { 'expo-router': expo, '@host/navigation/PromptCenterRouteContent': RouteContent }).default);
 }
-for (const name of ['settings', 'mcp-tools/index', 'chat/[aiId]/protocol', 'profile']) {
+for (const name of ['settings', 'mcp-tools/index', 'chat/[aiId]/protocol', 'profile', 'assistants/ai-1/edit', 'assistants/ai-2/edit']) {
   routeComponents.set(name, () => React.createElement('ExternalPage', { name }));
 }
 const stackConfig = { routeNames: [...routeComponents.keys()], routeParamList: {}, routeGetIdList: {} };
@@ -724,22 +726,17 @@ assert.equal(stackState.routes.at(-1).name, 'profile');
 await systemBack();
 assert.equal(currentTitle(), '提示词中心');
 const overviewLabels = ['系统基础规则', '其他规则', '人设', '协议空间常驻提示词', 'AI 身份池', '群聊身份背景', '自定义提示词', '工具调用', 'MCP',
-  '历史聊天', '工具运行上下文', '用户状态与一起听', '时刻社交信息', '环境信息', 'AI 当前身份状态', '被动记忆', '手机电量', '当前时间', '消息时间戳', '本轮回应要求', '当前聊天'];
+  '历史聊天', '工具运行上下文', '用户状态与一起听', '社交信息', '环境信息', 'AI 当前身份状态', '被动记忆', '手机电量', '当前时间', '消息时间戳', '本轮回应要求', '当前聊天'];
 const overviewText = text(activeScreen());
 assert.ok(overviewText.includes('增加输入 Token') && overviewText.includes('模仿时间格式'), '开关旁明确说明开销和模仿风险');
 const overviewPositions = overviewLabels.map((label) => overviewText.indexOf(label));
 assert.ok(overviewPositions.every((position, index) => position >= 0 && (index === 0 || position > overviewPositions[index - 1])),
   '页面真实阅读顺序必须与聊天请求的身份、能力、历史和本轮状态契约对应');
-await renderer.act(async () => expo.useRouter().push('/prompt-center/persona'));
-assert.equal(activeScreen().findByType('Redirect').props.href, '/prompt-center');
-assert.equal(activeScreen().findAllByType('TextInput').length, 0);
-assert.deepEqual(aiReads, [], '无 AI 的详情路由不能读取任何 AI 数据');
-await systemBack();
 assert.ok(activeScreen().findAllByType('Switch').every((item) => item.props.disabled));
 assert.equal(activeScreen().findByProps({ accessibilityLabel: '暂无 AI' }).props.disabled, true);
 assert.ok(text(activeScreen()).includes('暂无 AI'));
 assert.ok(text(activeScreen()).includes('环境信息'));
-assert.ok(text(activeScreen()).indexOf('时刻社交信息') < text(activeScreen()).indexOf('环境信息'));
+assert.ok(text(activeScreen()).indexOf('社交信息') < text(activeScreen()).indexOf('环境信息'));
 assert.ok(text(activeScreen()).indexOf('环境信息') < text(activeScreen()).indexOf('被动记忆'));
 assert.equal(button('环境信息'), undefined, '环境信息只展示说明，不提供详情跳转');
 await renderer.act(async () => button('系统基础规则').props.onPress());
@@ -768,14 +765,21 @@ assert.equal(activeScreen().findByProps({ accessibilityLabel: '特批工具' }).
 await renderer.act(async () => activeScreen().findByProps({ accessibilityLabel: '特批工具' }).props.onPress());
 assert.ok(text(activeScreen()).includes('选择 AI 后可在工具包中配置特批工具。'));
 await renderer.act(async () => activeScreen().findByProps({ accessibilityLabel: '特批工具' }).props.onPress());
-await renderer.act(async () => button('主理 AI 专属').props.onPress());
+await renderer.act(async () => button('手机操作').props.onPress());
 assert.ok(text(activeScreen()).includes('完整主理工具说明'));
-assert.equal(activeScreen().findByType('Switch').props.accessibilityLabel, '启用 schedule_self_wake');
+assert.equal(activeScreen().findByType('Switch').props.accessibilityLabel, '启用 search_installed_apps');
 assert.equal(activeScreen().findByType('Switch').props.disabled, true);
 assert.equal(button('手机工具'), undefined, '包内直接管理主理工具，不显示重复跳转');
 assert.ok(!text(activeScreen()).includes('parameters'));
 await systemBack();
 assert.equal(currentTitle(), '工具调用');
+assert.equal(button('主理 AI 专属'), undefined);
+await renderer.act(async () => button('一起听').props.onPress());
+assert.equal(stackState.routes.at(-1).params.packageId, 'togetherListening');
+assert.equal(currentTitle(), '一起听');
+assert.ok(text(activeScreen()).includes('主理 AI 专属'));
+assert.deepEqual(activeScreen().findAllByType('Switch').map((node) => node.props.accessibilityLabel), ['启用 invite_listening_together']);
+await systemBack();
 await systemBack();
 assert.equal(currentTitle(), '提示词中心');
 await renderer.act(async () => button('自定义提示词').props.onPress());
@@ -947,36 +951,8 @@ assert.deepEqual(registryCheckboxes().map((node) => node.props.accessibilityStat
 await renderer.act(async () => registryCheckboxes()[0].props.onPress());
 await systemBack();
 await renderer.act(async () => button('AI 人设').props.onPress());
-assert.equal(stackState.routes.at(-1).params.assistantId, ai.id);
-assert.equal(activeScreen().findByType('TextInput').props.value, '原始人设');
-const personaDraft = '身份、关系与表达方式\n'.repeat(2000);
-await renderer.act(async () => activeScreen().findByType('TextInput').props.onChangeText(personaDraft));
-assert.equal(ai.persona, '原始人设', '点击保存前不改写资料');
-await renderer.act(async () => {
-  expo.useRouter().push('/mcp-tools');
-});
-await systemBack();
-assert.equal(activeScreen().findByType('TextInput').props.value, personaDraft, '返回焦点不覆盖未保存的人设草稿');
-failPersonaSave = true;
-await renderer.act(async () => button('保存').props.onPress());
-assert.equal(currentTitle(), 'AI 人设', '保存失败留在编辑页');
-assert.equal(activeScreen().findByType('TextInput').props.value, personaDraft);
-assert.equal(ai.persona, '原始人设');
-assert.equal(alerts.at(-1)[0], '保存失败');
-failPersonaSave = false;
-await renderer.act(async () => button('保存').props.onPress());
-assert.equal(currentTitle(), '提示词中心');
-assert.deepEqual(personaUpdates.at(-1), { id: ai.id, patch: { systemPrompt: personaDraft } });
-assert.equal(ai.persona, personaDraft, '长人设完整保存到助手资料');
-assert.equal(otherAI.persona, '另一份人设', '保存只影响当前 AI');
-await renderer.act(async () => button('AI 人设').props.onPress());
-assert.equal(activeScreen().findByType('TextInput').props.value, personaDraft, '再次进入读取已保存正文');
-await renderer.act(async () => activeScreen().findByType('TextInput').props.onChangeText(''));
-await renderer.act(async () => button('保存').props.onPress());
-assert.equal(ai.persona, '', '允许清空人设');
-ai.persona = '个人主页保存后的人设';
-await renderer.act(async () => button('AI 人设').props.onPress());
-assert.equal(activeScreen().findByType('TextInput').props.value, ai.persona, '新打开的人设页读取个人主页修改后的正文');
+assert.equal(stackState.routes.at(-1).name, 'assistants/ai-1/edit', 'AI 人设通过 Host 打开当前 AI 的同一「个人」页');
+assert.equal(activeScreen().findAllByType('TextInput').length, 0, '提示词中心不再承载独立人设编辑表单');
 await systemBack();
 assert.equal(currentTitle(), '提示词中心');
 await renderer.act(async () => button('协议空间常驻提示词').props.onPress());
@@ -1000,12 +976,21 @@ assert.equal(activeScreen().findByProps({ accessibilityLabel: '注入用户状�
 await renderer.act(async () => activeScreen().findByProps({ accessibilityLabel: '注入用户状态与一起听' }).props.onValueChange(false));
 assert.equal(aiDetails.userStateEnabled, false);
 assert.equal(otherDetails.userStateEnabled, true);
-assert.equal(activeScreen().findByProps({ accessibilityLabel: '注入时刻社交信息' }).props.value, true);
-await renderer.act(async () => activeScreen().findByProps({ accessibilityLabel: '注入时刻社交信息' }).props.onValueChange(false));
+// 社交信息改成独立页面：时刻与邮件两项分别保存，只影响当前 AI。
+await renderer.act(async () => button('社交信息').props.onPress());
+assert.equal(stackState.routes.at(-1).name, 'prompt-center/social');
+assert.equal(currentTitle(), '社交信息');
+assert.equal(activeScreen().findByProps({ accessibilityLabel: '注入时刻信息' }).props.value, true);
+assert.equal(activeScreen().findByProps({ accessibilityLabel: '注入邮件信息' }).props.value, true);
+await renderer.act(async () => activeScreen().findByProps({ accessibilityLabel: '注入时刻信息' }).props.onValueChange(false));
 assert.equal(aiDetails.socialEnabled, false);
 assert.equal(otherDetails.socialEnabled, true);
+await renderer.act(async () => activeScreen().findByProps({ accessibilityLabel: '注入邮件信息' }).props.onValueChange(false));
+assert.equal(aiDetails.mailSocialEnabled, false);
+assert.equal(otherDetails.mailSocialEnabled, true);
+await systemBack();
 await renderer.act(async () => button('工具调用').props.onPress());
-await renderer.act(async () => button('主理 AI 专属').props.onPress());
+await renderer.act(async () => button('手机操作').props.onPress());
 assert.equal(button('手机工具'), undefined, '主理 AI 同样直接在包内管理工具');
 await systemBack(); await systemBack();
 await renderer.act(async () => assistantSelectorButton().props.onPress());
@@ -1015,7 +1000,10 @@ assert.equal(activeScreen().findByProps({ accessibilityLabel: '注入当前时�
 assert.equal(activeScreen().findByProps({ accessibilityLabel: '注入消息时间戳' }).props.value, false);
 assert.equal(activeScreen().findByProps({ accessibilityLabel: '注入手机电量' }).props.value, true);
 assert.equal(activeScreen().findByProps({ accessibilityLabel: '注入用户状态与一起听' }).props.value, true);
-assert.equal(activeScreen().findByProps({ accessibilityLabel: '注入时刻社交信息' }).props.value, true);
+await renderer.act(async () => button('社交信息').props.onPress());
+assert.equal(activeScreen().findByProps({ accessibilityLabel: '注入时刻信息' }).props.value, true);
+assert.equal(activeScreen().findByProps({ accessibilityLabel: '注入邮件信息' }).props.value, true);
+await systemBack();
 assert.ok(text(activeScreen()).includes('另一位 AI'));
 const globalBefore = JSON.stringify(fixture);
 const firstAIOverridesBefore = structuredClone(aiDetails.overrides);
@@ -1084,7 +1072,10 @@ await renderer.act(async () => button('测试 AI').props.onPress());
 assert.equal(activeScreen().findByProps({ accessibilityLabel: '注入当前时间' }).props.value, false);
 assert.equal(activeScreen().findByProps({ accessibilityLabel: '注入手机电量' }).props.value, false);
 assert.equal(activeScreen().findByProps({ accessibilityLabel: '注入用户状态与一起听' }).props.value, false);
-assert.equal(activeScreen().findByProps({ accessibilityLabel: '注入时刻社交信息' }).props.value, false);
+await renderer.act(async () => button('社交信息').props.onPress());
+assert.equal(activeScreen().findByProps({ accessibilityLabel: '注入时刻信息' }).props.value, false);
+assert.equal(activeScreen().findByProps({ accessibilityLabel: '注入邮件信息' }).props.value, false);
+await systemBack();
 assert.equal(stackState.routes.at(-1).params.assistantId, ai.id);
 assert.equal(JSON.stringify(fixture), globalBefore);
 // 曾在无 AI 页面添加的内容，在默认绑定主理后仍有明确的管理入口。
@@ -1115,11 +1106,10 @@ await renderer.act(async () => expo.useRouter().push({ pathname: '/prompt-center
 assert.equal(stackState.routes.at(-1).params.assistantId, otherAI.id, '从 AI 设置进入应保留指定对象，不自动改为主理');
 // 全局应用是独立按钮，不触发折叠；普通 AI 与主理 AI 均可同步普通星标。
 await renderer.act(async () => button('工具调用').props.onPress());
-assert.ok(text(activeScreen()).indexOf('特批工具') < text(activeScreen()).indexOf('主理 AI 专属'));
-assert.ok(text(activeScreen()).indexOf('主理 AI 专属') < text(activeScreen()).indexOf('记忆'), '主理专属工具包排在普通包前面');
-await renderer.act(async () => button('主理 AI 专属').props.onPress());
-assert.equal(activeScreen().findByProps({ accessibilityLabel: '直接暴露 schedule_self_wake' }).props.disabled, true);
-assert.equal(activeScreen().findByProps({ accessibilityLabel: '启用 schedule_self_wake' }).props.disabled, true);
+assert.ok(text(activeScreen()).indexOf('特批工具') < text(activeScreen()).indexOf('手机操作'));
+await renderer.act(async () => button('手机操作').props.onPress());
+assert.equal(activeScreen().findByProps({ accessibilityLabel: '直接暴露 search_installed_apps' }).props.disabled, true);
+assert.equal(activeScreen().findByProps({ accessibilityLabel: '启用 search_installed_apps' }).props.disabled, true);
 await systemBack();
 await renderer.act(async () => button('记忆').props.onPress());
 await renderer.act(async () => activeScreen().findByProps({ accessibilityLabel: '直接暴露 read_memory' }).props.onPress());
@@ -1133,11 +1123,11 @@ await systemBack();
 await renderer.act(async () => assistantSelectorButton().props.onPress());
 await renderer.act(async () => button('测试 AI').props.onPress());
 await renderer.act(async () => button('工具调用').props.onPress());
-await renderer.act(async () => button('主理 AI 专属').props.onPress());
-await renderer.act(async () => activeScreen().findByProps({ accessibilityLabel: '直接暴露 schedule_self_wake' }).props.onPress());
+await renderer.act(async () => button('手机操作').props.onPress());
+await renderer.act(async () => activeScreen().findByProps({ accessibilityLabel: '直接暴露 search_installed_apps' }).props.onPress());
 await systemBack();
 await renderer.act(async () => activeScreen().findByProps({ accessibilityLabel: '全局应用特批工具' }).props.onPress());
-assert.deepEqual(globalSnapshots.at(-1), ['read_memory', 'schedule_self_wake']);
+assert.deepEqual(globalSnapshots.at(-1), ['read_memory', 'search_installed_apps']);
 assert.deepEqual(otherDetails.directToolNames, ['read_memory'], '主理专属星标不得扩散到普通 AI');
 await systemBack();
 await renderer.act(async () => assistantSelectorButton().props.onPress());
@@ -1148,7 +1138,7 @@ await renderer.act(async () => activeScreen().findByProps({ accessibilityLabel: 
 await systemBack();
 await renderer.act(async () => activeScreen().findByProps({ accessibilityLabel: '全局应用特批工具' }).props.onPress());
 assert.deepEqual(globalSnapshots.at(-1), []);
-assert.deepEqual(aiDetails.directToolNames, ['schedule_self_wake'], '普通 AI 的空快照不取消主理专属星标');
+assert.deepEqual(aiDetails.directToolNames, ['search_installed_apps'], '普通 AI 的空快照不取消主理专属星标');
 assert.equal(otherDetails.tools[0].enabled, false, '同步星标不修改调用权限');
 await systemBack();
 await systemBack();

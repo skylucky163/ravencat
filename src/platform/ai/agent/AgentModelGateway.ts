@@ -6,6 +6,7 @@ import type {
   ChatMessage,
   ToolDefinition,
 } from '../types';
+import type { AIHttpDiagnosticCorrelation } from '../HttpDiagnosticSummary';
 import { CompleteModelTurnAdapter } from './CompleteModelTurnAdapter';
 import { StreamingModelTurnAdapter } from './StreamingModelTurnAdapter';
 import type {
@@ -19,6 +20,7 @@ export interface AgentModelRequest {
   toolChoice?: ChatWithToolsOptions['toolChoice'];
   includeSystemPrompt?: boolean;
   signal?: AbortSignal;
+  diagnosticContext?: AIHttpDiagnosticCorrelation;
 }
 
 export interface AgentModelProvider {

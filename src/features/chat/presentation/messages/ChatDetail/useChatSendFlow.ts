@@ -9,7 +9,7 @@ import {
   type SetStateAction,
 } from 'react';
 import { showAppDialog } from '@shared/ui';
-import { retainChatAttachmentDraftFiles } from './ChatAttachmentDraftFiles';
+import { retainChatAttachmentDraftFiles } from '../../../messages/application/ChatAttachmentDraftFiles';
 import { messageTimeline } from '../../../messages/application/MessageTimeline';
 import { sendUserMessage } from '../../../messages/application/SendUserMessage';
 import {

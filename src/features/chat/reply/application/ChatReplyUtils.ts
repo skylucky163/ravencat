@@ -27,6 +27,7 @@ export function applyRuntimeModelInput(
   const requestMessages: ChatContextMessage[] = modelMessages.map((message) => ({
     role: message.role,
     content: message.content,
+    ...(message.modelReplay ? { modelReplay: message.modelReplay } : {}),
   }));
 
   // 逐条输入序列：替换 prompt pack 末尾的触发用户消息，保留真实 role 与顺序。

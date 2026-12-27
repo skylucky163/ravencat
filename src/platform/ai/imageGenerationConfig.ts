@@ -78,7 +78,7 @@ export interface ImageGenerationParameters {
 }
 export interface ImageGenerationCapabilities {
   aspectRatios: readonly ImageAspectRatio[]; resolutions: readonly ImageResolution[];
-  references: boolean; referenceRequired: boolean; preview: boolean; quality: boolean; outputFormat: boolean; promptMaxLength: number;
+  references: boolean; referenceRequired: boolean; preview: boolean; quality: boolean; outputFormat: boolean;
   imageSizes?: Partial<Record<ImageAspectRatio, string>>;
   customParameters?: true;
 }
@@ -112,16 +112,16 @@ export function validateImageGenerationReference(profile: ImageGenerationProfile
 export function getImageGenerationCapabilities(profile: ImageGenerationProfile, model: string): ImageGenerationCapabilities {
   if (profile.provider === 'customOpenAIImages') {
     return { aspectRatios: [], resolutions: [], references: false, referenceRequired: false,
-      preview: false, quality: false, outputFormat: false, promptMaxLength: 2000, customParameters: true };
+      preview: false, quality: false, outputFormat: false, customParameters: true };
   }
   if (profile.provider === 'siliconflow') {
     const config = SILICONFLOW_IMAGE_MODELS[model as SiliconflowImageModel];
     return { aspectRatios: Object.keys(config.sizes) as ImageAspectRatio[], imageSizes: config.sizes, resolutions: [],
-      references: config.reference !== 'none', referenceRequired: config.reference === 'required', preview: false, quality: false, outputFormat: false, promptMaxLength: 2000 };
+      references: config.reference !== 'none', referenceRequired: config.reference === 'required', preview: false, quality: false, outputFormat: false };
   }
   if (profile.provider === 'kling') {
     return { aspectRatios: IMAGE_ASPECT_RATIOS, resolutions: ['2K', '4K'],
-      references: true, referenceRequired: false, preview: false, quality: false, outputFormat: false, promptMaxLength: 2000 };
+      references: true, referenceRequired: false, preview: false, quality: false, outputFormat: false };
   }
   const gpt = profile.provider === 'openai';
   return {
@@ -130,7 +130,6 @@ export function getImageGenerationCapabilities(profile: ImageGenerationProfile, 
       ? model === 'doubao-seedream-5-0-flash-260915' ? ['1K', '1.5K', '2K'] : ['2K', '4K']
       : profile.provider === 'qwen' ? ['1K'] : ['1K', '2K'],
     references: true, referenceRequired: false, preview: gpt, quality: gpt, outputFormat: gpt,
-    promptMaxLength: profile.provider === 'minimax' ? 1500 : 2000,
   };
 }
 const SIZES_1K: Record<ImageAspectRatio, readonly [number, number]> = {

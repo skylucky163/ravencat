@@ -49,7 +49,7 @@ function markHistoricalVersion(db, version) {
   db.exec('ALTER TABLE ai_assistants DROP COLUMN deleted_at;');
   // 历史夹具不能携带后来才新增的列，否则重复加列会掩盖服务生命周期回归。
   db.exec('ALTER TABLE moments DROP COLUMN edited_at; ALTER TABLE moments DROP COLUMN edit_revision;');
-  for (const column of ['recurrence_json','series_id','trigger_kind','conversation_id','reply_revision','next_follow_up_minutes']) {
+  for (const column of ['recurrence_json','series_id','trigger_kind','conversation_id','reply_revision']) {
     db.exec(`ALTER TABLE raven_cat_ai_schedules DROP COLUMN ${column}`);
   }
   db.exec('ALTER TABLE raven_cat_contact_settings DROP COLUMN follow_up_enabled; ALTER TABLE raven_cat_contact_settings DROP COLUMN follow_up_interval_minutes;');
@@ -119,6 +119,58 @@ function runtime(db) {
   return { services, connection, assets, assistants, groups, executor, summary };
 }
 const input = { capabilityKind: 'summary', name: '摘要', baseUrl: 'https://models.invalid/v1', apiKey: 'original', model: 'text-model', temperature: 0, topP: null, maxTokens: null };
+{
+  const db = database();
+  const { assistants, services } = runtime(db);
+  const { createAIProfile } = load('src/features/assistants/domain/AIProfile.ts', { '@shared/prompt': load('src/shared/prompt/contextWindowLimits.ts') });
+  const connection = { model: 'Vendor/A', apiBaseUrl: input.baseUrl, apiKey: input.apiKey };
+  const insert = (id, fields = {}) => assistants.insert(createAIProfile({ id, agentId: 'actor-' + id, name: id, ...connection, ...fields }));
+  const policy = async id => (await assistants.getById(id)).thinkingPolicy;
+  const declared = { supportedParameters: ['enable_thinking'] };
+  const first = await insert('first', { thinkingPolicy: declared });
+  const target = { ...connection, serviceConfigId: first.serviceConfigId };
+  assert.deepEqual(first.thinkingPolicy, declared);
+  await insert('second', { thinkingMode: 'off' });
+  await insert('other', { apiKey: 'another-key' });
+  await assert.rejects(assistants.updateThinkingPolicy('first', { ...target, serviceConfigId: null }, { format: 'none' }),
+    /连接或模型已改变/, '即使地址和凭据一致，过期的直填操作也不能修改共享配置');
+  const affected = await assistants.updateThinkingPolicy('first', target, { format: 'reasoning' });
+  assert.deepEqual(affected.map(item => item.id).sort(), ['first', 'second']);
+  assert.equal(affected.find(item => item.id === 'second').thinkingMode, 'off');
+  assert.deepEqual(await policy('second'), { ...declared, format: 'reasoning' });
+  assert.equal(await policy('other'), undefined);
+  assert.equal('thinkingPoliciesJson' in await services.getModelService(first.serviceConfigId), false);
+  assert.deepEqual(await services.getServiceThinkingPolicy(input.baseUrl, input.apiKey, target.model), await policy('first'));
+  assert.equal(await services.getServiceThinkingPolicy(input.baseUrl, input.apiKey, 'vendor/a'), undefined);
+  await assistants.updateModelSettings('first', { model: '__proto__' });
+  assert.equal(await policy('first'), undefined);
+  await assert.rejects(assistants.updateThinkingPolicy('first', target, { format: 'none' }), /连接或模型已改变/);
+  await assistants.updateThinkingPolicy('first', { ...target, model: '__proto__' }, { format: 'thinking' });
+  assert.deepEqual(await policy('first'), { format: 'thinking' });
+  await assistants.updateModelSettings('first', { model: target.model });
+  await assistants.updateThinkingPolicy('second', target, { supportedParameters: [] });
+  assert.deepEqual((await assistants.getAll()).find(item => item.id === 'first').thinkingPolicy, { format: 'reasoning', supportedParameters: [] });
+  await assistants.updateThinkingPolicy('first', target, { format: null });
+  await services.saveModelService(first.serviceConfigId, { name: '只改名称' });
+  assert.deepEqual(await policy('second'), { supportedParameters: [] });
+  await services.saveModelService(first.serviceConfigId, { apiKey: 'rotated' });
+  assert.equal(await policy('second'), undefined);
+  await assert.rejects(assistants.updateThinkingPolicy('second', target, declared), /连接或模型已改变/);
+  await assistants.updateThinkingPolicy('second', { ...target, apiKey: 'rotated' }, declared);
+  await services.saveModelService(first.serviceConfigId, { baseUrl: 'https://other.invalid/v1' });
+  assert.equal(await policy('first'), undefined);
+
+  await services.setAutoSaveModelServices(false);
+  const direct = { ...target, serviceConfigId: null, apiKey: 'not-collected' };
+  assert.equal((await insert('direct', direct)).serviceConfigId, null);
+  await assistants.updateThinkingPolicy('direct', direct, { format: 'none' });
+  assert.deepEqual(await services.getServiceThinkingPolicy(input.baseUrl, direct.apiKey, direct.model, 'direct'), { format: 'none' });
+  assert.equal(await services.getServiceThinkingPolicy(input.baseUrl, direct.apiKey, direct.model), undefined);
+  await assistants.updateModelSettings('direct', { apiKey: 'replacement' });
+  assert.equal(await policy('direct'), undefined);
+  assert.equal((await services.listModelServices()).length, 2);
+  db.close();
+}
 {
   const db = database();
   await runMigrations(raw(db));
@@ -698,7 +750,7 @@ for (const previousVersion of [157, 158]) {
 // 选择只保存连接与引用，不携带模型参数或尚未确认的其他草稿。
 {
   const { AutoSaveDraftEditor } = load('src/shared/ui/AutoSaveDraftEditor.ts');
-  const react = { useMemo: factory => factory(), useCallback: value => value, useState: value => [value, () => {}] };
+  const react = { useMemo: factory => factory(), useCallback: value => value, useState: value => [value, () => {}], useRef: current => ({ current }), useLayoutEffect() {} };
   const service = { id: 'chosen-service', baseUrl: 'https://models.invalid/v1', apiKey: 'same-key' };
   const profile = { id: 'role', apiBaseUrl: service.baseUrl, apiKey: service.apiKey, model: 'own-model',
     serviceConfigId: null, temperature: 0.7, topP: null, maxTokens: 2000, enableTools: false, disableThinking: false };
@@ -708,7 +760,7 @@ for (const previousVersion of [157, 158]) {
     return { ...editor.getSnapshot(), change: editor.change, getSnapshot: editor.getSnapshot };
   } };
   const role = load('src/features/assistants/presentation/management/AIModelSettings/useModelSettingsForm.ts', {
-    react, '@shared/ui/useAutoSaveDraft': hooks,
+    react, '@shared/ui/useAutoSaveDraft': hooks, '@platform/ai': load('src/platform/ai/reasoning.ts'),
     '../../../AIAssistantManagement': { updateAIModelSettings: async (_id, patch) => { writes.push(patch); return { ...profile, ...patch }; } },
   }).default;
   role({ aiAssistant: profile }); editor.change({ tempInput: 'invalid', enableTools: true });
@@ -733,5 +785,86 @@ for (const previousVersion of [157, 158]) {
   assert.deepEqual(writes, [{ serviceConfigId: service.id }]);
   assert.equal(editor.getSnapshot().draft.selectedModel, 'other-model');
   assert.equal(editor.getSnapshot().draft.contextMessageCount, 'invalid');
+}
+// getAll() 批量加载模型服务配置：多助手共享/独立服务及直连混合场景与 getById 一致，任务数从 1+N 收敛为 2，且缺失引用仍报错。
+{
+  const db = database();
+  await runMigrations(raw(db));
+  const queryOperations = [];
+  const io = raw(db);
+  const countedIo = {
+    ...io,
+    getFirstAsync: async (sql, values = []) => { queryOperations.push('first'); return io.getFirstAsync(sql, values); },
+    getAllAsync: async (sql, values = []) => { queryOperations.push('all'); return io.getAllAsync(sql, values); },
+  };
+  let writer = Promise.resolve();
+  const executor = {
+    ...countedIo,
+    withExclusiveTransactionAsync(task) {
+      const result = writer.then(async () => {
+        db.exec('BEGIN IMMEDIATE');
+        try { const value = await task(io); db.exec('COMMIT'); return value; }
+        catch (error) { db.exec('ROLLBACK'); throw error; }
+      });
+      writer = result.catch(() => {});
+      return result;
+    },
+  };
+  const dependencies = {
+    '@platform/persistence': { ...databaseErrors, databaseCoordinator: { openTaskExecutor: () => executor } },
+    '../ModelServiceErrors': serviceErrors,
+    '@shared/prompt': {
+      DEFAULT_PRIVATE_CONTEXT_PRIMARY_LIMIT: 30,
+      DEFAULT_PRIVATE_CONTEXT_SECONDARY_LIMIT: 10,
+      DEFAULT_GROUP_CONTEXT_PRIMARY_LIMIT: 40,
+      DEFAULT_GROUP_CONTEXT_SECONDARY_LIMIT: 5,
+    },
+    '@features/profile': {},
+    '@features/media': { resolveMediaAssetReferenceUri: async ({ legacyUri }) => legacyUri },
+    '../application/AuxiliaryModelInitialization': { getAuxiliaryModelInitialization: () => ({}) },
+  };
+  const services = load('src/features/assistants/infrastructure/SQLiteModelServiceRepository.ts', dependencies);
+  const assistants = load('src/features/assistants/infrastructure/SQLiteAssistantRepository.ts', dependencies).aiAssistantRepository;
+  const serviceA = (await services.createModelServiceGroup({
+    name: '服务A', baseUrl: 'https://service-a.invalid/v1', authType: 'apiKey',
+    keys: [{ name: 'k1', apiKey: 'key-a1', credentialsJson: '{}' }],
+  })).keys[0];
+  const serviceB = (await services.createModelServiceGroup({
+    name: '服务B', baseUrl: 'https://service-b.invalid/v1', authType: 'apiKey',
+    keys: [{ name: 'k1', apiKey: 'key-b1', credentialsJson: '{}' }],
+  })).keys[0];
+  const t = '2026-12-25T10:00:00.000Z';
+  const insertAssistant = db.prepare(`INSERT INTO ai_assistants
+    (id, agent_id, name, model, service_config_id, api_base_url, api_key, deleted_at, created_at, updated_at)
+    VALUES (?, ?, ?, 'm', ?, ?, ?, ?, ?, ?)`);
+  insertAssistant.run('batch-1', 'actor-b1', '共用A-1', serviceA.id, null, null, null, t, t);
+  insertAssistant.run('batch-2', 'actor-b2', '共用A-2', serviceA.id, null, null, null, t, t);
+  insertAssistant.run('batch-3', 'actor-b3', '独立B', serviceB.id, null, null, null, t, t);
+  insertAssistant.run('batch-4', 'actor-b4', '直连无服务', null, 'https://direct.invalid/v1', 'direct-key', null, t, t);
+  insertAssistant.run('batch-deleted', 'actor-bd', '已软删', serviceA.id, null, null, t, t, t);
+
+  queryOperations.length = 0;
+  const all = await assistants.getAll();
+  assert.deepEqual(queryOperations, ['all', 'all'], 'getAll() 仅执行 1 次主查询 + 1 次批量服务查询，不再按行 N+1 扇出');
+  assert.deepEqual(all.map(item => item.id), ['batch-1', 'batch-2', 'batch-3', 'batch-4']);
+  for (const item of all) {
+    const single = await assistants.getById(item.id);
+    assert.deepEqual(
+      { serviceConfigId: item.serviceConfigId, apiBaseUrl: item.apiBaseUrl, apiKey: item.apiKey },
+      { serviceConfigId: single.serviceConfigId, apiBaseUrl: single.apiBaseUrl, apiKey: single.apiKey },
+      `getAll() 与 getById() 的连接字段必须一致：${item.id}`,
+    );
+  }
+
+  // 全员无服务引用时跳过二次查询。
+  db.exec('UPDATE ai_assistants SET service_config_id = NULL');
+  queryOperations.length = 0;
+  assert.equal((await assistants.getAll()).length, 4);
+  assert.deepEqual(queryOperations, ['all'], '无服务绑定时 getAll() 仅执行 1 次查询');
+
+  // 残留无效 service_config_id 仍保持原错误语义。
+  db.exec("PRAGMA foreign_keys = OFF; UPDATE ai_assistants SET service_config_id = 'deleted-service-id' WHERE id = 'batch-1'; PRAGMA foreign_keys = ON;");
+  await assert.rejects(() => assistants.getAll(), /服务 Key 已删除，请重新选择/);
+  db.close();
 }
 console.log('model service configs verified: shared connections, opt-out, ownership, rollback, summary migration and backup');

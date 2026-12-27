@@ -29,8 +29,11 @@
         ├── appearance.tsx
         ├── assistants
             ├── [aiId]
+                ├── call-settings.tsx
                 ├── chat-settings.tsx
                 ├── context-settings.tsx
+                ├── edit
+                    └── [field].tsx
                 ├── edit.tsx
                 ├── model-settings.tsx
                 ├── moments.tsx
@@ -103,6 +106,7 @@
         ├── moments
             ├── [momentId].tsx
             ├── edit.tsx
+            ├── inbox.tsx
             ├── publish.tsx
             └── settings.tsx
         ├── navigation-error.tsx
@@ -122,10 +126,10 @@
             ├── index.tsx
             ├── other-rules.tsx
             ├── other.tsx
-            ├── persona.tsx
             ├── registry.tsx
             ├── rules
                 └── [definitionId].tsx
+            ├── social.tsx
             ├── tools
                 └── [packageId].tsx
             └── tools.tsx
@@ -133,7 +137,10 @@
             ├── blacklist.tsx
             ├── floating-interaction.tsx
             ├── index.tsx
+            ├── longing.tsx
             ├── proactive-life.tsx
+            ├── recent.tsx
+            ├── schedules.tsx
             └── system-access.tsx
         ├── sticker-progress.tsx
         ├── sticker-system.tsx
@@ -195,6 +202,7 @@
                     ├── AuxiliaryModelNavigator.tsx
                     ├── AuxiliaryModelPoolScreen.tsx
                     ├── constants.ts
+                    ├── ImageGenerationConnectionTest.tsx
                     ├── index.ts
                     ├── ModelFormSection.tsx
                     ├── modelServiceDraft.ts
@@ -218,11 +226,13 @@
                         ├── modelSettingsHelpers.ts
                         ├── ReasoningEffortSection.tsx
                         ├── styles.ts
+                        ├── ThinkingModeSection.tsx
                         ├── useConnectionTest.ts
                         ├── useHostAISetting.ts
                         ├── useModelSelection.ts
                         ├── useModelSettings.ts
-                        └── useModelSettingsForm.ts
+                        ├── useModelSettingsForm.ts
+                        └── useThinkingPolicy.ts
                     ├── AIRecycleBinScreen.tsx
                     ├── AssistantVoiceModelPicker.tsx
                     ├── ContextLimitsApply.tsx
@@ -240,13 +250,14 @@
                     ├── AssistantProfile.styles.ts
                     ├── assistantProfileDraft.ts
                     ├── AssistantProfileEditScreen.tsx
+                    ├── AssistantProfileEntries.styles.ts
+                    ├── AssistantProfileEntries.tsx
+                    ├── AssistantProfileFieldScreen.tsx
                     ├── AssistantProfilePage.tsx
                     ├── AssistantProfileScreen.tsx
-                    ├── AssistantSettingsEntries.styles.ts
-                    ├── AssistantSettingsEntries.tsx
                     ├── AssistantSpaceCover.tsx
                     ├── useAIAssistantProfile.ts
-                    └── useAssistantProfile.ts
+                    └── useAssistantProfileAvatar.ts
             ├── ResolveAuxiliaryModel.ts
             └── TestAuxiliaryModelConnection.ts
         ├── backup
@@ -348,6 +359,7 @@
                 ├── CallRingtoneSettings.tsx
                 ├── CallRuntimeProvider.tsx
                 ├── CallScreen.tsx
+                ├── CallSettingsScreen.tsx
                 ├── components
                     ├── CallAvatarHeader.styles.ts
                     ├── CallAvatarHeader.tsx
@@ -360,7 +372,8 @@
                     ├── CallTranscriptOverlay.styles.ts
                     └── CallTranscriptOverlay.tsx
                 ├── index.ts
-                └── styles.ts
+                ├── styles.ts
+                └── useCallBackgroundSettings.ts
         ├── chat
             ├── appearance
                 ├── application
@@ -457,7 +470,9 @@
                     ├── AppendExternalAssistantMessages.ts
                     ├── AttachmentParser.ts
                     ├── CanonicalChatSourceQueries.ts
+                    ├── ChatAttachmentDraftFiles.ts
                     ├── ChatAttachmentMime.ts
+                    ├── ChatAttachmentTextReader.ts
                     ├── ChatCodePreview.ts
                     ├── ChatMessageRuntime.ts
                     ├── ChatReadQueries.ts
@@ -567,7 +582,6 @@
                     ├── ChatCodePreviewScreen.tsx
                     ├── ChatCodeSourceView.tsx
                     ├── ChatDetail
-                        ├── ChatAttachmentDraftFiles.ts
                         ├── index.tsx
                         ├── useAttachmentDraft.ts
                         ├── useChatDetail.ts
@@ -726,6 +740,7 @@
                     ├── CommittedAssistantSegmentDelivery.ts
                     ├── ExecuteOptionalApplicationChatTurn.ts
                     ├── ExecuteUserReplyTurn.ts
+                    ├── GenerateReplyBody.ts
                     ├── MemoryParticipationPolicy.ts
                     ├── ProcessAIReply.ts
                     ├── QueryChatTurnStates.ts
@@ -776,6 +791,7 @@
                     ├── ChatSecondarySummaryScreen.tsx
                     ├── ChatSummaryDiagnostics.tsx
                     ├── ChatSummaryEditorScreen.tsx
+                    ├── ChatSummaryRewriteConfirm.tsx
                     ├── ChatSummaryScreen.tsx
                     ├── ChatSummarySettingsPanel.tsx
                     ├── ChatSummarySettingsScreen.tsx
@@ -785,7 +801,9 @@
             └── typeAssertions.ts
         ├── companion
             ├── aiTools
-                └── AIScheduleTools.ts
+                ├── AIScheduleTools.ts
+                ├── FollowUpTool.ts
+                └── LongingTool.ts
             ├── application
                 ├── AIScheduleApplication.ts
                 ├── AIScheduleContext.ts
@@ -793,6 +811,7 @@
                 ├── AIScheduleProjectionRepairCoordinator.ts
                 ├── AIScheduleRecovery.ts
                 ├── AutonomousRunDiagnostic.ts
+                ├── AutonomousRunFacts.ts
                 ├── CompanionConversationTarget.ts
                 ├── CompanionError.ts
                 ├── CompanionExecutionCancellation.ts
@@ -807,7 +826,9 @@
                 ├── CompanionSettingsFacade.ts
                 ├── ExecuteCompanionWake.ts
                 ├── ExecuteFloatingMessage.ts
+                ├── FollowUpApplication.ts
                 ├── index.ts
+                ├── LongingEngine.ts
                 ├── ProactiveAgentRunState.ts
                 ├── ProactiveLifeReadQueries.ts
                 ├── RunAIScheduleAutonomousAgent.ts
@@ -822,31 +843,39 @@
                 ├── CompanionRepositories.ts
                 ├── CompanionSettings.ts
                 ├── CompanionState.ts
+                ├── Longing.ts
                 └── ProactiveLifeReadRepository.ts
             ├── index.ts
             ├── infrastructure
                 ├── AIScheduleTimingPersistence.ts
                 ├── AssistantScheduleLifecycle.ts
                 ├── CompanionNativeAdapter.ts
+                ├── LongingContactPersistence.ts
                 ├── SQLiteAIScheduleRepository.ts
                 ├── SQLiteCompanionSettingsRepository.ts
                 ├── SQLiteCompanionStateRepository.ts
+                ├── SQLiteLongingRepository.ts
                 └── SQLiteProactiveLifeReadRepository.ts
             └── presentation
                 ├── AIScheduleDetail.styles.ts
                 ├── AIScheduleDetailContent.tsx
-                ├── AIScheduleRecurrenceEditor.tsx
+                ├── AIScheduleEditor.styles.ts
+                ├── AIScheduleEditor.tsx
+                ├── CompanionAssistantList.tsx
                 ├── CompanionBlacklistScreen.tsx
                 ├── CompanionControls.tsx
                 ├── CompanionDiagnosticsReport.ts
                 ├── CompanionDiagnosticsSheet.styles.ts
                 ├── CompanionDiagnosticsSheet.tsx
+                ├── CompanionEntryCard.tsx
                 ├── CompanionFollowUpSettings.tsx
                 ├── CompanionSettingsScreen.tsx
                 ├── CompanionSettingsShared.styles.ts
                 ├── CompanionSystemAccessScreen.tsx
                 ├── FragmentMaterial.tsx
                 ├── fragmentTextures.ts
+                ├── LongingScreen.styles.ts
+                ├── LongingScreen.tsx
                 ├── proactiveLifeArcGeometry.ts
                 ├── ProactiveLifeArcLights.tsx
                 ├── proactiveLifeCalendar.ts
@@ -855,6 +884,9 @@
                 ├── ProactiveLifeScreen.styles.ts
                 ├── ProactiveLifeScreen.tsx
                 ├── proactiveLifeViewModel.ts
+                ├── RecentActivityScreen.tsx
+                ├── ScheduleTimelineScreen.tsx
+                ├── UpcomingSchedules.tsx
                 └── useProactiveLifeCalendar.ts
         ├── deviceControl
             ├── aiTools
@@ -1007,7 +1039,8 @@
                 ├── MediaAssetRuntime.ts
                 ├── MediaImageToolResult.ts
                 ├── PreparedMediaAssetBatch.ts
-                └── PrepareGeneratedImage.ts
+                ├── PrepareGeneratedImage.ts
+                └── UserImageGeneration.ts
             ├── composition.ts
             ├── domain
                 ├── AIDownloadedImageRepository.ts
@@ -1111,6 +1144,7 @@
                 ├── MomentMediaRuntime.ts
                 ├── MomentSettings.ts
                 ├── ReadMomentDetail.ts
+                ├── RespondToMention.ts
                 ├── ShareMoment.ts
                 ├── SocialInboxSummary.ts
                 └── UserMomentCommands.ts
@@ -1133,6 +1167,7 @@
                 ├── MomentAudienceDraft.ts
                 ├── MomentAudienceSelectorModal.tsx
                 ├── MomentDetailScreen.tsx
+                ├── MomentInboxScreen.tsx
                 ├── momentItem
                     ├── formatters.ts
                     ├── icons.tsx
@@ -1141,11 +1176,13 @@
                     └── styles.ts
                 ├── MomentItem.tsx
                 ├── MomentMediaViewerModal.tsx
+                ├── MomentMentions.tsx
                 ├── MomentNavigation.tsx
                 ├── MomentsHeader.tsx
                 ├── MomentsSettingsView.tsx
                 ├── MomentsTab.tsx
                 ├── PublishView.tsx
+                ├── useMomentInbox.ts
                 ├── useMoments.ts
                 └── useMomentsCover.ts
             └── presentationFacade.ts
@@ -1320,6 +1357,8 @@
                 ├── StickerCommands.ts
                 ├── StickerEmbeddingPendingSignal.ts
                 ├── StickerEmbeddings.ts
+                ├── StickerPackExport.ts
+                ├── StickerPackImport.ts
                 ├── StickerProcessing.ts
                 ├── StickerProcessingSignal.ts
                 ├── StickerQueries.ts
@@ -1331,6 +1370,7 @@
                 ├── AIStickerProcessing.ts
                 ├── Sticker.ts
                 ├── StickerEmbedding.ts
+                ├── StickerPackFormat.ts
                 ├── StickerProcessing.ts
                 ├── StickerRepository.ts
                 ├── StickerSearch.ts
@@ -1344,6 +1384,8 @@
                     ├── index.ts
                     ├── processingStyles.ts
                     ├── StickerAnnotationStatus.tsx
+                    ├── StickerExportScreen.tsx
+                    ├── StickerImportScreen.tsx
                     ├── StickerProcessingScreen.tsx
                     ├── StickerProcessingSummary.tsx
                     ├── StickerProgressNavigation.tsx
@@ -1351,6 +1393,7 @@
                     ├── StickerSystemLibraryScreen.tsx
                     ├── StickerSystemScreen.tsx
                     ├── StickerThumbnail.tsx
+                    ├── stickerTransferStyles.ts
                     ├── styles.ts
                     └── useStickerProcessingProgress.ts
         ├── togetherListening
@@ -1502,6 +1545,7 @@
             ├── createChatTogetherListeningGateway.ts
             ├── createWalletChatReplyGateway.ts
             ├── ensureHostDatabaseReady.ts
+            ├── longingSignals.ts
             ├── migrateLegacyAvatarReferences.ts
             ├── MomentImageAnalysisModelGateway.ts
             ├── runPendingBackupRestoreCompletion.ts
@@ -1514,6 +1558,7 @@
             └── RebaseRestoredLegacyMedia.ts
         ├── navigation
             ├── AssistantModelSettingsRouteContent.tsx
+            ├── AssistantProfileRouteContent.tsx
             ├── AuxiliaryModelsRouteContent.tsx
             ├── ChatCodeNavigationBoundary.tsx
             ├── externalNavigation.ts
@@ -1561,8 +1606,10 @@
             ├── ConversationTurnCoordinator.ts
             ├── ExecuteCall.ts
             ├── ExecuteConversationTurns.ts
+            ├── ExecuteDirectBlockReaction.ts
             ├── ExecuteHostRelationshipReply.ts
             ├── ExecuteMailReply.ts
+            ├── ExecuteMomentMention.ts
             ├── ExecuteTogetherListeningDecline.ts
             ├── FloatingConversationProjection.ts
             ├── HostModelRunPreparation.ts
@@ -1598,6 +1645,7 @@
             ├── connectionTest.ts
             ├── DeepSeekToolsClient.ts
             ├── errorMapping.ts
+            ├── HttpDiagnosticSummary.ts
             ├── HttpExchangeCapture.ts
             ├── HttpExchangeDiagnostics.ts
             ├── ImageGenerationClient.ts
@@ -1616,6 +1664,7 @@
             ├── types.ts
             └── VisionRequestImages.ts
         ├── device
+            ├── ArchiveTransfer.ts
             ├── BackgroundRuntime.ts
             ├── CallPresentationSurface.ts
             ├── CallRingtone.ts
@@ -1704,7 +1753,6 @@
                 ├── chatRegenerationSchema.ts
                 ├── chatReplyVersionSchema.ts
                 ├── chatSummarySchema.ts
-                ├── chatToolPackageSchema.ts
                 ├── chatTurnObservabilitySchema.ts
                 ├── chatTurnPresentationSchema.ts
                 ├── connection.ts
@@ -1761,11 +1809,13 @@
         ├── diagnostics
             └── TurnTimelineLog.ts
         ├── errors
-            └── SettingChangeConflictError.ts
+            ├── SettingChangeConflictError.ts
+            └── userFacingError.ts
         ├── index.ts
         ├── kernel
             └── selfIdentity.ts
         ├── prompt
+            ├── assistantPersona.ts
             ├── catalogTypes.ts
             ├── contextWindowLimits.ts
             ├── estimateTextTokens.ts
@@ -1837,6 +1887,7 @@
             ├── InputField.tsx
             ├── KeyboardAvoidingContainer.tsx
             ├── ListItem.tsx
+            ├── MentionCandidateList.tsx
             ├── MimeAwareImage.tsx
             ├── ModalSheet.tsx
             ├── ModelManagementNavigation.tsx
@@ -1845,6 +1896,9 @@
             ├── modelSelectionTypes.ts
             ├── NavigationHeader.tsx
             ├── NavigationHeaderHelp.tsx
+            ├── NumberField.tsx
+            ├── ProfileDetailsLayout.tsx
+            ├── SegmentedTabs.tsx
             ├── ShareSheet.tsx
             ├── Slider.tsx
             ├── SliderField.tsx
@@ -1860,7 +1914,8 @@
             ├── useAutoSaveFeedback.ts
             ├── useBusyBackHandler.ts
             ├── useFloatingTabBarScrollPadding.ts
-            └── UserAvatar.tsx
+            ├── UserAvatar.tsx
+            └── WheelPicker.tsx
         └── utils
             ├── conversationListOrdering.ts
             ├── presentationLoadRevision.ts
@@ -2374,6 +2429,7 @@
                                         ├── RavenCatConversationReadReceiptTest.kt
                                         ├── RavenCatPanelPagerViewTest.kt
                                         ├── RavenCatScreenshotComposerTest.kt
+                                        ├── RavenCatShotAccessTest.kt
                                         └── RavenCatTogetherListeningPanelContentViewTest.kt
         ├── index.ts
         └── src
@@ -2457,13 +2513,28 @@
     └── zip-reader
         ├── android
             └── src
-                └── main
+                ├── main
                     └── java
                         └── expo
                             └── modules
                                 └── zipreader
+                                    ├── ArchiveFailure.kt
+                                    ├── ArchivePaths.kt
+                                    ├── ArchiveSaveTransfer.kt
+                                    ├── ArchiveShareStore.kt
+                                    ├── ZipArchiveWriter.kt
                                     ├── ZipEntryReader.kt
                                     └── ZipReaderModule.kt
+                └── test
+                    └── java
+                        └── expo
+                            └── modules
+                                └── zipreader
+                                    ├── ArchiveContractTest.kt
+                                    ├── ArchiveDocumentWriterTest.kt
+                                    ├── ArchiveShareStoreTest.kt
+                                    ├── SaveRequestGateTest.kt
+                                    └── ZipArchiveWriterTest.kt
         └── index.ts
 ```
 

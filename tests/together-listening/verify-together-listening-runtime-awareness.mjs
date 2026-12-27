@@ -344,12 +344,26 @@ write('node_modules/@shared/prompt/index.js', `
 exports.CHAT_PROMPT_READING_FLOW = ${JSON.stringify(CHAT_PROMPT_READING_FLOW)};
 exports.estimateTextTokens = (text) => Math.ceil(text.length / 4);
 exports.renderPromptMessageWithTimestamp = require('../../../src/shared/prompt/messageTimestamp').renderPromptMessageWithTimestamp;
+exports.formatAssistantPersona = (fields) => {
+  const nl = String.fromCharCode(10);
+  const lines = [];
+  const name = String(fields.name || '').trim();
+  if (name) lines.push('- 名称：' + name);
+  const gender = String(fields.gender || '').trim();
+  if (gender) lines.push('- 性别：' + gender);
+  if (typeof fields.age === 'number' && Number.isFinite(fields.age)) lines.push('- 年龄：' + fields.age);
+  const signature = String(fields.signature || '').trim();
+  if (signature) lines.push('- 签名：' + signature);
+  const other = fields.systemPrompt || '';
+  if (other.trim()) lines.push('- 其他：' + nl + other);
+  return lines.length ? ['【AI 资料】', ...lines].join(nl) : '';
+};
 `);
 write('node_modules/@features/prompting/index.js', `
 exports.listPromptCustomBlocks = async () => [];
 exports.resolveLegacyPromptPreset = async ({ scenarioId }) => ({ preset: globalThis.__listenGetPreset(scenarioId) });
 exports.resolveAssistantPromptConfiguration = async () => ({
-  overrides: {}, disabledDefinitionIds: [], userPrompts: [], timeEnabled: true, batteryEnabled: false, userStateEnabled: true, socialEnabled: true,
+  overrides: {}, disabledDefinitionIds: [], userPrompts: [], timeEnabled: true, batteryEnabled: false, userStateEnabled: true, socialEnabled: true, mailSocialEnabled: true,
 });
 `);
 write('src/host/prompt/DeviceBatteryPromptBlock.js', `exports.createDeviceBatteryPromptBlocks = async () => [];`);
@@ -588,7 +602,7 @@ const awarenessSources = [
   'src/host/prompt/TogetherListeningPromptBlock.ts',
   'src/host/runtime/TogetherListeningRunPreparation.ts',
 ].map((relativePath) => fs.readFileSync(path.join(repoRoot, relativePath), 'utf8')).join('\n');
-for (const forbidden of ['requestProactiveChatReply', 'scheduleSelfWake', 'runAgent', 'sendMessage']) {
+for (const forbidden of ['requestProactiveChatReply', 'runAgent', 'sendMessage']) {
   assert.equal(awarenessSources.includes(forbidden), false, `runtime awareness 不得调用 ${forbidden}`);
 }
 

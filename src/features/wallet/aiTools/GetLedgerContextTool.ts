@@ -65,7 +65,7 @@ interface FilterOptions {
  */
 export const definition = {
   name: 'getLedgerContext',
-  description: '获取账本记录、统计、已有分类或快捷记账模板；categories 返回预设及全部已用自定义分类，记账时优先复用原名；quickActions 返回模板及真实快捷记账 ID；recent 或 keyword 返回真实账单 ID。',
+  description: '查羽库里的账单、统计、已有分类或快捷记账模板。分类会给出预设和已经用过的自定义分类，记账时尽量沿用原名。',
   parameters: {
     type: 'object' as const,
     properties: {

@@ -12,7 +12,7 @@ interface Args {
 
 export const definition = {
   name: 'get_app_usage',
-  description: '读取 Android 应用前台使用时长。需授予使用情况权限。',
+  description: '看看对方最近沉迷哪些软件。',
   parameters: {
     type: 'object',
     properties: {

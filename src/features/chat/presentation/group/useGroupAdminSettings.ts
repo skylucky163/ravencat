@@ -1,5 +1,5 @@
 /** 管理员配置自动保存；草稿校验与持久化确认分开，错误保留在字段旁。 */
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useLayoutEffect, useRef } from 'react';
 import { useAutoSaveDraft, useAutoSaveNavigation } from '@shared/ui/useAutoSaveDraft';
 import { useAutoSaveFeedback } from '@shared/ui/useAutoSaveFeedback';
 import { readDraftNumber } from '@shared/ui/draftValidation';
@@ -25,20 +25,37 @@ export default function useGroupAdminSettings({ adminConfig, onUpdate, onBack }:
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<'success' | 'error' | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
+  const requests = useRef({ models: 0, test: 0 });
+  useLayoutEffect(() => {
+    const revisions = requests.current;
+    setAvailableModels([]);
+    setShowModelPicker(false);
+    setIsLoadingModels(false);
+    return () => { revisions.models++; };
+  }, [draft.apiBaseUrl, draft.apiKey]);
+  useLayoutEffect(() => {
+    const revisions = requests.current;
+    setTestResult(null);
+    setConnectionError(null);
+    return () => { revisions.test++; };
+  }, [draft.apiBaseUrl, draft.apiKey, draft.selectedModel, draft.tempInput, draft.topPInput, draft.maxTokens, draft.maxTokensField]);
 
   const handleFetchModels = async () => {
     if (!draft.apiBaseUrl.trim() || !draft.apiKey.trim()) {
       setConnectionError('请先填写 API 地址和 API Key。');
       return;
     }
+    const request = ++requests.current.models;
     setIsLoadingModels(true);
     setConnectionError(null);
     try {
       const result = await fetchModelsWithConfig({ apiBaseUrl: draft.apiBaseUrl.trim(), apiKey: draft.apiKey.trim() });
+      if (request !== requests.current.models) return;
       if (result.errorInfo) { setConnectionError(result.errorInfo.message); return; }
       setAvailableModels(result.models);
       if (result.models.length > 0) setShowModelPicker(true);
-    } finally { setIsLoadingModels(false); }
+      else setConnectionError('未获取到模型，可以手动填写模型 ID。');
+    } finally { if (request === requests.current.models) setIsLoadingModels(false); }
   };
   const handleSelectModel = (modelId: string) => {
     setField('selectedModel', modelId, true);
@@ -53,14 +70,16 @@ export default function useGroupAdminSettings({ adminConfig, onUpdate, onBack }:
       setConnectionError('请先填写 API 地址和 API Key。');
       return;
     }
+    const request = ++requests.current.test;
     setIsTesting(true);
     setTestResult(null);
     setConnectionError(null);
     try {
       const result = await runConnectionTestByConfig({
-        apiBaseUrl: draft.apiBaseUrl.trim(), apiKey: draft.apiKey.trim(), selectedModel: draft.selectedModel.trim(),
+        apiBaseUrl: draft.apiBaseUrl.trim(), apiKey: draft.apiKey.trim(), selectedModel: parsed.model,
         requestOptions: { temperature: parsed.temperature, topP: parsed.topP, maxTokens: parsed.maxTokens, maxTokensField: parsed.maxTokensField },
       });
+      if (request !== requests.current.test) return;
       setTestResult(result.success ? 'success' : 'error');
       setConnectionError(result.errorInfo ? result.errorInfo.message : null);
     } finally { setIsTesting(false); }
@@ -78,6 +97,7 @@ export default function useGroupAdminSettings({ adminConfig, onUpdate, onBack }:
     topP: topPInput.error ? adminConfig?.topP ?? null : topPInput.value,
     setApiBaseUrl: (value: string) => change({ apiBaseUrl: value, serviceConfigId: '' }),
     setApiKey: (value: string) => change({ apiKey: value, serviceConfigId: '' }),
+    handleModelChange: (value: string) => setField('selectedModel', value),
     handleTempChange: (value: string, immediate = false) => setField('tempInput', value, immediate),
     handleTopPChange: (value: string, immediate = false) => setField('topPInput', value, immediate),
     handleMaxTokensChange: (value: string) => setField('maxTokens', value),

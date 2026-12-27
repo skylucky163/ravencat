@@ -17,27 +17,37 @@ import {
   type DatabaseTransactionExecutor,
   type DatabaseReadExecutor,
 } from '@platform/persistence';
-import { cancelRegenerationInTransaction } from '../../messages/infrastructure/ChatMessageMutationSql';
+import { cancelRegenerationInTransaction, configureRegenerationPresentationInterrupt } from '../../messages/infrastructure/ChatMessageMutationSql';
 import { completeTurnPresentationInTransaction, interruptTurnPresentationsInTransaction, replaceRegeneratedReplyInTransaction } from './ChatTurnPresentationSql';
 import { messageRepository } from '../../messages/infrastructure/SQLiteMessageRepository';
 import {
   ConversationTurnInvariantError,
+  directBlockReactionRunId,
+  isDirectBlockReactionRun,
   type ConversationTurnKind,
   type ConversationTurnRun,
   type ConversationTurnRunStatus,
   type ConversationTurnTerminalStatus,
   type ConversationTurnCommitItem,
-  type ConversationToolPackageCommit,
   type ConversationTurnCommitResult,
   type ConversationTurnUnrepliedSession,
   type ChatRegenerationState,
   type ConversationHostStartAttempt,
 } from '../domain/ConversationTurn';
 import { buildSessionPreviewTextFromMessage, parseMessageMetadata } from '../../messages/domain';
-import type { ConversationTurnExecutionLimit, IConversationTurnRepository } from '../domain/ConversationTurnRepository';
+import { isSubstantiveUserMessage } from '../../messages/domain/SubstantiveUserMessage';
+import type {
+  ConversationTurnExecutionLimit,
+  ConversationTurnRevokeOptions,
+  IConversationTurnRepository,
+  PendingUserReplyInputObserver,
+} from '../domain/ConversationTurnRepository';
+import { buildErrorMessagePayload, EXECUTION_TIMEOUT_ERROR_MESSAGE } from '../application/ChatReplyErrors';
 import type { ChatReplyVersionHistory } from '../domain/ChatReplyVersion';
 import { decodeReplyVersion, findReplyVersionSet, saveReplyVersion, updateReplyVersionSnapshot } from './ChatReplyVersionSql';
 import type { ChatMessage } from '../../messages/domain/ChatMessage';
+
+configureRegenerationPresentationInterrupt(interruptTurnPresentationsInTransaction);
 
 // 只把单聊答复的明确静默视为回复版本，日程等独立业务结果不参与。
 const replyResultSql = `(m.sender_type = 'assistant' OR (m.sender_type = 'system'
@@ -70,6 +80,19 @@ function createTurnRunId(): string {
   return `turn_run_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+async function readLatestUserInputId(db: DatabaseReadExecutor, sessionId: string): Promise<number> {
+  const row = await db.getFirstAsync<{ id: number | null }>(`SELECT MAX(id) AS id FROM messages
+    WHERE session_id = ? AND is_me = 1 AND status <> 'failed'
+      AND json_extract(metadata_json, '$.type') IS NOT 'callStatus'`, [sessionId]);
+  return row?.id ?? 0;
+}
+
+function readTerminalRunCoveringInput(db: DatabaseReadExecutor, sessionId: string, highWatermark: number) {
+  return db.getFirstAsync<TurnRunRow>(`SELECT * FROM conversation_turn_runs
+    WHERE session_id = ? AND kind IN ('user_reply', 'summon') AND status IN ('failed', 'cancelled')
+      AND input_high_watermark >= ? ORDER BY input_high_watermark DESC LIMIT 1`, [sessionId, highWatermark]);
+}
+
 function mapRowToRun(row: TurnRunRow): ConversationTurnRun {
   return {
     runId: row.run_id,
@@ -92,15 +115,28 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
     await transaction.runAsync('UPDATE conversation_turn_state SET reply_requested = ?, summon_requested = 0 WHERE session_id = ?', [requested ? 1 : 0, sessionId]);
   }
 
-  requestUserReply(sessionId: string): Promise<boolean> {
+  requestUserReply(sessionId: string, onPendingInput?: PendingUserReplyInputObserver): Promise<boolean> {
     return databaseCoordinator.transaction({ name: 'chat.request-user-reply', feature: 'chat', priority: 'interactive' }, async tx => {
       if (!await isAssistantConversationAvailable(tx, sessionId, true)) return false;
       await this.ensureTurnStateRowInTransaction(tx, sessionId);
+      const requestedAt = new Date().toISOString();
       const changed = await tx.runAsync(`UPDATE conversation_turn_state SET reply_requested = 1, summon_requested = 1,
         revision = revision + 1, host_request_status = NULL, updated_at = ? WHERE session_id = ? AND active_run_id IS NULL
         AND (summon_requested = 0 OR host_request_status = 'rejected')`,
-      [new Date().toISOString(), sessionId]);
-      return changed.changes === 1;
+      [requestedAt, sessionId]);
+      if (!changed.changes) return false;
+      if (onPendingInput) {
+        const messages = await tx.getAllAsync<{
+          text: string; sender_type: ChatMessage['senderType']; metadata_json: string | null; created_at: string;
+        }>(`SELECT text, sender_type, metadata_json, created_at FROM chat_visible_messages
+          WHERE session_id=? AND is_me=1 AND status<>'failed'
+          AND id>(SELECT reply_cursor FROM conversation_turn_state WHERE session_id=?) ORDER BY id DESC`, [sessionId, sessionId]);
+        const latest = messages.find(row => isSubstantiveUserMessage({
+          isMe: true, senderType: row.sender_type, text: row.text, metadataJson: row.metadata_json,
+        }));
+        if (latest) await onPendingInput(tx, sessionId, latest.created_at, requestedAt);
+      }
+      return true;
     });
   }
   /** 回收同时取消在途和尚未领取的输入，恢复不授权原生信箱重放旧请求。 */
@@ -115,9 +151,16 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
     );
   }
 
-  async suspendDirectReplyForBlockInTransaction(transaction: DatabaseTransactionExecutor, sessionId: string): Promise<void> {
-    await this.cancelCurrentTurnInTransaction(transaction, sessionId, 'direct_chat_blocked');
-    await this.setReplyRequestedInTransaction(transaction, sessionId, false);
+  /** 解除只撤销旧关系回应，不打断仍有资格的日程。 */
+  async invalidateForBlockChangeInTransaction(
+    transaction: DatabaseTransactionExecutor, sessionId: string, blocked: boolean,
+  ): Promise<boolean> {
+    if (blocked) {
+      await this.cancelCurrentTurnInTransaction(transaction, sessionId, 'direct_chat_blocked');
+      await this.setReplyRequestedInTransaction(transaction, sessionId, false);
+      return true;
+    }
+    return await this.supersedeOwnerInTransaction(transaction, sessionId, isDirectBlockReactionRun) !== null;
   }
 
   /** 在同一写事务撤销执行与宿主请求，迟到 claim／提交都只能观察取消终态。 */
@@ -183,38 +226,47 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
     });
   }
 
-  claimAutonomousIfIdle(sessionId: string, runId: string): Promise<ConversationTurnRun | null> {
+  claimAutonomousIfIdle(sessionId: string, runId: string, includePendingInput = false): Promise<ConversationTurnRun | null> {
     return databaseCoordinator.transaction(
       { name: 'chat.claim-autonomous-turn', feature: 'chat', priority: 'runtime' },
       async transaction => {
         if (!await isAssistantConversationAvailable(transaction, sessionId)) return null;
         await this.ensureTurnStateRowInTransaction(transaction, sessionId);
         const state = (await transaction.getFirstAsync<TurnStateRow>(
-          'SELECT reply_cursor, revision, active_run_id FROM conversation_turn_state WHERE session_id = ?', [sessionId],
+          'SELECT reply_cursor, revision, active_run_id, reply_requested, summon_requested FROM conversation_turn_state WHERE session_id = ?', [sessionId],
         ))!;
-        if (state.active_run_id !== null) return null;
-        // T3 已释放执行槽但气泡可能仍在交付；新用户输入也可能尚未被宿主 claim。
+        if (state.active_run_id !== null || state.summon_requested) return null;
+        if (isDirectBlockReactionRun(runId)) {
+          // 同一事务裁决事件新旧与执行权。真实用户输入即使已经回复完，也吸收之前的关系事件。
+          const latest = await transaction.getFirstAsync<{ id: number; actor: string | null }>(`
+            SELECT id, json_extract(metadata_json, '$.blockActor') AS actor FROM messages
+            WHERE session_id = ? AND ((is_me = 1 AND status <> 'failed' AND json_extract(metadata_json, '$.type') IS NOT 'callStatus')
+              OR (sender_type = 'system' AND json_extract(metadata_json, '$.type') = 'directChatBlockChanged'))
+            ORDER BY id DESC LIMIT 1`, [sessionId]);
+          if (latest?.actor !== 'user' || directBlockReactionRunId(latest.id) !== runId
+            || await transaction.getFirstAsync('SELECT 1 FROM conversation_turn_runs WHERE run_id = ?', [runId])) return null;
+        }
+        // T3 已释放执行槽但气泡可能仍在交付。只有具备领取资格的用户回复才预留执行槽。
         const pending = await transaction.getFirstAsync(`SELECT 1 WHERE
           EXISTS (SELECT 1 FROM chat_turn_presentations WHERE session_id = ? AND state = 'open')
-          OR EXISTS (SELECT 1 FROM chat_regeneration_requests WHERE session_id = ?)
-          OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = ? AND m.is_me = 1 AND m.status <> 'failed'
-            AND json_extract(m.metadata_json, '$.type') IS NOT 'callStatus' AND m.id > ?
-            AND NOT EXISTS (SELECT 1 FROM conversation_turn_runs r WHERE r.session_id = m.session_id
-              AND r.kind = 'user_reply' AND r.status IN ('failed', 'cancelled') AND r.input_high_watermark >= m.id))`,
-        [sessionId, sessionId, sessionId, state.reply_cursor]);
+          OR EXISTS (SELECT 1 FROM chat_regeneration_requests WHERE session_id = ?)`, [sessionId, sessionId]);
         if (pending) return null;
+        const latestInputId = state.reply_requested || includePendingInput ? await readLatestUserInputId(transaction, sessionId) : 0;
+        if (state.reply_requested && latestInputId > state.reply_cursor
+          && !await readTerminalRunCoveringInput(transaction, sessionId, latestInputId)) return null;
+        const highWatermark = includePendingInput ? Math.max(state.reply_cursor, latestInputId) : state.reply_cursor;
         const now = new Date().toISOString();
         const revision = state.revision + 1;
         await transaction.runAsync(`INSERT INTO conversation_turn_runs
           (run_id, session_id, kind, reply_cursor_at_claim, input_high_watermark, revision_at_claim, status, created_at)
           VALUES (?, ?, 'autonomous', ?, ?, ?, 'active', ?)`,
-        [runId, sessionId, state.reply_cursor, state.reply_cursor, revision, now]);
+        [runId, sessionId, state.reply_cursor, highWatermark, revision, now]);
         const claimed = await transaction.runAsync(`UPDATE conversation_turn_state SET active_run_id = ?,
           active_run_kind = 'autonomous', revision = revision + 1, updated_at = ?
           WHERE session_id = ? AND active_run_id IS NULL AND revision = ?`, [runId, now, sessionId, state.revision]);
         if (claimed.changes !== 1) throw new ConversationTurnInvariantError('自主执行 claim 失去会话所有权');
         return { runId, sessionId, kind: 'autonomous', replyCursorAtClaim: state.reply_cursor,
-          inputHighWatermark: state.reply_cursor, revisionAtClaim: revision, status: 'active',
+          inputHighWatermark: highWatermark, revisionAtClaim: revision, status: 'active',
           terminalReason: null, createdAt: now, terminalAt: null };
       },
     );
@@ -489,11 +541,17 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
   ): Promise<string | null> {
     await interruptTurnPresentationsInTransaction(transaction, sessionId, 'new_input');
     await transaction.runAsync('DELETE FROM chat_regeneration_requests WHERE session_id = ?', [sessionId]);
+    return this.supersedeOwnerInTransaction(transaction, sessionId);
+  }
+
+  private async supersedeOwnerInTransaction(
+    transaction: DatabaseTransactionExecutor, sessionId: string, matches?: (runId: string) => boolean,
+  ): Promise<string | null> {
     const state = await transaction.getFirstAsync<Pick<TurnStateRow, 'active_run_id'>>(
       `SELECT active_run_id FROM conversation_turn_state WHERE session_id = ?`,
       [sessionId],
     );
-    if (!state || state.active_run_id === null) {
+    if (!state || state.active_run_id === null || (matches && !matches(state.active_run_id))) {
       return null;
     }
     const now = new Date().toISOString();
@@ -615,14 +673,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
     const runKind: ConversationTurnKind = source ? 'regenerate' : state.summon_requested ? 'summon' : kind;
     if (!source && state.reply_requested === 0) return null;
     // 高水位只统计 canonical 用户消息；通话状态虽标记为用户方向，但不属于 user_reply 输入。
-    const highWatermarkRow = await transaction.getFirstAsync<{ hw: number | null }>(
-      `SELECT MAX(id) AS hw FROM messages
-       WHERE session_id = ?
-         AND is_me = 1 AND status <> 'failed'
-         AND json_extract(metadata_json, '$.type') IS NOT 'callStatus'`,
-      [sessionId],
-    );
-    const latestInputId = highWatermarkRow?.hw ?? 0;
+    const latestInputId = await readLatestUserInputId(transaction, sessionId);
     const highWatermark = source ? source.input_high_watermark
       : runKind === 'summon' ? Math.max(state.reply_cursor, latestInputId) : latestInputId;
     if (!source && runKind !== 'summon' && highWatermark <= state.reply_cursor) {
@@ -633,12 +684,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
     }
     // 宿主请求可能排队到上一轮失败之后才执行；终态资格必须与 claim 原子裁决，
     // 不能只依赖恢复扫描时的读取，否则同一输入会再次请求模型。
-    if (!source && runKind !== 'summon' && await transaction.getFirstAsync(
-      `SELECT 1 FROM conversation_turn_runs
-       WHERE session_id = ? AND kind IN ('user_reply', 'summon') AND status IN ('failed', 'cancelled')
-         AND input_high_watermark >= ? LIMIT 1`,
-      [sessionId, highWatermark],
-    )) {
+    if (!source && runKind !== 'summon' && await readTerminalRunCoveringInput(transaction, sessionId, highWatermark)) {
       return null;
     }
 
@@ -716,24 +762,9 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
     };
   }
 
-  async listOpenToolPackageIds(sessionId: string, assistantId: string): Promise<string[]> {
-    return databaseCoordinator.read(
-      { name: 'chat.open-tool-packages', feature: 'chat', priority: 'interactive' },
-      async (executor) => {
-        const rows = await executor.getAllAsync<{ package_id: string }>(
-          `SELECT package_id FROM chat_tool_package_exposure
-           WHERE session_id = ? AND assistant_id = ? ORDER BY package_id`,
-          [sessionId, assistantId],
-        );
-        return rows.map((row) => row.package_id);
-      },
-    );
-  }
-
   async commitTurn(
     run: ConversationTurnRun,
     items: ConversationTurnCommitItem[],
-    toolPackages: ConversationToolPackageCommit,
     execution?: ConversationTurnExecutionLimit,
   ): Promise<ConversationTurnCommitResult> {
     if (items.length === 0) {
@@ -744,6 +775,8 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
       async (transaction) => {
         if (execution?.canCommit && !await execution.canCommit(transaction)) return { outcome: 'fence_failed' };
         const now = new Date().toISOString();
+        const hasAssistantReply = items.some(({ message }) => message.senderType === 'assistant');
+        const replyCursor = run.kind === 'autonomous' && !hasAssistantReply ? run.replyCursorAtClaim : run.inputHighWatermark;
         // fence 先行：此时事务尚未写入任何事实，失败即原样提交（零变更）。
         const fence = await transaction.runAsync(
           `UPDATE conversation_turn_state
@@ -755,7 +788,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
              AND active_run_id = ?
              AND NOT EXISTS (SELECT 1 FROM chat_turn_presentations p WHERE p.run_id = ? AND p.state = 'interrupted')`,
           [
-            run.inputHighWatermark,
+            replyCursor,
             now,
             run.sessionId,
             run.replyCursorAtClaim,
@@ -771,7 +804,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
         if (execution?.deadlineAt !== undefined && performance.now() >= execution.deadlineAt) throw new Error('execution_host_timeout');
         if (execution?.signal?.aborted) throw new Error('execution_host_stopped');
 
-        const hasAssistantReply = items.some(({ message }) => message.senderType === 'assistant');
+        if (hasAssistantReply) await execution?.onPrivateReply?.(transaction, run.sessionId, now);
         const declined = !hasAssistantReply && items.some(({ message }) =>
           message.senderType === 'system' && parseMessageMetadata(message)?.phase === 'replyDeclined');
         const replacement = run.regenerationSourceRunId && (hasAssistantReply || declined)
@@ -781,25 +814,6 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
         if (replacement) {
           await saveReplyVersion(transaction, replacement.setId, run.runId, inserted);
           if (declined) await refreshPreviewAfterSilentReplacement(transaction, run.sessionId);
-        }
-
-        if (inserted.some((message) => message.senderType === 'assistant')) {
-          // 开关与正式回复共用 T3 fence；按执行顺序应用，同包的最后一次决定生效。
-          const scope = [run.sessionId, toolPackages.assistantId];
-          for (const { packageId, action } of toolPackages.changes) {
-            if (action === 'open') {
-              await transaction.runAsync(
-                `INSERT INTO chat_tool_package_exposure (session_id, assistant_id, package_id)
-                 VALUES (?, ?, ?) ON CONFLICT(session_id, assistant_id, package_id) DO NOTHING`,
-                [...scope, packageId],
-              );
-            } else {
-              await transaction.runAsync(
-                `DELETE FROM chat_tool_package_exposure WHERE session_id = ? AND assistant_id = ? AND package_id = ?`,
-                [...scope, packageId],
-              );
-            }
-          }
         }
 
         const terminal = await transaction.runAsync(
@@ -812,6 +826,15 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
           WHERE run_id = ? AND state = 'open'`, [now, now, run.runId]);
         // 首个新气泡随版本替换同一事务发布，后续分段继续按原节奏到达。
         await bindRunDisplayItemsInTransaction(transaction, run.runId, inserted, replacement ? 'first_assistant' : 'process');
+        // 仅全量 T3 提交后清理本轮未进入提交集合的未绑定残片；过滤 null 避免 SQL NOT IN 三值逻辑失效。
+        const committedIdentities = inserted.flatMap(message => message.clientMessageId ? [message.clientMessageId] : []);
+        if (committedIdentities.length > 0) {
+          await transaction.runAsync(`DELETE FROM chat_turn_display_items
+            WHERE run_id = ? AND message_id IS NULL AND identity NOT IN (SELECT value FROM json_each(?))`,
+          [run.runId, JSON.stringify(committedIdentities)]);
+        } else {
+          await transaction.runAsync('DELETE FROM chat_turn_display_items WHERE run_id = ? AND message_id IS NULL', [run.runId]);
+        }
         await completeTurnPresentationInTransaction(transaction, run.runId);
         if (terminal.changes !== 1) {
           throw new ConversationTurnInvariantError(
@@ -846,7 +869,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
       if (execution?.deadlineAt !== undefined && performance.now() >= execution.deadlineAt) throw new Error('execution_host_timeout');
       if (execution?.signal?.aborted) throw new Error('execution_host_stopped');
       const messages = await commitRunItemsInTransaction(transaction, run, [item], false);
-      // 图片／表情没有流式尾部：消息引用与完整可见版本同事务提交，取消不能撤销已发出的图片。
+      // 媒体没有流式尾部：消息引用与完整可见版本同事务提交，取消不能撤销已发出的媒体。
       await bindRunDisplayItemsInTransaction(transaction, run.runId, messages, 'all');
       return { outcome: 'committed', messages, messageIds: messages.map(message => message.id) };
     });
@@ -856,7 +879,8 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
     run: ConversationTurnRun,
     status: ConversationTurnTerminalStatus,
     reason: string,
-  ): Promise<void> {
+    options?: ConversationTurnRevokeOptions,
+  ): Promise<ChatMessage | null> {
     return databaseCoordinator.transaction(
       { name: 'chat.revoke-turn', feature: 'chat', priority: 'interactive' },
       async (transaction) => {
@@ -883,6 +907,22 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
             `revoke：run ${run.runId} 所有权已撤销但 run 行非 active（影响 ${terminal.changes} 行）`,
           );
         }
+        // 仅在本次 T4 真正撤销会话所有权时同事务落超时错误气泡，
+        // 避免已提交或已换代的旧回合迟到写入错误消息。
+        if (revoked.changes === 1 && options?.timeoutError) {
+          const payload = buildErrorMessagePayload(run.sessionId, EXECUTION_TIMEOUT_ERROR_MESSAGE, {
+            agentId: options.timeoutError.agentId,
+            displayName: options.timeoutError.displayName,
+            runtimeContext: {
+              triggerSource: 'chat',
+              triggerReason: run.kind === 'summon' ? 'user_summon' : 'user_message',
+              correlationId: options.timeoutError.correlationId ?? run.runId,
+              replyRunId: run.runId,
+            },
+          });
+          return messageRepository.commitMessageInTransaction(transaction, payload);
+        }
+        return null;
       },
     );
   }
@@ -894,15 +934,7 @@ export class ConversationTurnRepository implements IConversationTurnRepository {
     return databaseCoordinator.read(
       { name: 'chat.find-terminal-run-covering', feature: 'chat', priority: 'runtime' },
       async (db) => {
-        const row = await db.getFirstAsync<TurnRunRow>(
-          `SELECT * FROM conversation_turn_runs
-           WHERE session_id = ?
-             AND kind IN ('user_reply', 'summon') AND status IN ('failed', 'cancelled')
-             AND input_high_watermark >= ?
-           ORDER BY input_high_watermark DESC
-           LIMIT 1`,
-          [sessionId, highWatermark],
-        );
+        const row = await readTerminalRunCoveringInput(db, sessionId, highWatermark);
         return row ? mapRowToRun(row) : null;
       },
     );

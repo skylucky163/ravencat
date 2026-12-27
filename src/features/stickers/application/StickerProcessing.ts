@@ -15,7 +15,7 @@ export async function getStickerProcessingProgress(): Promise<StickerProcessingP
   ]);
   const embeddingPublished = embeddingContext !== null && control.publishedModelId === embeddingContext.modelConfigId
     && control.publishedModelUpdatedAt === embeddingContext.modelConfigUpdatedAt;
-  const embeddingActivity = getStickerEmbeddingActivity();
+  const embeddingActivity = config.vectorizationEnabled ? getStickerEmbeddingActivity() : null;
   const embeddingCanBackfill = embeddingPublished || rows.some(row => row.hasEmbedding);
   const activeIds = new Set(embeddingActivity?.stickerIds);
   const items = rows.map(row => {
@@ -31,5 +31,7 @@ export async function getStickerProcessingProgress(): Promise<StickerProcessingP
     return { ...row, vectorStatus };
   });
   return { items, recognitionModel: recognition, embeddingModel: embedding,
-    embeddingPublished, embeddingCanBackfill, automaticRecognitionEnabled: config.automaticRecognitionEnabled, embeddingActivity };
+    embeddingPublished, embeddingCanBackfill,
+    recognitionEnabled: config.recognitionEnabled, vectorizationEnabled: config.vectorizationEnabled,
+    embeddingActivity };
 }

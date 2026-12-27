@@ -234,7 +234,7 @@ async function deliverFloatingMessage(params: {
         clientMessageId: params.correlationId,
         attachments: params.attachment ? [params.attachment] : [],
       },
-      aiConfig: buildCompanionAIRequestConfig(params.target.ai),
+      aiConfig: await buildCompanionAIRequestConfig(params.target.ai),
       correlationId: params.correlationId,
       replyCallbacks: {
         onFinalReply: settleAfterPreview,

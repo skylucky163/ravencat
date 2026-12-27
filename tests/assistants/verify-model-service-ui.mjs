@@ -142,10 +142,21 @@ const group = { id: 'group', name: '中转站', baseUrl: keyA.baseUrl, authType:
   let screen; await act(async () => { screen = renderer.create(React.createElement(Host)); });
   await act(async () => button(screen, '中转站 · 语音').props.onPress());
   assert.equal(screen.root.findByType('Sheet').props.title, '选择模型连接');
+  const searchInput = () => screen.root.findByType('Sheet').findByType('InputField');
   const groupButtons = () => screen.root.findAllByType('Pressable').filter(node => node.props.accessibilityState?.expanded !== undefined);
   const keyRows = () => screen.root.findAllByType('Pressable').filter(node => node.props.accessibilityRole === 'radio');
+  assert.equal(searchInput().props.value, '');
   assert.deepEqual(groupButtons().map(node => node.props.accessibilityState.expanded), [false,false], '已有连接入口统一默认收起所有分组');
   assert.equal(keyRows().length, 0);
+  await act(async () => searchInput().props.onChangeText('备用'));
+  assert.deepEqual(groupButtons().map(node => node.props.accessibilityLabel), [`备用连接，${backup.baseUrl}`], '按服务名称关键词筛选分组');
+  await act(async () => searchInput().props.onChangeText('不存在的服务'));
+  assert.equal(groupButtons().length, 0);
+  assert.ok(screen.root.findAllByType('Text').some(node => String(node.props.children).includes('没有匹配的服务')));
+  await act(async () => searchInput().props.onChangeText('  RELAY.INVALID  '));
+  assert.deepEqual(groupButtons().map(node => node.props.accessibilityLabel), [`中转站，${group.baseUrl}`], '按 Base URL 关键词忽略大小写和首尾空白筛选分组');
+  await act(async () => searchInput().props.onChangeText(''));
+  assert.equal(groupButtons().length, 2);
   await act(async () => groupButtons()[0].props.onPress());
   const text = screen.root.findAllByType('Text').map(node => node.props.children).join(' ');
   assert.ok(text.includes('中转站') && text.includes(keyA.baseUrl) && text.includes('识图'));
@@ -154,11 +165,15 @@ const group = { id: 'group', name: '中转站', baseUrl: keyA.baseUrl, authType:
   assert.equal(keyRows().length, 3); assert.equal(picked.length, 0, '展开分组不选择连接');
   await act(async () => groupButtons()[1].props.onPress());
   assert.equal(keyRows().length, 2, '收起分组隐藏它的 Key');
+  await act(async () => searchInput().props.onChangeText('relay.invalid'));
   const options = keyRows();
   assert.equal(options[0].props.accessibilityState.checked, true);
   await act(async () => options[1].props.onPress());
   assert.equal(picked[0].id, keyB.id); assert.equal(picked[0].apiKey, 'fresh-private-key', '选择时读取该 Key 的当前连接');
   assert.ok(button(screen, '中转站 · 识图'));
+  await act(async () => button(screen, '中转站 · 识图').props.onPress());
+  assert.equal(searchInput().props.value, '', '再次打开弹窗时清空上次搜索词');
+  assert.equal(groupButtons().length, 2);
   await act(async () => screen.unmount());
 }
 {
@@ -228,9 +243,14 @@ const group = { id: 'group', name: '中转站', baseUrl: keyA.baseUrl, authType:
   await act(async () => screen.unmount());
 }
 {
+  const speechQueries = [];
   const speech = {
     ...load('src/features/speech/application/SpeechProviderCatalog.ts'),
-    listSpeechProviderOptions: async () => ({ models: [], voices: [] }),
+    listSpeechProviderOptions: async configuration => {
+      speechQueries.push(configuration);
+      if (speechQueries.length > 1) throw new Error('模型目录不可用');
+      return { models: [{ value: 'listed-tts', label: '目录模型' }], voices: [] };
+    },
     SpeechConfigurationTest: 'SpeechConfigurationTest',
   };
   const Form = load('src/features/assistants/presentation/auxiliaryModels/SpeechModelEditScreen.tsx', {
@@ -244,6 +264,9 @@ const group = { id: 'group', name: '中转站', baseUrl: keyA.baseUrl, authType:
   let screen;
   const input = label => fields(screen).find(node => node.props.label === label);
   const dropdown = label => screen.root.findAllByType('DropdownField').find(node => node.props.label === label);
+  const model = () => screen.root.findByType('ModelPickerField');
+  const picker = () => screen.root.findByType('ModelPickerModal');
+  const getTestConfig = () => screen.root.findByType('SpeechConfigurationTest').props.getConfiguration();
   await act(async () => { screen = renderer.create(React.createElement(Form, { ...props, kind: 'tts' })); });
   assert.equal(input('API 地址').props.editable, false, '官方地址展示为只读字段');
   assert.equal(input('API 地址').props.value, 'https://api.minimax.cn/v1');
@@ -255,6 +278,17 @@ const group = { id: 'group', name: '中转站', baseUrl: keyA.baseUrl, authType:
   await act(async () => input('API 地址').props.onChangeText('https://custom.invalid/v1'));
   assert.equal(input('API 地址').props.value, 'https://custom.invalid/v1');
   assert.equal(screen.root.findAllByType('ServiceConnectionPicker').length, 1, '自定义兼容 TTS 保留已有服务入口');
+  await act(async () => { input('API Key').props.onChangeText('tts-key'); model().props.onChangeText('manual-tts'); });
+  await act(async () => model().props.onPress());
+  assert.equal(speechQueries[0].baseURL, 'https://custom.invalid/v1');
+  assert.deepEqual(picker().props.models, [{ id: 'listed-tts', name: '目录模型' }]);
+  assert.equal(model().props.value, 'manual-tts');
+  await act(async () => picker().props.onSelect('listed-tts'));
+  assert.equal(model().props.value, 'listed-tts');
+  await act(async () => { model().props.onPress(); await picker().props.onRefresh(); });
+  assert.equal(picker().props.error, '模型目录不可用');
+  await act(async () => { picker().props.onClose(); model().props.onChangeText(' manual-tts '); });
+  await act(async () => assert.equal(getTestConfig().model, 'manual-tts', '模型未出现在目录也可用草稿直接试听'));
   await act(async () => screen.unmount());
   await act(async () => { screen = renderer.create(React.createElement(Form, { ...props, kind: 'stt' })); });
   assert.equal(input('API 地址').props.editable, false);
@@ -264,10 +298,13 @@ const group = { id: 'group', name: '中转站', baseUrl: keyA.baseUrl, authType:
   assert.equal(input('API 地址').props.value, 'wss://workspace-a.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference');
   await act(async () => dropdown('地域').props.onChange('singapore'));
   assert.equal(input('API 地址').props.value, 'wss://workspace-a.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/inference');
+  await act(async () => { input('API Key').props.onChangeText('asr-key'); model().props.onChangeText(' manual-realtime '); });
+  await act(async () => assert.equal(getTestConfig().model, 'manual-realtime', '实时识别使用手填的草稿模型'));
   await act(async () => dropdown('提供方').props.onChange('volcengineRealtimeAsr'));
   assert.equal(input('API 地址').props.value, 'wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async');
   assert.equal(input('语音服务 API Key').props.placeholder, '填写语音控制台的 API Key');
   assert.equal(input('语音服务 API Key').props.rightAccessory, undefined);
+  assert.equal(model().props.onChangeText, undefined, '火山资源规格使用固定选项');
   await act(async () => screen.unmount());
 }
 {
@@ -291,14 +328,51 @@ const group = { id: 'group', name: '中转站', baseUrl: keyA.baseUrl, authType:
   await act(async () => screen.unmount());
 }
 {
+  const changes = [];
+  let policy, screen;
+  const usePolicy = load('src/features/assistants/presentation/management/AIModelSettings/useThinkingPolicy.ts', {
+    '../../../AIAssistantManagement': { updateAssistantThinkingPolicy: async (id, target, change) => changes.push({ id, target, change }) },
+    '../../../ModelServices': { getServiceThinkingPolicy: async (_url, key) => key === keyB.apiKey ? { format: 'none' } : undefined },
+  }).default;
+  const target = { serviceConfigId: keyA.id, model: 'shared', apiBaseUrl: keyA.baseUrl, apiKey: keyA.apiKey };
+  function PolicyHost({ saved, declared, keyDraft }) {
+    policy = usePolicy({ aiAssistant: { id: 'role', ...target, thinkingPolicy: { supportedParameters: saved } },
+      form: { ...target, selectedModel: target.model, apiKey: keyDraft ?? keyA.apiKey },
+      selection: { selectedInfo: { supportedParameters: declared } } });
+    return null;
+  }
+  const old = ['thinking'];
+  await act(async () => { screen = renderer.create(React.createElement(PolicyHost, { saved: old, declared: old })); });
+  const next = ['enable_thinking'];
+  await act(async () => screen.update(React.createElement(PolicyHost, { saved: next, declared: old })));
+  assert.equal(changes.length, 0, '其他页面刷新后，当前页面不能用旧列表写回');
+  assert.deepEqual(policy.thinkingPolicy.supportedParameters, next);
+  const refresh = [];
+  await act(async () => screen.update(React.createElement(PolicyHost, { saved: next, declared: refresh })));
+  assert.deepEqual(changes, [{ id: 'role', target, change: { supportedParameters: [] } }]);
+  await act(async () => policy.setThinkingFormat(null));
+  assert.deepEqual(changes[1].change, { format: null });
+  await act(async () => screen.update(React.createElement(PolicyHost, { saved: next, keyDraft: keyB.apiKey })));
+  assert.equal(policy.policyReady, false);
+  assert.equal(policy.policyBusy, false);
+  assert.deepEqual(policy.thinkingPolicy, { format: 'none' });
+  await act(async () => screen.unmount());
+}
+{
   const requests = [], addDialogs = [];
+  const modelTests = [], created = [];
   const modelService = {
     fetchModelsWithConfig: input => new Promise(resolve => { requests.push({ ...input, resolve }); }),
+    runConnectionTestByConfig: async input => { modelTests.push(input); return { success: true }; },
   };
   const useAddAIForm = load('src/features/assistants/presentation/management/useAddAIForm.ts', {
     '@shared/ui': { showAppDialog: dialog => addDialogs.push(dialog) },
     '@shared/prompt': {},
-    '../../AIAssistantManagement': {},
+    '../../AIAssistantManagement': { createAIAssistant: async assistant => created.push(assistant) },
+    '../../ModelServices': { getServiceThinkingPolicy: async (_url, key, model) => {
+      if (model === 'unreadable') throw new Error('private-fixture');
+      return key === keyB.apiKey && model === 'b-model' ? { format: 'thinking' } : undefined;
+    } },
     '../../application/AIModelService': modelService,
     '../../../application/AIModelService': modelService,
   }).default;
@@ -318,7 +392,7 @@ const group = { id: 'group', name: '中转站', baseUrl: keyA.baseUrl, authType:
   async function completeFetch(job, result) {
     await act(async () => { job.request.resolve(result); await job.pending; });
   }
-  const modelA = { id: 'a-model', name: 'A' }, modelB = { id: 'b-model', name: 'B' };
+  const modelA = { id: 'a-model', name: 'A' }, modelB = { id: 'b-model', name: 'B', supportedParameters: ['reasoning'] };
   const empty = { models: [], errorInfo: null };
   const failed = { models: [], errorInfo: { title: '模型查询失败', message: '接口不可用' } };
 
@@ -337,12 +411,34 @@ const group = { id: 'group', name: '中转站', baseUrl: keyA.baseUrl, authType:
   assert.equal(form.isLoadingModels, false);
   await act(async () => form.handleSelectModel(modelB.id));
   assert.equal(form.selectedModel, modelB.id);
+  await act(async () => form.handleTestConnection());
+  assert.deepEqual(modelTests[0].requestOptions.thinkingPolicy, { format: 'thinking', supportedParameters: ['reasoning'] });
+  await act(async () => form.setName('测试角色'));
+  await act(async () => form.handleSave());
+  assert.deepEqual(created[0].thinkingPolicy, { supportedParameters: ['reasoning'] }, '创建时由仓储合并已有格式');
+  assert.equal(created[0].thinkingMode, modelTests[0].requestOptions.thinkingMode);
 
   await completeFetch(await startFetch(), empty);
   assert.equal(form.showModelPicker, false);
   assert.equal(addDialogs.at(-1).title, '未获取到模型');
   await completeFetch(await startFetch(), failed);
   assert.equal(addDialogs.at(-1).message, failed.errorInfo.message);
+  await act(async () => form.handleModelChange(' manual-assistant '));
+  await act(async () => form.handleTestConnection());
+  assert.equal(modelTests[1].selectedModel, 'manual-assistant');
+  assert.equal(modelTests[1].requestOptions.thinkingPolicy, undefined);
+  assert.equal(form.testResult, 'success');
+  await act(async () => form.handleModelChange('unreadable'));
+  await act(async () => form.handleTestConnection());
+  assert.equal(form.testResult, 'error');
+  assert.equal(modelTests.length, 2, '读取失败不按默认参数发送');
+  assert.doesNotMatch(addDialogs.at(-1).message, /private-fixture/);
+  await act(async () => form.handleModelChange(' manual-assistant '));
+  await act(async () => form.handleTestConnection());
+  assert.equal(form.testResult, 'success');
+  await act(async () => form.handleApiKeyChange('other-key'));
+  assert.equal(form.selectedModel, ' manual-assistant ');
+  assert.equal(form.testResult, null);
 
   const exiting = await startFetch();
   await act(async () => screen.unmount());
@@ -355,5 +451,30 @@ const group = { id: 'group', name: '中转站', baseUrl: keyA.baseUrl, authType:
   await act(async () => nextScreen.unmount());
   await completeFetch(exitingEmpty, empty);
   assert.equal(addDialogs.length, dialogCount, '卸载后返回的空列表不应弹到其他页面');
+}
+{
+  const requests = [];
+  const errorMapping = { redactAIErrorMessage: message => message };
+  const modelDiscovery = load('src/platform/ai/modelDiscovery.ts', { './errorMapping': errorMapping });
+  const catalog = load('src/features/speech/application/SpeechProviderCatalog.ts');
+  const speechOptions = load('src/features/speech/infrastructure/SpeechProviderOptions.ts', {
+    '../application/SpeechProviderCatalog': catalog, '@platform/ai': modelDiscovery,
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, options });
+    return Response.json({ data: [{ id: 'listed-model' }] });
+  };
+  try {
+    await modelDiscovery.fetchModelList('https://custom.invalid/images-api/', 'fixture', { useConfiguredBaseURL: true });
+    assert.equal(requests[0].url, 'https://custom.invalid/images-api/models');
+    const signal = new AbortController().signal;
+    const options = await speechOptions.listSpeechProviderOptions({ baseURL: 'https://custom.invalid', apiKey: 'fixture',
+      model: '', metadataJson: '{"provider":"openaiCompatible"}' }, signal);
+    assert.deepEqual(options, { models: [{ value: 'listed-model', label: 'listed-model' }], voices: [] });
+    assert.equal(requests[1].url, 'https://custom.invalid/v1/models');
+    assert.equal(requests[1].options.headers.Authorization, 'Bearer fixture');
+    assert.equal(requests[1].options.signal, signal);
+  } finally { globalThis.fetch = originalFetch; }
 }
 console.log('模型连接 UI：多 Key、连接分组、地址筛选、官方只读地址、站点与业务空间联动、ASR 凭据入口及迟到型号查询隔离验证通过');

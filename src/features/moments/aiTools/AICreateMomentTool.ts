@@ -24,7 +24,7 @@ interface AICreateMomentResult {
 
 export const definition = {
   name: 'aiCreateMoment',
-  description: '发布一条时刻（朋友圈），可附带已有图片。',
+  description: '发一条时刻，可以配上已有的图片。',
   parameters: {
     type: 'object' as const,
     properties: {

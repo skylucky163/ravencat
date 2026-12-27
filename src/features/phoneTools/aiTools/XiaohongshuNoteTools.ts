@@ -42,38 +42,38 @@ function textField(maxLength: number, description: string): ToolDefinition['para
 }
 
 export const XiaohongshuGetPageTool = stepTool('xiaohongshu_get_page',
-  '只读确认当前前台包名、小红书页面类型、键盘状态、输入字段摘要及可执行步骤。随时可调用；窗口不可靠与页面不匹配分别报告。', noArgs, () => ({ operation: 'get_page' }));
+  '先看一眼小红书现在停在哪个页面、键盘有没有收起、现在能做哪一步。不确定自己在哪一步时随时可以看。', noArgs, () => ({ operation: 'get_page' }));
 export const XiaohongshuEnterPublishingTool = stepTool('xiaohongshu_enter_publishing',
-  '从小红书主页面点击发布入口，只停在从相册选择/写文字的创作菜单，返回实际页面。适配部分机型与版本。', noArgs, () => ({ operation: 'enter_publishing' }));
+  '在小红书首页点进发布入口，停在选相册还是写文字的菜单这一步，并告诉你实际到了哪个页面。', noArgs, () => ({ operation: 'enter_publishing' }));
 export const XiaohongshuOpenTextEntryTool = stepTool('xiaohongshu_open_text_entry',
-  '在创作菜单选择写文字，停在写想法/写长文分叉页，返回实际页面。下一步应调用 start_text_note 走文字卡片路线。', noArgs, () => ({ operation: 'open_text_entry' }));
+  '在创作菜单里选写文字，停在写想法还是写长文的选择页。下一步用 start_text_note 走文字卡片。', noArgs, () => ({ operation: 'open_text_entry' }));
 export const XiaohongshuStartTextNoteTool = stepTool('xiaohongshu_start_text_note',
-  '在写想法/写长文分叉页选择写想法，进入文字卡片输入页。返回当前页面。', noArgs, () => ({ operation: 'start_text_note' }));
+  '在选择页里选写想法，进入文字卡片的输入页。', noArgs, () => ({ operation: 'start_text_note' }));
 export const XiaohongshuSetCardTextTool = stepTool<{ text: string }>('xiaohongshu_set_card_text',
-  '在写想法的文字卡片输入页整体设置卡片文字，保留换行；确认文字后返回页面。可重新设置。', textField(300, '卡片文字'), args => ({ operation: 'set_card_text', text: args.text }));
+  '把文字卡片上的内容整体写进去，换行会保留；写完会告诉你现在的页面，想重写可以再写一次。', textField(300, '卡片文字'), args => ({ operation: 'set_card_text', text: args.text }));
 export const XiaohongshuSetTitleTool = stepTool<{ text: string }>('xiaohongshu_set_title',
-  '在笔记编辑页整体设置标题，确认后返回当前页面。可重新设置。', textField(20, '笔记标题'), args => ({ operation: 'set_title', text: args.text }));
+  '写笔记标题；想重写可以再写一次。', textField(20, '笔记标题'), args => ({ operation: 'set_title', text: args.text }));
 export const XiaohongshuSetBodyTool = stepTool<{ text: string }>('xiaohongshu_set_body',
-  '在笔记编辑页整体替换正文，确认后返回当前页面。应先写正文再加话题；重新写正文会清掉原有话题格式，需要重新添加话题。', textField(500, '笔记正文，话题通过单独工具逐个添加'), args => ({ operation: 'set_body', text: args.text }));
+  '写笔记正文。先写正文再加话题；重写正文会把已经加好的话题格式冲掉，需要重新加一遍。', textField(500, '笔记正文，话题通过单独工具逐个添加'), args => ({ operation: 'set_body', text: args.text }));
 export const XiaohongshuAddTopicTool = stepTool<{ tag: string }>('xiaohongshu_add_topic',
-  '在笔记编辑页只添加一个精确话题，返回本次结果和当前页面。会覆盖系统剪贴板，不保存或恢复原内容。',
+  '给笔记加一个话题，一次只能加一个。加话题会占用系统剪贴板，里面原来的内容不会保留。',
   { type: 'object', properties: { tag: { type: 'string', minLength: 1, maxLength: 20, pattern: '^[^\\s#]+$', description: '单个话题名称，不含 # 或空白，保留大小写' } }, required: ['tag'], additionalProperties: false },
   args => ({ operation: 'add_topic', tag: args.tag }));
 export const XiaohongshuSelectStyleTool = stepTool<{ slot: number }>('xiaohongshu_select_style',
-  '在文字卡片样式预览页选择当前可见的前五个样式槽位之一，返回确认结果；名称可能变化。已选中时不重复点击换搭配。',
+  '在样式预览页从看得见的前五个样式里挑一个。已经选好就不要再点一遍换掉它。',
   { type: 'object', properties: { slot: { type: 'integer', minimum: 1, maximum: 5 } }, required: ['slot'], additionalProperties: false },
   args => ({ operation: 'select_style', slot: args.slot }));
 export const XiaohongshuSetVisibilityTool = stepTool<{ visibility: 'public' | 'private' }>('xiaohongshu_set_visibility',
-  '在笔记编辑页设置公开可见或仅自己可见，确认后返回当前页面，不发布。可重新设置。',
+  '设置这条笔记是公开还是仅自己可见。这一步不会发布出去；想改可以再设一次。',
   { type: 'object', properties: { visibility: { type: 'string', enum: ['public', 'private'] } }, required: ['visibility'], additionalProperties: false },
   args => ({ operation: 'set_visibility', visibility: args.visibility }));
 export const XiaohongshuNextTool = stepTool('xiaohongshu_next',
-  '仅在卡片输入或样式预览页点击一次下一步，返回实际到达的页面；应用可能跳过预览直接进入笔记编辑，必须依据返回页面选择下一步，不重复补点。', noArgs, () => ({ operation: 'next' }));
+  '在卡片输入页或样式预览页点一次下一步，并告诉你实际到了哪一页。小红书可能跳过预览直接进编辑页，所以按返回的页面决定下一步，别重复点。', noArgs, () => ({ operation: 'next' }));
 export const XiaohongshuGoBackTool = stepTool('xiaohongshu_go_back',
-  '在小红书创作页面只返回一次，页面未识别时也可显式调用；键盘打开时先收起键盘。返回当前页面。', noArgs, () => ({ operation: 'back' }));
+  '在小红书里往回退一步。键盘开着会先收起键盘。', noArgs, () => ({ operation: 'back' }));
 export const XiaohongshuPreparePublishTool = stepTool('xiaohongshu_prepare_publish',
-  '在键盘收起的待发布页只读核对笔记并取得十分钟内有效的一次性 draft_id。修改内容或返回后需要重新取得凭据。', noArgs, () => ({ operation: 'prepare_publish' }));
+  '发布前最后核对一遍笔记，并拿到一张十分钟内有效的一次性凭据。内容改了或者往回退过，就要重新拿一次。', noArgs, () => ({ operation: 'prepare_publish' }));
 export const XiaohongshuPublishPreparedNoteTool = stepTool<{ draft_id: string }>('xiaohongshu_publish_prepared_note',
-  '消费本 AI 的一次性 draft_id，只尝试一次发布。结果不确定时禁止自动重试或重新准备发布。',
+  '用一次性凭据把笔记发出去，只发一次。结果不确定时不要自动重试，也不要再重新准备发布，先请对方确认结果。',
   { type: 'object', properties: { draft_id: { type: 'string', minLength: 1 } }, required: ['draft_id'], additionalProperties: false },
   args => ({ operation: 'publish', draft_id: args.draft_id }));

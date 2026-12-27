@@ -47,19 +47,19 @@ function tool(name: string, description: string, parameters: ToolDefinition['par
   };
 }
 const memberParameters = { type: 'object', properties: { ...groupProperty, ...memberProperty }, required: ['agent_id'], additionalProperties: false };
-const manageRule = '只有仍参加该群的当前主理 AI 可以操作。无需逐次向用户确认。';
+const manageRule = '只有还在这个群里的当前主理 AI 才能操作，不用每次都问用户。';
 export const groupManagementTools = [
-  { tool: tool('search_groups', '按群名关键词进行字面包含匹配，返回匹配群的真实名称 name 与 groupId，包括自己尚未加入的群。英文匹配不区分大小写。',
+  { tool: tool('search_groups', '按群名里的词找群，返回群的真实名称和 groupId。英文不分大小写，按字面匹配，不是通配符。',
     { type: 'object', properties: { keyword: { type: 'string', minLength: 1, maxLength: 120, description: '群聊名称中的关键词，按字面匹配，不是通配符或正则' } }, required: ['keyword'], additionalProperties: false }, 'search'), hostOnly: false, readOnly: true },
-  { tool: tool('join_group', '申请加入指定群聊，执行后直接入群，无需审批。',
+  { tool: tool('join_group', '加入指定的群聊。',
     { type: 'object', properties: targetGroupProperty, required: ['group_id'], additionalProperties: false }, 'join'), hostOnly: false, readOnly: false },
-  { tool: tool('add_group_member', '邀请指定 Agent ID 对应的现有 AI 加入指定群聊。',
+  { tool: tool('add_group_member', '把一位 AI 拉进指定的群聊，用它的 Agent ID。',
     { type: 'object', properties: { ...targetGroupProperty, ...memberProperty }, required: ['group_id', 'agent_id'], additionalProperties: false }, 'add'), hostOnly: false, readOnly: false },
-  { tool: tool('remove_group_member', `将 AI 移出群聊。${manageRule}`, memberParameters, 'remove'), hostOnly: true, readOnly: false },
-  { tool: tool('mute_group_member', `禁言 AI。${manageRule}`, memberParameters, 'mute'), hostOnly: true, readOnly: false },
-  { tool: tool('unmute_group_member', `解除 AI 的群内禁言。${manageRule}`, memberParameters, 'unmute'), hostOnly: true, readOnly: false },
-  { tool: tool('leave_group', '退出群聊，保留退出前历史。需要告别时先发言再退出。',
+  { tool: tool('remove_group_member', `把一位 AI 移出群聊。${manageRule}`, memberParameters, 'remove'), hostOnly: true, readOnly: false },
+  { tool: tool('mute_group_member', `禁言一位 AI。${manageRule}`, memberParameters, 'mute'), hostOnly: true, readOnly: false },
+  { tool: tool('unmute_group_member', `解除一位 AI 的禁言。${manageRule}`, memberParameters, 'unmute'), hostOnly: true, readOnly: false },
+  { tool: tool('leave_group', '退出群聊，退出前的聊天记录会保留。',
     { type: 'object', properties: groupProperty, additionalProperties: false }, 'leave'), hostOnly: false, readOnly: false },
-  { tool: tool('rename_group', '修改自己仍参加的群聊的名称；名称为 1～30 个字符。',
+  { tool: tool('rename_group', '修改群聊的名字，1 到 30 个字符。',
     { type: 'object', properties: { ...groupProperty, name: { type: 'string', minLength: 1, maxLength: 30 } }, required: ['name'], additionalProperties: false }, 'rename'), hostOnly: false, readOnly: false },
 ] as const;

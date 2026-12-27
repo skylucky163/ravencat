@@ -3,6 +3,7 @@ import { getCompanionRuntimeDependencies } from './CompanionRuntimeDependencies'
 import type {
   ProactiveLifeCalendarQuery, ProactiveLifeCalendarRecord, ProactiveLifeDayQuery,
   ProactiveLifeFutureRecord, ProactiveLifeHistoryRecord, ProactiveLifeRunningRecord,
+  ScheduleTimelineQuery,
 } from '../domain/ProactiveLifeReadRepository';
 
 export type { ProactiveLifeCalendarCursor, ProactiveLifeDayCount, ProactiveLifeDayRange } from '../domain/ProactiveLifeReadRepository';
@@ -16,6 +17,11 @@ export type ProactiveLifeCalendarItem =
 
 export function getProactiveLifeScheduleDetail(input: { scheduleId: string; ownerAIId: string }) {
   return getCompanionRuntimeDependencies().repositories.proactiveLife.getScheduleDetail(input);
+}
+
+export async function listScheduleTimeline(input: ScheduleTimelineQuery) {
+  const page = await getCompanionRuntimeDependencies().repositories.proactiveLife.listTimeline(input);
+  return { ...page, items: await attachEvidence(page.items) };
 }
 
 export async function loadProactiveLifeCalendar(input: ProactiveLifeCalendarQuery) {
@@ -41,7 +47,8 @@ async function attachEvidence(records: ProactiveLifeCalendarRecord[]): Promise<P
     const proof = record.item.runId ? byRunId.get(record.item.runId) : undefined;
     const modelResponded = Boolean(proof?.respondedAt);
     if (record.kind === 'running') return { kind: 'running', item: { ...record.item, modelResponded } };
-    const completionDisposition = record.item.runId === null ? 'unexecuted'
+    const completionDisposition = record.item.completionDisposition === 'cancelled' ? 'cancelled'
+      : record.item.runId === null ? 'unexecuted'
       : proof?.terminalCode === 'COMPLETED' && modelResponded ? 'completed'
       : proof?.terminalCode === 'INTERRUPTED' || record.item.completionDisposition === 'interrupted' ? 'interrupted'
       : proof?.terminalCode ? 'failed' : modelResponded ? 'interrupted' : 'unexecuted';
@@ -50,6 +57,6 @@ async function attachEvidence(records: ProactiveLifeCalendarRecord[]): Promise<P
 }
 
 function assertQuery(input: ProactiveLifeDayQuery) {
-  if (!input.ownerAIId || !Number.isFinite(Date.parse(input.now))) throw new Error('日历查询缺少主理 AI 或有效时间');
+  if (!input.ownerAIId || !Number.isFinite(Date.parse(input.now))) throw new Error('日历查询缺少日程所属 AI 或有效时间');
   if (!Number.isSafeInteger(input.limit) || input.limit < 1) throw new Error('日历读取数量必须为正整数');
 }

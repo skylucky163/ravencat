@@ -1,8 +1,10 @@
+import type { AgentToolExecutionContext } from '@shared/aiTools';
+import type { DatabaseTransactionExecutor } from '@platform/persistence';
 import { randomUUID } from 'expo-crypto';
 import { getAIAssistantById, listAIAssistantSummaries } from '@features/assistants';
 import { postApplicationExecution } from '@platform/device';
 import {
-  MAIL_BODY_LIMIT, MAIL_REPLY_MAX_DELAY_MS, MAIL_REPLY_MIN_DELAY_MS, MAIL_REPLY_TIMEOUT_MS, MAIL_SUBJECT_LIMIT,
+  MAIL_BODY_LIMIT, MAIL_REPLY_TIMEOUT_MS, MAIL_SUBJECT_LIMIT,
   type AssistantMailSearch, type MailAssistant, type MailMessage, type MailPreview, type MailReplyAttempt, type MailThreadMessage,
 } from '../domain/Mail';
 import type { MailRepository } from '../domain/MailRepository';
@@ -11,7 +13,11 @@ let configuredRepository: MailRepository | undefined;
 type MailChange = 'content' | 'unread';
 const listeners = new Set<(change: MailChange) => void>();
 
-export function configureMailRepository(repository: MailRepository): void {
+type AssertRunCurrent = (tx: DatabaseTransactionExecutor, context: AgentToolExecutionContext) => Promise<void>;
+let assertRunCurrent: AssertRunCurrent;
+
+export function configureMailRepository(repository: MailRepository, assertCurrent: AssertRunCurrent): void {
+  assertRunCurrent = assertCurrent;
   configuredRepository = repository;
 }
 
@@ -119,17 +125,19 @@ async function wakeForMail(attempt: MailReplyAttempt): Promise<void> {
 
 export async function sendMailFromAssistant(input: {
   assistantId: string; recipient: string; subject: string; body: string; operationId: string; deliverAt?: number;
+  reaction?: AgentToolExecutionContext;
 }) {
   const letter = normalizeLetter(input.subject, input.body);
   const assistant = await getAIAssistantById(input.assistantId);
   if (!assistant || assistant.isBlocked) throw new Error('这个 AI 当前无法发送邮件');
   const assistantRecipient = input.recipient === 'user' ? null : await resolveMailAssistant(input.recipient);
+  const { reaction } = input;
   const submission = await repository().sendFromAssistant({
     ...letter, threadId: randomUUID(), assistantId: assistant.id,
     assistantName: assistant.nickname?.trim() || assistant.name, createdAt: new Date().toISOString(),
     senderAgentId: assistant.agentId, assistantRecipient,
-  }, input.operationId, input.deliverAt);
-  if (submission.status === 'sent' && submission.added && assistantRecipient === null) emitMailChanged('unread');
+  }, input.operationId, input.deliverAt, reaction ? tx => assertRunCurrent(tx, reaction) : undefined);
+  if (submission.status === 'sent' && submission.added) emitMailChanged('unread');
   return submission;
 }
 
@@ -148,26 +156,19 @@ async function resolveMailAssistant(agentId: string): Promise<MailAssistant> {
 
 export async function executeMailReply(attempt: MailReplyAttempt, run: (input: {
   message: MailMessage; prior: MailMessage[];
-}) => Promise<{ body: string; deliverImmediately: boolean }>): Promise<void> {
+}) => Promise<string>): Promise<void> {
   const store = repository();
   const message = await store.claimReply(attempt, new Date().toISOString());
   if (!message) return;
   emitMailChanged();
   let body: string;
-  let deliverImmediately = false;
   try {
     const prior = await store.readPriorThread(message.threadId, message.id, 30);
-    const reply = await run({ message, prior });
-    body = reply.body.trim();
-    deliverImmediately = reply.deliverImmediately;
+    body = (await run({ message, prior })).trim();
     if (!body) throw new Error('AI 没有生成回信，可重试');
   } catch (error) {
     if (await store.failReply(attempt, error instanceof Error ? error.message : 'AI 回信失败，可重试')) emitMailChanged();
     return;
   }
-  const delay = MAIL_REPLY_MIN_DELAY_MS + Math.floor(Math.random() * (MAIL_REPLY_MAX_DELAY_MS - MAIL_REPLY_MIN_DELAY_MS + 1));
-  const now = Date.now();
-  // 已生效的工具结果需要立即说明；回填时间只保留邮件回复的时间观感。
-  const deliverAt = deliverImmediately ? now - delay : now + delay;
-  if (await store.completeReply(attempt, body, deliverAt) && deliverImmediately) await deliverDueMail();
+  if (await store.completeReply(attempt, body)) emitMailChanged('unread');
 }

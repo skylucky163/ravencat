@@ -850,7 +850,51 @@ async function runPreparedBatchScenario({
     })(),
     now: () => '2026-09-12T00:00:00.000Z',
   });
-  return { preparer, deleted };
+  return { preparer, deleted, get inspections() { return inspectAttempts; } };
+}
+
+{
+  const scenario = await runPreparedBatchScenario();
+  const source = await scenario.preparer.prepareSource(input);
+  assert.equal(scenario.inspections, 1, '候选区准备完毕时已计算哈希');
+  const batch = await scenario.preparer.execute([source]);
+  await batch.commitInTransaction({});
+  await assert.rejects(scenario.preparer.execute([source]), /正在使用/);
+  await batch.discardAfterRollback();
+  assert.deepEqual(scenario.deleted, [], '事务失败后仍能从同一张图片重发');
+  const retry = await scenario.preparer.execute([source]);
+  const result = await retry.commitInTransaction({});
+  await retry.finalizeAfterCommit();
+  assert.equal(source.localUri, 'file:///' + result.assets[0].storageKey, '新建资产继续用原图地址');
+  await source.release();
+  assert.equal(scenario.inspections, 1, '发送和重试都不再读取整张图计算哈希');
+  assert.deepEqual(scenario.deleted, [], '释放草稿不能删除已提交资产');
+}
+
+{
+  const candidates = [];
+  const scenario = await runPreparedBatchScenario({ candidates });
+  const source = await scenario.preparer.prepareSource(input);
+  candidates.push(asset());
+  const batch = await scenario.preparer.execute([source, input]);
+  const result = await batch.commitInTransaction({});
+  assert.ok(result.assets.every(item => item.id === candidates[0].id), '复用打字期间已入库的图片');
+  await batch.finalizeAfterCommit();
+  assert.equal(scenario.inspections, 2, '混合发送只额外准备尚未处理的文件');
+  assert.deepEqual(scenario.deleted, ['catalog/media/media-2.png']);
+  await source.release();
+  assert.equal(scenario.deleted.length, 2, '最后释放去重后无需保留的草稿副本');
+}
+
+{
+  const scenario = await runPreparedBatchScenario({ failSecondInspect: true });
+  const source = await scenario.preparer.prepareSource(input);
+  await assert.rejects(scenario.preparer.execute([source, input]), /inspect failed/);
+  const retry = await scenario.preparer.execute([source]);
+  await retry.discard();
+  await source.release();
+  assert.deepEqual(scenario.deleted, ['catalog/media/media-2.png', 'catalog/media/media-1.png'],
+    '其他附件失败后归还已准备草稿，用户放弃发送时释放');
 }
 
 {

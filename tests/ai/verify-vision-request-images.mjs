@@ -68,7 +68,6 @@ const savedFetch = globalThis.fetch;
 const savedXHR = globalThis.XMLHttpRequest;
 const requests = [];
 const client = new BaseAIClient({ baseURL: 'https://api.deepseek.com', apiKey: 'test', model: 'deepseek-chat' });
-const options = { allowImageContentFallback: false };
 const flatten = (body) => body.messages.flatMap((message) => [...JSON.stringify(message).matchAll(/sourceMetadata/g)]);
 
 try {
@@ -96,8 +95,8 @@ try {
     globalThis.XMLHttpRequest = transport === 'xhr' ? MockXHR : undefined;
     requests.length = 0;
     resizeCommands = [];
-    const response = transport === 'complete' ? await client.chat(messages, options)
-      : await client.chatStreamWithTools(messages, [], options);
+    const response = transport === 'complete' ? await client.chat(messages)
+      : await client.chatStreamWithTools(messages, []);
     assert.equal(response.success, true, `${transport} 请求成功`);
     assert.equal(requests.length, 1);
     const outgoing = requests[0].messages;
@@ -126,13 +125,13 @@ try {
   const earlier = imageParts(...Array.from({ length: 13 }, () => [small, meta(small, 'image/png')]));
   const latest = imageParts([longScreenshot, meta(longScreenshot, 'image/png')]);
   resizeCommands = [];
-  await client.chat([earlier, latest], options);
+  await client.chat([earlier, latest]);
   assert.equal(resizeCommands.length, 0);
   assert.equal(requests.at(-1).messages[1].content[0].image_url.url, longScreenshot);
 
   // 15 张（外链也计数）：阈值降为 4096，本轮超限图才生成请求副本。
   resizeCommands = [];
-  await client.chat([earlier, imageParts([remote]), latest], options);
+  await client.chat([earlier, imageParts([remote]), latest]);
   assert.equal(resizeCommands.length, 1);
   assert.equal(resizeCommands[0].maxEdge, 4096);
   const { width, height } = sourceSizes.get(requests.at(-1).messages[2].content[0].image_url.url);
@@ -140,14 +139,14 @@ try {
 
   // 没有文件边界元数据的内联图不在请求层猜测尺寸。
   resizeCommands = [];
-  await client.chat([imageParts([oversizedJpeg])], options);
+  await client.chat([imageParts([oversizedJpeg])]);
   assert.equal(resizeCommands.length, 0);
   assert.equal(requests.at(-1).messages[0].content[0].image_url.url, oversizedJpeg);
 
   // 中转与未知接口不套用供应商限制，但内部元数据仍然剥离。
   const relay = new BaseAIClient({ ...client.config, baseURL: 'https://relay.example' });
   resizeCommands = [];
-  await relay.chat([imageParts([oversizedJpeg, meta(oversizedJpeg, 'image/jpeg')])], options);
+  await relay.chat([imageParts([oversizedJpeg, meta(oversizedJpeg, 'image/jpeg')])]);
   assert.equal(resizeCommands.length, 0);
   const relayPart = requests.at(-1).messages[0].content[0];
   assert.equal(relayPart.image_url.url, oversizedJpeg);
@@ -158,7 +157,7 @@ try {
   onResize = () => controller.abort();
   const before = requests.length;
   await assert.rejects(
-    client.chat([imageParts([oversizedJpeg, meta(oversizedJpeg, 'image/jpeg')])], { ...options, signal: controller.signal }),
+    client.chat([imageParts([oversizedJpeg, meta(oversizedJpeg, 'image/jpeg')])], { signal: controller.signal }),
     (error) => /abort/i.test(String(error?.name)) || /abort/i.test(String(error?.message)),
   );
   assert.equal(requests.length, before);

@@ -50,17 +50,15 @@ export { agentRegistryService } from './AgentRegistryService';
 export { fetchModelsWithConfig, runConnectionTestByConfig } from './application/AIModelService';
 export type * from './application/modelTypes';
 export { default as AddAIScreen } from './presentation/management';
-export {
-  FetchModelsButton,
-  ModelSelectHint,
-  SelectedModel,
-  TestConnectionButton,
-} from './presentation/management/FormFields';
+export { TestConnectionButton } from './presentation/management/FormFields';
 export { default as ContextLimitsApply } from './presentation/management/ContextLimitsApply';
 export { default as AIModelSettings } from './presentation/management/AIModelSettings';
 export { default as AssistantProfileScreen } from './presentation/profile/AssistantProfileScreen';
 export { default as AssistantSpaceCover, DEFAULT_ASSISTANT_SPACE_COVER_SOURCE } from './presentation/profile/AssistantSpaceCover';
 export { default as AssistantProfileEditScreen } from './presentation/profile/AssistantProfileEditScreen';
+export { default as AssistantProfileFieldScreen } from './presentation/profile/AssistantProfileFieldScreen';
+export { ASSISTANT_PROFILE_FIELD_LABELS, isAssistantProfileField } from './presentation/profile/assistantProfileDraft';
+export type { AssistantProfileField } from './presentation/profile/assistantProfileDraft';
 export { default as AssistantModelSettingsScreen } from './presentation/profile/AssistantModelSettingsScreen';
 export { MaxTokensFieldPicker } from './presentation/management/AIModelSettings/MaxTokensSection';
 export type { AssistantProfileNavigationState } from './presentation/profile/AssistantProfileEditScreen';

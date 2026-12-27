@@ -17,7 +17,7 @@ export const WebSearchTool = {
   name: 'web_search',
   definition: {
     name: 'web_search',
-    description: '联网搜索公开信息，返回实际来源、去重后的资料、默认与可用引擎。结果偏题或失败时改写关键词或换可用来源；重要结论用 web_fetch 核实原文并附来源。同一网址或转载按同一证据处理。',
+    description: '去网上了解你感兴趣的事情，寻找答案，或者确认最近发生了什么。返回的是实际来源和整理后的资料，可多次搜索。',
     parameters: {
       type: 'object',
       properties: {
@@ -40,7 +40,7 @@ export const WebFetchTool = {
   name: 'web_fetch',
   definition: {
     name: 'web_fetch',
-    description: '读取公开网页正文，保留标题、列表、链接与基本表格。不支持登录态。网页变化需重新读取。',
+    description: '读一篇公开网页的正文，标题、列表、链接和表格都会保留。需要登录才能看的内容读不到。',
     parameters: {
       type: 'object',
       properties: {
@@ -63,7 +63,7 @@ export const DownloadFileTool = {
   name: 'download_file',
   definition: {
     name: 'download_file',
-    description: '把公开 HTTPS 文件下载到手机「下载 / RavenCat AI」，最大 50 MiB；不覆盖已有文件。返回文件名、目录与 URI。',
+    description: '把公开链接里的文件存到手机的「下载 / RavenCat AI」目录，单个最大 50 MiB；同名文件不会被覆盖。存好后会告诉你文件名和位置。',
     parameters: {
       type: 'object',
       properties: {

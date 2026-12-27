@@ -809,7 +809,7 @@ function loadUseChatSendFlow({ react, voiceModule, deps }) {
     {
       react,
       '@shared/ui': { showAppDialog() {} },
-      './ChatAttachmentDraftFiles': { retainChatAttachmentDraftFiles: () => () => {} },
+      '../../../messages/application/ChatAttachmentDraftFiles': { retainChatAttachmentDraftFiles: () => () => {} },
       '../../../messages/application/MessageTimeline': deps.messageTimeline,
       '../../../messages/application/SendUserMessage': deps.sendUserMessage,
       '../../../conversation/application/ChatCallGateway': deps.chatCallGateway,
@@ -1445,7 +1445,7 @@ await scenario('长按录音显示反馈，滑出提示取消，移回后松开�
     '@shared/ui': { AppTextInput: 'AppTextInput', showAppDialog() {} },
     '@expo/vector-icons': { Ionicons: 'Ionicons' },
     'lucide-react-native': { BrainCircuit: 'BrainCircuit', Keyboard: 'Keyboard', ArrowUp: 'ArrowUp', CirclePlus: 'CirclePlus', LoaderCircle: 'LoaderCircle', WifiHigh: 'WifiHigh' },
-    '../../../messages/domain/ChatAttachment': { CHAT_TEXT_ATTACHMENT_MAX_LENGTH: 50_000 },
+    '../../../messages/domain/ChatAttachment': { CHAT_LONG_PASTE_THRESHOLD_MAX: 50_000 },
     './ChatComposerTextInput': { ChatComposerTextInput: 'AppTextInput' },
   };
   const voiceReviewModule = loadTypeScriptModule('src/features/chat/presentation/messages/components/ChatVoiceReviewPanel.tsx', composerDependencies);

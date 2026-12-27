@@ -10,7 +10,8 @@ import {
   type BaseAIClientAgentModelTurn,
 } from '@platform/agentRuntime';
 import type { TurnTimelineContext } from '@shared/diagnostics/TurnTimelineLog';
-import { AUTONOMOUS_SILENT_REPLY, isInvalidPrivateChatSilence } from '../application/AutonomousReplyContract';
+import { aiHttpDiagnostics, type AIProtocolRejectionReason } from '@platform/ai';
+import { AUTONOMOUS_SILENT_REPLY, privateChatSilenceRejectionReason } from '../application/AutonomousReplyContract';
 
 export class ChatAgentModelRequestError extends BaseAIClientAgentModelRequestError {
   constructor(error: unknown) {
@@ -19,7 +20,7 @@ export class ChatAgentModelRequestError extends BaseAIClientAgentModelRequestErr
   }
 }
 
-export type ChatAgentModelTurn = BaseAIClientAgentModelTurn;
+export type ChatAgentModelTurn = BaseAIClientAgentModelTurn & { modelReplayJson?: string };
 
 export interface ChatAgentModelDiagnosticContext extends TurnTimelineContext {
   sessionId: string;
@@ -45,8 +46,16 @@ export class ChatAgentModelGateway extends BaseAIClientAgentModelGateway {
     emitModelEvent?: Parameters<AgentRunModelGateway['runTurn']>[1],
   ) {
     const turn = await super.runTurn(request, emitModelEvent);
-    if (this.canDeclinePrivateReply && isInvalidPrivateChatSilence(turn)) {
+    const runId = request.runId ?? this.diagnosticContext.runId;
+    const attachAndReject = (reason: AIProtocolRejectionReason): never => {
+      if (runId && request.stepIndex !== undefined) {
+        void aiHttpDiagnostics.attachProtocolRejection({ runId, stepIndex: request.stepIndex, reason });
+      }
       throw new AgentRuntimeTerminalError('MODEL_PROTOCOL_ERROR');
+    };
+    if (this.canDeclinePrivateReply) {
+      const reason = privateChatSilenceRejectionReason(turn);
+      if (reason) return attachAndReject(reason);
     }
     if (this.canDeclineGroupSpeech && turn.finishReason !== 'cancelled') {
       const text = turn.assistantText.trim();
@@ -54,12 +63,13 @@ export class ChatAgentModelGateway extends BaseAIClientAgentModelGateway {
       if (text.startsWith(AUTONOMOUS_SILENT_REPLY)
         && (text !== AUTONOMOUS_SILENT_REPLY || truncated || turn.toolCalls.length > 0
           || request.history.length > 0)) {
-        throw new AgentRuntimeTerminalError('MODEL_PROTOCOL_ERROR');
+        return attachAndReject(turn.toolCalls.length > 0
+          ? 'group_silence_with_tools' : 'group_silence_format_invalid');
       }
       // 单独的方括号也可能是正文，只有异常截断或已出现标记字母时才判定为残缺标记。
       if (text.length > 0 && text !== AUTONOMOUS_SILENT_REPLY
         && AUTONOMOUS_SILENT_REPLY.startsWith(text) && (truncated || text.length > 2)) {
-        throw new AgentRuntimeTerminalError('MODEL_PROTOCOL_ERROR');
+        return attachAndReject('group_silence_partial_marker');
       }
     }
     return turn;

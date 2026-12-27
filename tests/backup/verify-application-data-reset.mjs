@@ -354,6 +354,7 @@ function createResetHarness({
       },
       '@features/chat/composition': {
         clearSessionTimelineCache: () => record('timeline'),
+        resetChatBubbleSkins: () => record('bubbleSkins'),
       },
       '@features/assistants': {
         runHostAuthorityMutation: async (mutation) => {
@@ -413,6 +414,7 @@ function createResetHarness({
   assert.ok(calls.indexOf('media') > clearDb, 'MediaAsset 私有 backing 必须在数据库清空后删除');
   assert.ok(calls.indexOf('speechCache') > clearDb, '语音 cache 必须在数据库清空后删除');
   assert.ok(calls.indexOf('httpDiagnostics') > clearDb, '恢复出厂必须重置 HTTP 诊断开关并清除记录');
+  assert.ok(calls.indexOf('bubbleSkins') > clearDb, '恢复出厂必须重置进程内气泡皮肤缓存');
 }
 
 {

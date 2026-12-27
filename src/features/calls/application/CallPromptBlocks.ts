@@ -1,6 +1,7 @@
 /** 构造通话实时回复与去电决策的 Feature 私有 Prompt Blocks。 */
 
 import type { PromptPackBlock, PromptScenarioId } from '@shared/prompt';
+import { formatAssistantPersona } from '@shared/prompt';
 import type { CallAIConfig } from '../domain/CallAIConfig';
 import type { CallSession } from '../domain/CallSession';
 
@@ -91,7 +92,7 @@ export function buildOutgoingCallDecisionBlocks(): PromptPackBlock[] {
 }
 
 export function buildPostUserHangUpPromptBlocks(aiConfig: CallAIConfig): PromptPackBlock[] {
-  const persona = String(aiConfig.systemPrompt || '').trim();
+  const persona = formatAssistantPersona(aiConfig);
   const scenario: PromptScenarioId = 'call.post_user_hangup';
   return [
     block('persona.assistant', 'AI 人设', persona, 'persona', false, scenario),

@@ -108,7 +108,7 @@ class AccessibilityAssistantClient private constructor(
    * 无法区分「开关打开」与「服务连上」，只有这份字符串代表用户授权。
    * 内置服务与助手组件共用同一读取逻辑。
    */
-  fun isAccessibilityComponentEnabled(component: ComponentName): Boolean {
+  private fun isAccessibilityComponentEnabled(component: ComponentName): Boolean {
     val enabled = Settings.Secure.getString(
       appContext.contentResolver,
       Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
@@ -117,6 +117,9 @@ class AccessibilityAssistantClient private constructor(
     val shortName = component.flattenToShortString()
     return enabled.split(':').any { it == longName || it == shortName }
   }
+
+  fun isBuiltinAuthorized(): Boolean =
+    isAccessibilityComponentEnabled(ComponentName(appContext, DeviceObserverAccessibilityService::class.java))
 
   /** 助手组件的系统授权事实。 */
   fun isAssistantAuthorized(): Boolean {

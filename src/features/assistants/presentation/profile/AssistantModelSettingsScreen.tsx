@@ -11,12 +11,14 @@ import { useAIAssistantProfile } from './useAIAssistantProfile';
 interface AssistantModelSettingsScreenProps {
   aiId: string;
   onBack(): void;
+  onConfigureDirectTools(): void;
   auxiliaryModelSettings: ReactNode;
 }
 
 export default function AssistantModelSettingsScreen({
   aiId,
   onBack,
+  onConfigureDirectTools,
   auxiliaryModelSettings,
 }: AssistantModelSettingsScreenProps) {
   const { assistant, loading, error, reload } = useAIAssistantProfile(aiId);
@@ -27,6 +29,7 @@ export default function AssistantModelSettingsScreen({
       key={assistant.id}
       aiAssistant={assistant}
       onBack={onBack}
+      onConfigureDirectTools={onConfigureDirectTools}
       auxiliaryModelSettings={auxiliaryModelSettings}
     />;
   }

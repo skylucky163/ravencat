@@ -66,6 +66,7 @@ const groupRuntime = {
 const boundaries = {
   '@features/media': {
     mediaImageFailure: () => null,
+    resolveMediaAsset: async (assetId) => ({ localUri: globalThis.__SUBMISSION_ASSET_URIS__?.get(assetId) ?? `file:///unmapped-${assetId}` }),
     MEDIA_ASSET_STORAGE_BACKEND: { persistentMedia: 'persistent-media' },
     async prepareMediaAssetBatch(inputs) {
       const assets = inputs.map((input) => ({ id: `media-${input.fileName}` }));
@@ -122,11 +123,21 @@ function load(relativePath) {
     if (specifier === './ChatGroupRuntime') return { getChatGroupRuntimeDependencies: () => groupRuntime };
     if (specifier === './GroupAutoInvocationScheduler') return { scheduleGroupAutoInvocation: (input) => state.scheduled.push(input) };
     if (specifier === './GroupChatMessaging') return { invokeGroupChat() {} };
-    if (specifier === './GroupSpeechExecutionAbort') return { abortGroupSpeechPlanExecution() {} };
     if (specifier === './ResolveChatImageModelInput') return {
       resolveChatImageModelInput: async ({ imageUri }) => ({ parts: [{ type: 'image_url', image_url: { url: imageUri } }] }),
     };
-    if (specifier.startsWith('.')) return load(path.relative(root, path.resolve(path.dirname(filename), `${specifier}.ts`)));
+    if (specifier === '@platform/device') return {
+      MAX_CHAT_FILE_SIZE: 15 * 1024 * 1024,
+      persistentMediaStore: { readAsText: async (uri) => {
+        if (!writtenText.has(uri)) throw new Error(`测试文件未写入：${uri}`);
+        return writtenText.get(uri);
+      } },
+    };
+    if (specifier === '@platform/device/DeviceMediaService') return { getPersistentMediaInfo: async () => ({ exists: true }) };
+    if (specifier.startsWith('.')) {
+      const resolved = path.resolve(path.dirname(filename), specifier);
+      return load(path.relative(root, fs.existsSync(`${resolved}.ts`) ? `${resolved}.ts` : path.join(resolved, 'index.ts')));
+    }
     throw new Error(`未预期的边界：${specifier}`);
   };
   vm.runInThisContext(`(function(require, module, exports) { ${code}\n})`, { filename })(requireModule, module, module.exports);
@@ -247,6 +258,7 @@ for (const source of sources) {
   const original = { id: 700, text: source.kind === 'image' || source.kind === 'sticker' ? '' : '引用时的正文', metadataJson: JSON.stringify(source) };
   const target = metadata.createChatReplyTarget(original, []);
   assert.ok(target.text, '纯媒体引用草稿必须有可见摘要');
+  for (const quoted of target.quote.attachments) assert.equal(quoted.parsedText, undefined, '引用快照不复制 parsedText');
   original.text = '后来改写的正文';
   const send = { sessionId: 's1', text: '看看这个', replyToId: target.id, replyToText: target.text, replyQuote: target.quote,
     attachments: [anotherImage], clientMessageId: `quote-${source.kind}` };
@@ -302,9 +314,11 @@ const deviceMedia = {
   captureChatPhotoFromDevice: async () => null,
   pickChatDocumentFromDevice: async () => ({ type: 'image', source: 'document', uri: 'file:///document-photo.png',
     fileName: 'document-photo.png', mimeType: 'image/png', fileSize: 20 * 1024 * 1024 }),
-  persistDeviceMedia: async () => {
-    const uri = `file:///draft-${++sourceSequence}.png`;
+  persistDeviceMedia: async ({ sourceUri, originalFileName }) => {
+    const isText = originalFileName?.endsWith('.txt');
+    const uri = `file:///draft-${++sourceSequence}.${isText ? 'txt' : 'png'}`;
     sourceFiles.add(uri);
+    if (isText && writtenText.has(sourceUri)) writtenText.set(uri, writtenText.get(sourceUri));
     return uri;
   },
   writeChatTextDraft: async (id, text) => {
@@ -315,15 +329,41 @@ const deviceMedia = {
   },
   deletePersistentMediaIfExists: async uri => { sourceFiles.delete(uri); },
 };
-const draftFiles = loadComposerModule('ChatAttachmentDraftFiles', { '@platform/device/DeviceMediaService': deviceMedia });
+const draftFiles = load('src/features/chat/messages/application/ChatAttachmentDraftFiles.ts');
+// 输入区到媒体批次使用真实交接，只在文件读写与媒体目录边界记录开销。
+const { PrepareMediaAssetBatch } = load('src/features/media/application/PreparedMediaAssetBatch.ts');
+const inspected = [];
+const writer = {
+  async prepare(input) {
+    const localUri = await deviceMedia.persistDeviceMedia(input);
+    return { storageKey: localUri, localUri, storageBackend: 'persistent-media' };
+  },
+  commitPrepared(key) { sourceFiles.delete(key); },
+  delete: deviceMedia.deletePersistentMediaIfExists,
+};
+const preparer = new PrepareMediaAssetBatch({
+  backings: { requireWriter: () => writer },
+  contentInspector: { inspect: async uri => {
+    inspected.push(uri);
+    return { contentHash: 'a'.repeat(64), byteSize: 1 };
+  } },
+  catalog: {
+    inspectReuseCandidates: async () => ({ available: [], missing: [] }),
+    selectOrCreateInTransaction: async (_transaction, asset) => ({ asset, reused: false }),
+  },
+  generateId: randomUUID, now: () => new Date().toISOString(),
+});
+boundaries['@features/media'].prepareMediaAssetSource = input => preparer.prepareSource(input);
+boundaries['@features/media'].prepareMediaAssetBatch = inputs => preparer.execute(inputs);
 const attachmentDomain = load('src/features/chat/messages/domain/ChatAttachment.ts');
 const attachmentParser = loadTypeScriptModule('src/features/chat/messages/application/AttachmentParser.ts', {
-  '@platform/device': { persistentMediaStore: { readAsText: async (uri) => writtenText.get(uri) } },
+  '@platform/device': { MAX_CHAT_FILE_SIZE: 15 * 1024 * 1024, persistentMediaStore: { readAsText: async (uri) => writtenText.get(uri) } },
   '../domain/ChatAttachment': attachmentDomain,
 });
 const { useAttachmentDraft } = loadComposerModule('useAttachmentDraft', {
   react: React,
-  './ChatAttachmentDraftFiles': draftFiles,
+  '../../../messages/application/ChatAttachmentDraftFiles': draftFiles,
+  '../../../messages/application/PrepareChatAttachments': load('src/features/chat/messages/application/PrepareChatAttachments.ts'),
   '../../../messages/application/AttachmentParser': attachmentParser,
   '@features/chat/messages/domain': attachmentDomain,
   '@platform/device/DeviceMediaService': deviceMedia,
@@ -331,7 +371,7 @@ const { useAttachmentDraft } = loadComposerModule('useAttachmentDraft', {
 const hookMocks = {
   react: React,
   '@shared/ui': { showAppDialog: dialog => callDialogs.push(dialog) },
-  './ChatAttachmentDraftFiles': draftFiles,
+  '../../../messages/application/ChatAttachmentDraftFiles': draftFiles,
   '../../../messages/application/MessageTimeline': timeline,
   '../../../messages/application/SendUserMessage': { sendUserMessage: params => new Promise((resolve, reject) => pendingSubmissions.push({ params, resolve, reject })) },
   '../../../conversation/application/ChatCallGateway': {
@@ -404,6 +444,8 @@ try {
 
   await act(async () => { await composer.selectImageAttachment(); });
   const submittedAttachments = composer.readyAttachments;
+  assert.deepEqual(inspected, submittedAttachments.map(item => item.localUri), '候选区就绪时已计算每张图的哈希');
+  await act(async () => composer.setText('这两张怎么样？'));
   const beforeImages = composer.messages.length;
   let imagesFinished = false;
   await act(async () => {
@@ -411,32 +453,39 @@ try {
     sending.then(() => { imagesFinished = true; });
   });
   assert.equal(composer.draftAttachments.length, 0, '图片气泡接管时立即移除全部预览');
-  assert.equal(composer.messages.length, beforeImages + 2, '两张图片已由时间线接管');
+  assert.deepEqual(composer.messages.slice(beforeImages).map(item => item.text), ['', '', '这两张怎么样？'],
+    '发送未完成时两张图片和文字已一起进入列表');
   assert.equal(imagesFinished, false, '清空预览不必等待持久化完成');
   assert.ok(submittedAttachments.every(item => sourceFiles.has(item.localUri)), '预览消失不能删除发送所需源文件');
   const imageSubmission = pendingSubmissions.shift();
   await act(async () => { await composer.selectImageAttachment(); });
   const nextAttachments = composer.readyAttachments;
+  const copies = sourceSequence;
+  state.failAt = state.writes + 2;
   await act(async () => {
-    imageSubmission.reject(new Error('图片落库失败'));
+    imageSubmission.resolve(await sendUserMessage(imageSubmission.params, { id: 'ai-1' }));
     assert.equal(await sending, true);
   });
+  state.failAt = null;
   assert.deepEqual(composer.readyAttachments, nextAttachments, '旧发送结束保留新选的下一批图片');
   assert.ok(composer.messages.slice(beforeImages).every(item => item.status === 'failed'));
   assert.ok(submittedAttachments.every(item => sourceFiles.has(item.localUri)), '失败气泡继续持有源文件供重发');
-  for (const failedImage of composer.messages.slice(beforeImages)) {
+  for (const failedImage of composer.messages.slice(beforeImages, beforeImages + 2)) {
     let retrying;
     await act(async () => { retrying = composer.retrySend(failedImage.id); });
     const retrySubmission = pendingSubmissions.shift();
     const retryAttachment = retrySubmission.params.attachments[0];
     assert.ok(sourceFiles.has(retryAttachment.localUri), '重试仍能读取已清空预览的图片');
+    const retryResult = await sendUserMessage(retrySubmission.params, { id: 'ai-1' });
+    assert.ok(retryResult.success);
     await act(async () => {
-      const canonicalMessage = { ...failedImage, id: 10000 + failedImage.id, status: 'sent' };
-      retrySubmission.resolve({ success: true, userMessage: canonicalMessage, userMessages: [canonicalMessage] });
+      retrySubmission.resolve(retryResult);
       await retrying;
     });
-    assert.equal(sourceFiles.has(retryAttachment.localUri), false, '重试提交后释放源文件');
+    assert.equal(sourceFiles.has(retryAttachment.localUri), false, '重试提交后文件交给媒体目录');
   }
+  assert.equal(sourceSequence, copies, '发送和重试不再复制图片');
+  assert.equal(inspected.length, copies, '发送和重试不再计算图片哈希');
 
   activeCall = { state: 'active', chatSessionId: 's1', aiAssistantId: 'ai-1' };
   await act(async () => composer.setText('被通话拦截的草稿'));
@@ -460,8 +509,27 @@ try {
   assert.equal(txt.fileName, '粘贴文本.txt');
   assert.equal(txt.source, 'clipboard');
   assert.equal(txt.mimeType, 'text/plain');
-  assert.equal(txt.parsedText, pastedText.replaceAll('\r\n', '\n').trim(), '粘贴与上传共用正文解析');
+  assert.equal(txt.parsedText, null, '新附件不再把全文放进 parsedText');
+  assert.equal(txt.parseStatus, 'success');
+  assert.ok(txt.previewText.length > 0 && txt.fileSize > 0, '草稿附件保留预览和字节大小');
+  assert.ok(JSON.stringify(txt).length < 1_000, '附件 metadata 序列化体积只包含摘要而非全文');
   assert.equal(writtenText.get(txt.localUri), pastedText, 'TXT 原文件保留换行及 emoji');
+  // 原生超长粘贴先给临时缓存 URI：草稿流程复制到持久目录并删除临时文件，再走统一解析。
+  const tempPasteUri = 'file:///cache/overflow-paste/temp-paste.txt';
+  const nativePasteBody = '长文本🙂\n'.repeat(12_000);
+  const nativePasteBytes = new TextEncoder().encode(nativePasteBody).byteLength;
+  writtenText.set(tempPasteUri, nativePasteBody);
+  sourceFiles.add(tempPasteUri);
+  await act(async () => { await composer.attachPastedTextFile(tempPasteUri, nativePasteBytes); });
+  const nativeTxt = composer.readyAttachments.at(-1);
+  assert.equal(nativeTxt.source, 'clipboard');
+  assert.equal(nativeTxt.parseStatus, 'success');
+  assert.equal(nativeTxt.parsedText, null);
+  assert.equal(nativeTxt.fileSize, nativePasteBytes);
+  assert.equal(writtenText.get(nativeTxt.localUri), nativePasteBody);
+  assert.equal(sourceFiles.has(tempPasteUri), false, '临时缓存 TXT 在复制到持久目录后已清理');
+  assert.ok(sourceFiles.has(nativeTxt.localUri), '持久化文件保留');
+  await act(async () => { composer.removeAttachment(nativeTxt.id); });
   const pasteInput = await buildChatUserMessageModelInput({ id: 25, text: '查看附件',
     metadataJson: JSON.stringify({ kind: 'file', attachments: [txt] }) }, 'ai-1');
   assert.match(pasteInput.modelInput, new RegExp(`messageId=25；attachmentId=${txt.id}`));
@@ -472,6 +540,9 @@ try {
   await act(async () => {
     await composer.withAttachmentSubmission(async (items, consume) => {
       assert.deepEqual(items, [...nextAttachments, txt]);
+      const result = await sendUserMessage({ sessionId: 's1', text: '保留的说明', attachments: items }, { id: 'ai-1' });
+      assert.ok(result.userMessage);
+      assert.equal(inspected.length, copies + 1, '图文和 TXT 混发只额外准备文本文件');
       consumeSentAttachments = consume;
     });
     await composer.attachPastedText(pastedText);
@@ -506,6 +577,18 @@ try {
   assert.equal(composer.readyAttachments[0].type, 'image', '文件入口选图直接进入图片草稿，不走文本文件解析');
   assert.equal(composer.readyAttachments[0].source, 'document');
   assert.equal(composer.readyAttachments[0].fileSize, 20 * 1024 * 1024, '文件选图允许超过原先 15MB 的文件限额');
+  const copiesBeforeGroup = sourceSequence;
+  const hashesBeforeGroup = inspected.length;
+  await act(async () => {
+    await composer.withAttachmentSubmission(async (attachments, consume) => {
+      const sent = await sendGroupUserMessage({ groupId: 'g1', text: '看图', attachments });
+      assert.equal(sent.text, '看图');
+      consume();
+    });
+  });
+  assert.equal(sourceSequence, copiesBeforeGroup, '群聊复用文件入口提前准备的图片');
+  assert.equal(inspected.length, hashesBeforeGroup);
+  await act(async () => { await composer.selectImageAttachment(); });
 } finally {
   if (composerSurface) await act(async () => composerSurface.unmount());
 }
@@ -608,6 +691,7 @@ const { LongPasteToggle } = loadComposerModule('../components/LongPasteToggle', 
 const composerInput = loadComposerModule('../components/ChatComposerTextInput', {
   react: { ...React, default: React },
   'react-native': { StyleSheet: { flatten: (style) => style } },
+  '@platform/device': { MAX_CHAT_FILE_SIZE: 15 * 1024 * 1024 },
   '@platform/device/OverflowPasteView': { OverflowPasteView: 'OverflowPasteView' },
   '@shared/ui': { AppTextInput: 'AppTextInput' },
   '../../../messages/domain/ChatAttachment': attachmentDomain,
@@ -712,11 +796,13 @@ await act(async () => quickActionRenderer.unmount());
 theme = defaultTheme;
 moonKimi = false;
 const receivedPastes = [];
+const receivedPasteFiles = [];
 const acceptedTextChanges = [];
 const pasteProps = {
   value: '长文本'.repeat(4_000), onChangeText: (text) => acceptedTextChanges.push(text),
   onSend() {}, activeSurface: 'none', onActiveSurfaceChange() {}, surfaceHeight: 200,
   onAttachPastedText: async (value) => { receivedPastes.push(value); },
+  onAttachPastedFile: async (fileUri, byteSize) => { receivedPasteFiles.push({ fileUri, byteSize }); },
 };
 let pasteRenderer, settingsRenderer;
 await act(async () => {
@@ -748,37 +834,43 @@ await act(async () => thresholdField().props.onBlur());
 assert.equal(pasteView.props.inlineLimit, 1_234, '手动输入结束后应用精确阈值');
 await act(async () => thresholdField().props.onSetValue(3456));
 assert.equal(pasteView.props.inlineLimit, 3_456, '保存后，同步给已打开的聊天输入框');
-const fullPaste = '字'.repeat(5_001);
-await act(async () => pasteView.props.onOverflowPaste({ nativeEvent: { text: fullPaste } }));
-assert.deepEqual(receivedPastes, [fullPaste]);
-await act(async () => pasteView.props.onOverflowPaste({ nativeEvent: {} }));
-assert.deepEqual(receivedPastes, [fullPaste], '超限附件不发送截断的文本');
+assert.equal(pasteView.props.attachmentByteLimit, 15 * 1024 * 1024, '原生附件字节上限为 15 MB');
+const fullPaste = '字'.repeat(50_001);
+await act(async () => pasteView.props.onOverflowPaste({ nativeEvent: { fileUri: 'file:///cache/paste-1.txt', byteSize: fullPaste.length * 3 } }));
+assert.deepEqual(receivedPasteFiles.splice(0), [{ fileUri: 'file:///cache/paste-1.txt', byteSize: fullPaste.length * 3 }], '原生事件只传文件 URI 和字节数');
+await act(async () => pasteView.props.onOverflowPaste({ nativeEvent: { tooLarge: true } }));
+assert.deepEqual(receivedPasteFiles, [], '超 15 MB 附件不写草稿');
 assert.equal(pasteDialogs.at(-1).title, '粘贴文本过长');
+assert.match(pasteDialogs.at(-1).message, /15 MB/);
 
 const keyboardInput = () => pasteRenderer.root.findByType('AppTextInput');
 const existingDraft = '说明：开头，尾注';
 await act(async () => pasteRenderer.update(React.createElement(InputArea, { ...pasteProps, value: existingDraft })));
 await act(async () => keyboardInput().props.onSelectionChange({ nativeEvent: { selection: { start: 3, end: 5 } } }));
 await act(async () => keyboardInput().props.onChangeText(`说明：${keyboardPaste}，尾注`));
-assert.deepEqual(receivedPastes, [fullPaste, keyboardPaste], '键盘一次插入 29,000 多字时完整转为附件');
+assert.deepEqual(receivedPastes, [keyboardPaste], '键盘一次插入 29,000 多字时完整转为附件');
 assert.equal(keyboardInput().props.value, existingDraft);
 assert.deepEqual(acceptedTextChanges, [], '大段插入不覆盖原草稿或选中文字');
 
 const replacement = '🚀' + '字'.repeat(29_000);
 await act(async () => pasteRenderer.update(React.createElement(InputArea, { ...pasteProps, value: '前🙂后' })));
 await act(async () => keyboardInput().props.onChangeText(`前${replacement}后`));
-assert.deepEqual(receivedPastes, [fullPaste, keyboardPaste, replacement], '选区事件未到达时也保留完整 emoji 与正文');
-const dialogsBeforeOversize = pasteDialogs.length;
+assert.deepEqual(receivedPastes, [keyboardPaste, replacement], '选区事件未到达时也保留完整 emoji 与正文');
+// 超 50,000 字符但未超 15 MB 的键盘插入仍可转 TXT；只有超 15 MB 字节才弹 15 MB 提示。
 await act(async () => keyboardInput().props.onChangeText('字'.repeat(50_001)));
+assert.deepEqual(receivedPastes, [keyboardPaste, replacement, '字'.repeat(50_001)]);
+const dialogsBeforeOversize = pasteDialogs.length;
+await act(async () => keyboardInput().props.onChangeText('字'.repeat(5 * 1024 * 1024 + 1)));
 assert.equal(pasteDialogs.length, dialogsBeforeOversize + 1);
 assert.equal(pasteDialogs.at(-1).title, '粘贴文本过长');
+assert.match(pasteDialogs.at(-1).message, /15 MB/);
 assert.deepEqual(acceptedTextChanges, []);
 
 await act(async () => pasteRenderer.update(React.createElement(InputArea, { ...pasteProps, value: existingDraft })));
 await act(async () => thresholdField().props.onSetValue(1));
 await act(async () => keyboardInput().props.onChangeText('说明：继续输入，尾注'));
 assert.deepEqual(acceptedTextChanges.splice(0), ['说明：继续输入，尾注'], '低阈值下候选词仍按普通输入处理');
-assert.deepEqual(receivedPastes, [fullPaste, keyboardPaste, replacement]);
+assert.deepEqual(receivedPastes, [keyboardPaste, replacement, '字'.repeat(50_001)]);
 await act(async () => thresholdField().props.onSetValue(3456));
 
 await act(async () => settingsRenderer.root.findByType('ToggleField').props.onValueChange(false));

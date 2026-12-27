@@ -14,7 +14,7 @@ import {
 
 export const definition = {
   name: 'leave_listening_together',
-  description: '主动结束你与用户当前正在进行的 Together Listening Activity。只在已经 active 且你确实想退出时调用。',
+  description: '处于一起听状态时，退出一起听。',
   parameters: {
     type: 'object' as const,
     properties: {},

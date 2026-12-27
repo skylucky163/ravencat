@@ -15,7 +15,7 @@ interface Args {
 
 const definition = {
   name: 'aiEditOwnMoment',
-  description: '编辑当前 AI 自己发布的时刻。只覆盖传入字段；省略的字段保持不变。保留原发布时间、评论和点赞，显示已编辑，不重新投递发布未读。',
+  description: '修改自己发过的时刻。只改传进去的部分，其余保持原样；保留发布时间、评论和点赞。',
   parameters: {
     type: 'object' as const,
     properties: {

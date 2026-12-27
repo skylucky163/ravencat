@@ -132,7 +132,8 @@ export interface IGroupChatRepository {
    * successor、不产生继承队列。返回被终止的 planId；无 active plan 返回 null。
    * commit 后的在途请求 abort 由应用层负责；后续发言等待用户召唤。
    */
-  terminateActiveSpeechPlan(groupId: string): Promise<string | null>;
+  terminateActiveSpeechPlan(groupId: string, seal?: (transaction: DatabaseTransactionExecutor) => Promise<void>): Promise<string | null>;
+  getCommittedSpeechItemsInTransaction(transaction: DatabaseTransactionExecutor, taskId: string): Promise<{ clientMessageId: string; index: number }[]>;
   /** 冷启动收口失去进程 owner 的计划及未完成任务，保留消息与已完成任务，不自动重跑。 */
   interruptSpeechPlansWithoutOwner(activeGroupIds: readonly string[]): Promise<string[]>;
   updateSpeechPlanInput(

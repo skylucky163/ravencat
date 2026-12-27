@@ -38,7 +38,7 @@ const shared = {
   '@shared/theme': { ThemedSurface: 'ThemedSurface', useTheme: () => theme, useThemedStyles: (factory) => factory(theme) },
   '@shared/ui': { NavigationHeader: 'NavigationHeader', AIInfoCard: 'AIInfoCard', ListItem: 'ListItem', InputField: 'InputField', KeyboardAvoidingContainer: 'KeyboardAvoidingContainer', Button: 'Button' },
   '@shared/ui/NavigationHeader': { __esModule: true, default: 'NavigationHeader' },
-  'lucide-react-native': { HeartHandshake: 'HeartHandshake', BookOpen: 'BookOpen', Download: 'Download', History: 'History', Library: 'Library', Search: 'Search', UserRound: 'UserRound' },
+  'lucide-react-native': { HeartHandshake: 'HeartHandshake', BookOpen: 'BookOpen', Download: 'Download', History: 'History', Layers: 'Layers', Library: 'Library', Phone: 'Phone', Search: 'Search', UserRound: 'UserRound' },
   '@expo/vector-icons': { Ionicons: 'Ionicons' },
   '@features/assistants': { getAssistantDisplayName: (assistant) => assistant.nickname || assistant.name },
 };
@@ -99,7 +99,7 @@ const screen = load('src/features/chat/presentation/conversation/ChatStatisticsS
   '../../messages/events/ChatEvents': { setChatEventBus: () => () => {} },
 });
 const stack = StackRouter({ initialRouteName: 'conversation' });
-const stackOptions = { routeNames: ['conversation', 'menu', 'statistics', 'search', 'conversationImport', 'deepSeekImport'], routeParamList: {}, routeGetIdList: {} };
+const stackOptions = { routeNames: ['conversation', 'menu', 'statistics', 'search', 'conversationImport', 'deepSeekImport', 'callHistory'], routeParamList: {}, routeGetIdList: {} };
 let navigationState = stack.getInitialState(stackOptions);
 function dispatch(action) {
   navigationState = stack.getStateForAction(navigationState, action, stackOptions);
@@ -154,18 +154,38 @@ let statisticsRenderer;
 let sourcesRenderer;
 let importRenderer;
 let profileOpens = 0;
+let contextSettingsOpens = 0;
+let callSettingsOpens = 0;
 try {
   await act(async () => { menuRenderer = create(React.createElement(routes.ChatMenuRouteScreen, {
-    aiId: 'ai-1', onOpenAssistantProfile: () => profileOpens++,
+    aiId: 'ai-1', onOpenAssistantProfile: () => profileOpens++, onOpenContextSettings: () => contextSettingsOpens++, onOpenCallSettings: () => callSettingsOpens++,
   })); });
   assert.equal(navigationState.routes.at(-1).name, 'menu');
   assert.equal(queryCount, 0, '更多页面只展示入口，不读取统计或内嵌统计正文');
   const menuTitles = menuRenderer.root.findAllByType('TouchableOpacity').map((item) =>
     item.findAllByType('Text').map((text) => text.children.join('')).join(''));
-  // 对话导入位于主区靠前的四字选项中，其余入口可自由调整顺序。
-  assert.ok(menuTitles.indexOf('作品库') < menuTitles.indexOf('对话导入'));
-  assert.ok(menuTitles.indexOf('对话导入') < menuTitles.indexOf('搜索聊天记录'));
-  assert.deepEqual(menuTitles.sort(), ['模型设置', '协议空间', '聊天摘要', '搜索聊天记录', '对话设置', '通话记录', '相遇痕迹', '作品库', '对话导入', '清除聊天记录', '拉黑该 AI', '删除当前 AI'].sort());
+  // 通话设置与通话记录收拢在同一通话分组卡片内，对话导入位于聊天摘要与相遇痕迹之间。
+  const sectionTitles = menuRenderer.root.findAllByType('ThemedSurface').slice(1).map((section) =>
+    section.findAllByType('TouchableOpacity').map((item) =>
+      item.findAllByType('Text').map((text) => text.children.join('')).join('')));
+  assert.deepEqual(sectionTitles[0], ['模型设置', '对话设置', '上下文设置']);
+  assert.deepEqual(sectionTitles[1], ['通话设置', '通话记录']);
+  assert.ok(menuTitles.indexOf('聊天摘要') < menuTitles.indexOf('对话导入'));
+  assert.ok(menuTitles.indexOf('对话导入') < menuTitles.indexOf('相遇痕迹'));
+  assert.deepEqual(menuTitles.sort(), ['模型设置', '协议空间', '聊天摘要', '搜索聊天记录', '对话设置', '上下文设置', '通话设置', '通话记录', '相遇痕迹', '作品库', '对话导入', '清除聊天记录', '拉黑该 AI', '删除当前 AI'].sort());
+  const contextSettingsEntry = menuRenderer.root.findAllByType('TouchableOpacity').find((item) =>
+    item.findAllByType('Text').some((text) => text.children.join('') === '上下文设置'));
+  await act(async () => { contextSettingsEntry.props.onPress(); });
+  assert.equal(contextSettingsOpens, 1, '上下文设置入口交付独立上下文设置导航意图');
+  const callSettingsEntry = menuRenderer.root.findAllByType('TouchableOpacity').find((item) =>
+    item.findAllByType('Text').some((text) => text.children.join('') === '通话设置'));
+  await act(async () => { callSettingsEntry.props.onPress(); });
+  assert.equal(callSettingsOpens, 1, '通话设置入口交付独立通话设置导航意图');
+  const callHistoryEntry = menuRenderer.root.findAllByType('TouchableOpacity').find((item) =>
+    item.findAllByType('Text').some((text) => text.children.join('') === '通话记录'));
+  await act(async () => { callHistoryEntry.props.onPress(); });
+  assert.equal(navigationState.routes.at(-1).name, 'callHistory');
+  dispatch(StackActions.pop());
   for (const [blocked, entryTitle, confirmTitle] of [
     [true, '拉黑该 AI', '确认拉黑'],
     [false, '解除拉黑', '确认解除'],

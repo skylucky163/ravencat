@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import expo.modules.androidoverlayruntime.OverlayInteractionExclusion
+import expo.modules.deviceobserver.AccessibilityProviderRouter
 import expo.modules.ravencatfloatinglayer.BubbleSkinStore
 import expo.modules.ravencatfloatinglayer.RavenCatTogetherListeningPresentationStore
 import expo.modules.ravencatfloatinglayer.controller.RavenCatAppForegroundActivityTracker
@@ -84,6 +85,8 @@ internal object RavenCatOverlayRuntime {
     if (controller != null) return
     val applicationContext = context.applicationContext
     runtimeContext = applicationContext
+    // 系统可能先恢复原生悬浮窗，此时 Expo 模块尚未为选中的助手订阅连接事实。
+    AccessibilityProviderRouter.ensureFacts(applicationContext)
     val nextController = RavenCatOverlayController(applicationContext, ::handleIntent)
     nextController.conversationDisplayedListener = { sessionId, messageIds, clientMessageIds ->
       conversationDisplayedListener?.invoke(sessionId, messageIds, clientMessageIds)

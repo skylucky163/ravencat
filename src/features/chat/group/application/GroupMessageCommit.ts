@@ -20,6 +20,7 @@ import {
   type ChatReplyQuote,
 } from '../../messages/domain/chatMessageMetadata';
 import { getChatMessageRuntimeDependencies } from '../../messages/application/ChatMessageRuntime';
+import { withGroupSpeechInterruption } from './GroupSpeechExecutionAbort';
 import { getChatGroupRuntimeDependencies } from './ChatGroupRuntime';
 import { emitChatMessagesUpdated } from '../../messages/events/ChatEvents';
 
@@ -159,36 +160,38 @@ export async function commitGroupUserMessage(params: {
   ]);
   let result: CommitGroupUserMessageResult;
   try {
-    result = await databaseCoordinator.transaction(
-    { name: 'chat.commit-group-user-message', feature: 'chat', priority: 'interactive' },
-    async (transaction) => {
-      const messages: ChatMessage[] = [];
-      const materialized = prepared ? await prepared.materialize(transaction, inputs) : inputs;
-      for (const input of materialized) {
-        messages.push(await getChatMessageRuntimeDependencies().messages.commitMessageInTransaction(
-          transaction, input,
-        ));
-      }
-      // 尾消息标记整次发送的输入上界；计划只在完整批次落库后换代一次。
-      const message = messages[messages.length - 1];
-      const rotation = await getChatGroupRuntimeDependencies()
-        .groups.rotateSpeechPlanForUserMessageInTransaction(transaction, {
-          groupId: params.groupId,
-          userMessageId: message.id,
-        });
-      // 群预览是消息事实的投影，与消息、换代同一事务 commit；commit 后不存在
-      // "事实已落库但 preview 更新失败导致调用方误判失败"的窗口。
-      await getChatGroupRuntimeDependencies()
-        .groups.updatePreviewInTransaction(
-          transaction,
-          params.groupId,
-          message.id,
-          previewText,
-          now,
-        );
-      return { message, rotation };
-    },
-  );
+    result = await withGroupSpeechInterruption(params.groupId, seal => databaseCoordinator.transaction(
+      { name: 'chat.commit-group-user-message', feature: 'chat', priority: 'interactive' },
+      async (transaction) => {
+        // 先封存已展示的正文，让换代按真实发言事实计算继承队列。
+        await seal?.(transaction);
+        const messages: ChatMessage[] = [];
+        const materialized = prepared ? await prepared.materialize(transaction, inputs) : inputs;
+        for (const input of materialized) {
+          messages.push(await getChatMessageRuntimeDependencies().messages.commitMessageInTransaction(
+            transaction, input,
+          ));
+        }
+        // 尾消息标记整次发送的输入上界；计划只在完整批次落库后换代一次。
+        const message = messages[messages.length - 1];
+        const rotation = await getChatGroupRuntimeDependencies()
+          .groups.rotateSpeechPlanForUserMessageInTransaction(transaction, {
+            groupId: params.groupId,
+            userMessageId: message.id,
+          });
+        // 群预览是消息事实的投影，与消息、换代同一事务 commit；commit 后不存在
+        // "事实已落库但 preview 更新失败导致调用方误判失败"的窗口。
+        await getChatGroupRuntimeDependencies()
+          .groups.updatePreviewInTransaction(
+            transaction,
+            params.groupId,
+            message.id,
+            previewText,
+            now,
+          );
+        return { message, rotation };
+      },
+    ));
   } catch (error) {
     await prepared?.finish(false);
     throw error;

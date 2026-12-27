@@ -24,6 +24,7 @@ export function proactiveLifeCompletionDispositionLabel(
   modelResponded = false,
 ): string {
   const label = disposition === 'completed' ? '已执行'
+    : disposition === 'cancelled' ? '已取消'
     : disposition === 'unexecuted' ? '未执行'
     : disposition === 'interrupted' ? '执行因故障中断' : '执行失误';
   return modelResponded && disposition !== 'completed' ? `AI 已响应 · ${label}` : label;
@@ -83,8 +84,12 @@ export function formatProactiveLifeClock(isoTime: string): string {
 
 /** 详情弹层使用的完整本地时间，例如 2026年9月12日 20:00。 */
 export function formatProactiveLifeFullDateTime(isoTime: string): string {
+  return `${formatProactiveLifeDate(isoTime)} ${formatProactiveLifeClock(isoTime)}`;
+}
+
+export function formatProactiveLifeDate(isoTime: string): string {
   const date = new Date(isoTime);
-  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
 }
 
 
@@ -97,11 +102,11 @@ export function resolveAIScheduleCommandErrorMessage(
 ): string {
   switch (code) {
     case 'companion_disabled':
-      return '主动伴随已关闭，日程已暂停。';
+      return 'AI 日程已关闭，现有安排已暂停。';
     case 'not_found':
       return '这条日程已经不存在了。';
     case 'not_owner':
-      return '这条日程不属于当前主理 AI。';
+      return '这条日程不属于这位 AI。';
     case 'not_scheduled':
     case 'already_claimed':
       return '这条日程已经在执行或已结束，无法更改。';
@@ -115,10 +120,11 @@ export function resolveAIScheduleCommandErrorMessage(
       return '日程来源对话无效。';
     case 'invalid_range':
       return '查询时间范围无效。';
+    case 'stale_projection':
+      return '日程已更新，请重新打开后再修改。';
     case 'not_claimed':
     case 'run_mismatch':
     case 'not_due':
-    case 'stale_projection':
     default:
       return '操作失败，请稍后重试。';
   }

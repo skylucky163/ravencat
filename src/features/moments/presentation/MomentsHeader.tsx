@@ -11,6 +11,8 @@ import { useMomentsCover } from './useMomentsCover';
 import type { MomentProfileAssistant } from './MomentsTab';
 
 interface MomentsHeaderProps {
+  inbox?: import('./useMomentInbox').MomentInboxPreview;
+  onOpenInbox?: () => void;
   onCameraPress?: () => void;
   onSettingsPress?: () => void;
   assistant?: MomentProfileAssistant;
@@ -20,6 +22,11 @@ interface MomentsHeaderProps {
 function createStyles(theme: PresentationTheme) {
   return StyleSheet.create({
     container: { backgroundColor: theme.effects.glass.enabled ? 'transparent' : theme.colors.surface.default },
+    inbox: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', maxWidth: '90%', marginVertical: 16,
+      backgroundColor: '#202124', borderRadius: 10, paddingVertical: 9, paddingHorizontal: 12, gap: 8 },
+    faces: { flexDirection: 'row', paddingLeft: 7 },
+    face: { width: 26, height: 26, borderRadius: 13, marginLeft: -7, borderWidth: 1, borderColor: '#202124' },
+    label: { flexShrink: 1, color: '#fff', fontSize: 14, fontWeight: '500' },
     headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.lg },
     coverContainer: { height: 228, position: 'relative', marginTop: theme.effects.glass.enabled ? theme.spacing.sm : 0 },
     coverTouchable: { flex: 1 },
@@ -78,7 +85,7 @@ function MomentsCover({ source, name, avatar, isAI, mediaAssetId, onPress, onErr
   </View>;
 }
 
-function UserMomentsHeader({ onCameraPress, onSettingsPress }: MomentsHeaderProps) {
+function UserMomentsHeader({ inbox, onOpenInbox, onCameraPress, onSettingsPress }: MomentsHeaderProps) {
   const theme = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const cover = useMomentsCover();
@@ -97,6 +104,14 @@ function UserMomentsHeader({ onCameraPress, onSettingsPress }: MomentsHeaderProp
     <NavigationHeader title="时刻" rightButton={rightButton} includeTopInset={theme.effects.glass.enabled} />
     <MomentsCover source={cover.coverSource} name={cover.currentUser.name} avatar={cover.currentUser.avatar}
       onPress={() => setPreviewVisible(true)} onError={cover.handleCoverError} />
+    {inbox && <TouchableOpacity accessibilityRole="button" accessibilityLabel={inbox.label + '，查看时刻消息'}
+      style={styles.inbox} onPress={onOpenInbox}>
+      <View style={styles.faces}>{inbox.actors.map(actor => (
+        <AIAvatar key={actor.actorId} size="small" shape="circle" style={styles.face} name={actor.displayName} avatarUrl={actor.avatar} />
+      ))}</View>
+      <Text numberOfLines={1} style={styles.label}>{inbox.label}</Text>
+      <Ionicons name="chevron-forward" size={15} color="#fff" />
+    </TouchableOpacity>}
     {/* 封面更换与恢复只在时刻设置里维护，首页封面点击就是纯看图。 */}
     <ImageViewerModal visible={previewVisible} sources={[cover.coverSource]}
       onClose={() => setPreviewVisible(false)} />

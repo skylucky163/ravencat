@@ -71,17 +71,20 @@ export class PromptPackAssembler {
       },
     };
     const blocks = await this.createBlocks(scenario, resolvedParams, userIdentity);
-    if (!resolvedParams.runtimeContext?.mail && MAIL_SOCIAL_INBOX_SCENARIOS.includes(scenario)) {
+    const mention = resolvedParams.runtimeContext?.triggerSource === 'moment_mention';
+    if (!mention && !resolvedParams.runtimeContext?.mail && MAIL_SOCIAL_INBOX_SCENARIOS.includes(scenario)
+      && !this.isDefinitionDisabled(resolvedParams, MAIL_SOCIAL_INBOX_PRESET_ITEM.definitionId)) {
       blocks.push(await renderHostPromptProviderBlock(MAIL_SOCIAL_INBOX_PRESET_ITEM.definitionId, { scenario, params: resolvedParams }));
     }
     blocks.push(await renderHostPromptProviderBlock('context.host_cooldown', { scenario, params: resolvedParams }));
     if (resolvedParams.additionalBlocks?.length) {
       blocks.push(...resolvedParams.additionalBlocks);
     }
-    const summaryContext = resolvedParams.runtimeContext?.groupChat
+    // 公开回应只携带当前可见的时刻，不附加私聊历史和其他社交未读。
+    const summaryContext = mention ? null : resolvedParams.runtimeContext?.groupChat
       ? await promptHistoryBuilder.loadGroupSummaryContext(resolvedParams)
       : this.isPrivateConversationScenario(scenario) ? await promptHistoryBuilder.loadPrivateSummaryContext(resolvedParams) : null;
-    const recentMessages = summaryContext ? summaryContext.messages
+    const recentMessages = mention ? [] : summaryContext ? summaryContext.messages
       : await promptHistoryBuilder.loadRecentMessages(scenario, resolvedParams);
     recentMessages.push(...(resolvedParams.runtimeContext?.mail?.history ?? []));
     const background = summaryContext ? await promptHistoryBuilder.loadBackgroundContext(resolvedParams) : '';
@@ -153,14 +156,14 @@ export class PromptPackAssembler {
 
     blocks.push(await renderHostPromptProviderBlock('context.agent_registry', { scenario, params }));
 
-    if (scenario === 'chat.private_reply' && !this.isDefinitionDisabled(params, 'context.moments_social_inbox')) {
+    if (params.runtimeContext?.triggerSource !== 'moment_mention' && scenario === 'chat.private_reply' && !this.isDefinitionDisabled(params, 'context.moments_social_inbox')) {
       blocks.push(await renderHostPromptProviderBlock('context.moments_social_inbox', { scenario, params }));
     }
 
     const scenarioContextBlock = promptPackBlockFactory.createScenarioContextBlock(scenario);
     if (scenarioContextBlock) blocks.push(scenarioContextBlock);
     blocks.push(promptPackBlockFactory.createTimeAwarenessBlock());
-    if (this.isPrivateConversationScenario(scenario)) blocks.push(await renderHostPromptProviderBlock('context.passive_memory', { scenario, params }));
+    if (params.runtimeContext?.triggerSource !== 'moment_mention' && this.isPrivateConversationScenario(scenario)) blocks.push(await renderHostPromptProviderBlock('context.passive_memory', { scenario, params }));
     return blocks;
   }
 
@@ -262,7 +265,12 @@ export class PromptPackAssembler {
         enabled: !this.isDefinitionDisabled(params, 'context.moments_social_inbox'),
       });
     }
-    if (MAIL_SOCIAL_INBOX_SCENARIOS.includes(scenario)) runtimeItems.push(MAIL_SOCIAL_INBOX_PRESET_ITEM);
+    if (MAIL_SOCIAL_INBOX_SCENARIOS.includes(scenario)) {
+      runtimeItems.push({
+        ...MAIL_SOCIAL_INBOX_PRESET_ITEM,
+        enabled: !this.isDefinitionDisabled(params, MAIL_SOCIAL_INBOX_PRESET_ITEM.definitionId),
+      });
+    }
     const runtimeDefinitionIds = new Set(runtimeItems.map((item) => item.definitionId));
     return {
       ...preset,

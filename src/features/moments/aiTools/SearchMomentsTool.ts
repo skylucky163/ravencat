@@ -38,7 +38,7 @@ interface SearchMomentsResult {
  */
 export const definition = {
   name: 'searchMoments',
-  description: '列出或搜索对你可见的时刻（含已读和未读）；不传筛选条件即列出全部。列表是摘要，互动前用 getMomentDetail 读完整内容；结果直接给出 commentId。',
+  description: '翻看你能看到的时刻，读过的和没读的都在。不给条件就是全部；列表只是摘要，想互动先用 getMomentDetail 读完整内容。',
   parameters: {
     type: 'object' as const,
     properties: {

@@ -223,12 +223,13 @@ export class ChatStreamingReplyProjector {
       return;
     }
     if (state.reasoningMessage) {
-      await this.finalizeReasoningMessage(state);
+      await this.finalizeReasoningMessage(state, !state.assistantMessage && !turn.toolCalls.length ? turn.modelReplayJson : undefined);
       updatedMessageIds.push(state.reasoningMessage.id);
     }
     if (state.assistantMessage && !state.assistantFinalized) {
       await this.params.repository.updateMessage(state.assistantMessage.id, {
         status: 'sent',
+        modelReplayJson: turn.modelReplayJson,
         apiMessageId: turn.messageId,
         tokensUsed: turn.usage.totalTokens,
         promptTokens: turn.usage.promptTokens,
@@ -297,6 +298,7 @@ export class ChatStreamingReplyProjector {
       success: true,
       text: state.answerText,
       reasoningText: state.reasoningText || undefined,
+      modelReplayJson: turn.modelReplayJson,
       messageId: turn.messageId,
       totalTokens: turn.usage.totalTokens,
       promptTokens: turn.usage.promptTokens,
@@ -470,12 +472,12 @@ export class ChatStreamingReplyProjector {
     });
   }
 
-  private async finalizeReasoningMessage(state: StreamingTurnState): Promise<void> {
+  private async finalizeReasoningMessage(state: StreamingTurnState, modelReplayJson?: string): Promise<void> {
     if (!state.reasoningMessage || state.reasoningFinalized) {
       return;
     }
     await this.patchReasoningMessage(state, true);
-    await this.params.repository.updateMessage(state.reasoningMessage.id, { status: 'sent' });
+    await this.params.repository.updateMessage(state.reasoningMessage.id, { status: 'sent', modelReplayJson });
     state.reasoningFinalized = true;
     emitChatMessagesPatched({
       sessionId: this.params.sessionId,

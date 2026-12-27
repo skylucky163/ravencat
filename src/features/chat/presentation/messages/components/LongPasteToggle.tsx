@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { showAppDialog, SliderField, ToggleField } from '@shared/ui';
-import { CHAT_TEXT_ATTACHMENT_MAX_LENGTH } from '../../../messages/domain/ChatAttachment';
+import { CHAT_LONG_PASTE_THRESHOLD_MAX } from '../../../messages/domain/ChatAttachment';
 import {
   DEFAULT_CHAT_LONG_PASTE_THRESHOLD,
   isChatLongPasteThreshold,
@@ -9,7 +9,7 @@ import {
   useLongPastePreference,
 } from './longPastePreference';
 
-const thresholdRange = `1～${CHAT_TEXT_ATTACHMENT_MAX_LENGTH.toLocaleString('zh-CN')}`;
+const thresholdRange = `1～${CHAT_LONG_PASTE_THRESHOLD_MAX.toLocaleString('zh-CN')}`;
 
 export function LongPasteToggle({ style }: { style?: StyleProp<ViewStyle> }) {
   const preference = useLongPastePreference();
@@ -61,7 +61,7 @@ export function LongPasteToggle({ style }: { style?: StyleProp<ViewStyle> }) {
         <SliderField label="转为 TXT 的字符阈值"
           description={`默认 ${DEFAULT_CHAT_LONG_PASTE_THRESHOLD.toLocaleString('zh-CN')} 字符。`}
           style={{ paddingHorizontal: 0, paddingBottom: 0, borderBottomWidth: 0 }}
-          min={1} max={CHAT_TEXT_ATTACHMENT_MAX_LENGTH} step={1} integerInput
+          min={1} max={CHAT_LONG_PASTE_THRESHOLD_MAX} step={1} integerInput
           value={draftThreshold ?? preference.threshold} inputValue={draft ?? String(preference.threshold)}
           disabled={saving} error={error}
           onInputChange={(text) => { setDraft(text); setError(undefined); }}

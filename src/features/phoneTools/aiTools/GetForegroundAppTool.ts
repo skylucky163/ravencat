@@ -14,7 +14,7 @@ export interface ForegroundAppResultData {
 
 export const definition = {
   name: 'get_foreground_app',
-  description: '获取当前可靠识别到的前台 Android 应用及其受保护状态，不读取页面内容',
+  description: '看看对方现在开着哪个应用。',
   parameters: {
     type: 'object',
     properties: {},

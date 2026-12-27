@@ -6,6 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import ts from 'typescript';
+import { SCHEMAS } from '../helpers/sqlite-bootstrap-fixture.mjs';
 
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ravencat-schedule-context-'));
@@ -45,8 +46,8 @@ const { loadAIScheduleContext } = load('src/features/companion/application/AISch
 const repository = new SQLiteAIScheduleRepository();
 const now = new Date();
 const at = offset => new Date(now.getTime() + offset * 60000).toISOString();
-db.exec(`PRAGMA foreign_keys=ON; CREATE TABLE ai_assistants(id TEXT PRIMARY KEY);
-  INSERT INTO ai_assistants VALUES ('host'),('other');
+db.exec(`PRAGMA foreign_keys=ON; CREATE TABLE ai_assistants(id TEXT PRIMARY KEY, deleted_at TEXT DEFAULT NULL);
+  INSERT INTO ai_assistants VALUES ('host',NULL),('other',NULL);
   CREATE TABLE conversation_turn_runs(run_id TEXT PRIMARY KEY,status TEXT,terminal_reason TEXT);`);
 db.exec(schema.RAVEN_CAT_COMPANION_STATE_SCHEMA);
 // 从旧约束升级，证明既有计划不丢失，而新增终结原因可以正常写入。
@@ -79,9 +80,10 @@ const context = (runId, targetScheduleId = null) => loadAIScheduleContext({ owne
 try {
   await add('upgrade-preserved');
   await tx.withExclusiveTransactionAsync(() => schema.migrateAIScheduleContext(tx));
-  db.exec('CREATE TABLE raven_cat_contact_settings(id TEXT PRIMARY KEY)');
+  db.exec('CREATE TABLE raven_cat_contact_settings(id TEXT PRIMARY KEY, follow_up_max_silent_count INTEGER NOT NULL DEFAULT 3)');
   await tx.withExclusiveTransactionAsync(() => schema.migrateAIScheduleTiming(tx));
   db.exec(schema.RAVEN_CAT_AI_SCHEDULE_WAIT_SCHEMA);
+  db.exec(SCHEMAS.ravenCatLonging);
   db.exec("INSERT INTO raven_cat_contact_settings(id) VALUES ('default')");
   assert.equal((await repository.getByScheduleId('upgrade-preserved')).summary, '安排 upgrade-preserved');
   const expired = await add('expired', at(-40));
@@ -114,7 +116,8 @@ try {
   const first = await context('user-first');
   assert.match(first, /安排 expired/); assert.match(first, /背景 latest/);
   assert.doesNotMatch(first, /背景 older/, '归并目标改变后，也不能重新投递先前成功回复已经收到的资料');
-  assert.match(first, /get_ai_schedule/);
+  assert.match(first, /跳过/);
+  assert.doesNotMatch(first, /背景 expired|merged_chat|plannedThrough|scheduleId|get_ai_schedule/);
   setRun('user-first', 'failed');
   setRun('user-second', 'active');
   const second = await context('user-second');
@@ -122,15 +125,24 @@ try {
   setRun('user-second', 'committed');
   assert.equal(await context('user-third'), '', '成功提交后单次告知结束');
 
-  const c = await add('chat-collision', at(-1));
+  const c = { ...make('chat-collision', at(-1)), summary: '提醒枫渡吃饭', details: '问问她吃午饭了没有',
+    sourceConversationId: 'test-chat', sourceMessageIds: ['1', '2'], sourceExcerpt: '用户：中午提醒我吃饭\nAI：好呀' };
+  assert.equal((await repository.createScheduled(c, at(-90))).status, 'created');
   await repository.mergeDueIntoChat('host', at(0));
   setRun('chat-live', 'active');
-  assert.match(await context('chat-live'), /背景 chat-collision/);
+  const chat = await context('chat-live');
+  const planned = new Date(c.remindAt);
+  const clock = [planned.getHours(), planned.getMinutes()].map(value => String(value).padStart(2, '0')).join(':');
+  assert.ok(chat.includes(clock), '按设备本地时间展示原定时间');
+  assert.match(chat, /提醒枫渡吃饭.*聊天/);
+  assert.match(chat, /问问她吃午饭了没有/);
+  assert.match(chat, /用户：中午提醒我吃饭[\s\S]*AI：好呀/);
+  assert.doesNotMatch(chat, /chat-collision|merged_chat|list_ai_schedules/);
   assert.equal((await repository.getByScheduleId(c.scheduleId)).cancelledReason, 'merged_chat');
   assert.equal(await repository.prepareDispatch(dispatch(c)), null);
   assert.equal(await context('other-live'), '', '另一个进行中的请求不能抢走已绑定结果');
   setRun('chat-live', 'cancelled');
-  assert.match(await context('chat-retry'), /背景 chat-collision/);
+  assert.match(await context('chat-retry'), /提醒枫渡吃饭/);
   setRun('chat-retry', 'committed'); await context('after-chat');
 
   const failed = await add('model-failed', at(-1));
@@ -138,7 +150,9 @@ try {
   await repository.consumeClaimed({ scheduleId: failed.scheduleId, runId: 'failed-run', consumedAt: at(0),
     completionDisposition: 'agent_terminal', failureCode: 'MODEL_REQUEST_FAILED' });
   setRun('failure-feedback', 'active');
-  assert.match(await context('failure-feedback'), /MODEL_REQUEST_FAILED/);
+  const failureFeedback = await context('failure-feedback');
+  assert.match(failureFeedback, /没能完成回复/);
+  assert.doesNotMatch(failureFeedback, /MODEL_REQUEST_FAILED/);
   setRun('failure-feedback', 'committed');
   assert.equal(await context('failure-after'), '');
 
@@ -150,7 +164,7 @@ try {
   assert.equal((await repository.getByScheduleId(interrupted.scheduleId)).status, 'consumed');
   await repository.consumeClaimed({ scheduleId: interrupted.scheduleId, runId: 'old-autonomous', consumedAt: at(0),
     completionDisposition: 'interrupted', failureCode: 'CANCELLED_BY_USER' });
-  assert.match(await context('user-wins'), /merged_chat/, '旧 finally 的失败信息不能覆盖已经交接的背景');
+  assert.match(await context('user-wins'), /聊天/, '旧 finally 的失败信息不能覆盖已经交接的背景');
 
   const consumedEarly = await add('consumed-before-handoff', at(-1));
   await repository.claimScheduled({ conversationId: 'test-chat', ...dispatch(consumedEarly), claimedAt: at(0), runId: 'old-consumed' });
@@ -173,11 +187,20 @@ try {
   }
   setRun('bulk-run', 'active');
   const bulk = await context('bulk-run', 'bulk-target');
-  assert.match(bulk, /"totalCount":22/);
-  assert.match(bulk, /尚未展开/);
+  assert.match(bulk, /共 22 项/);
+  assert.match(bulk, /2 项未列出/);
+  assert.match(bulk, /list_ai_schedules/);
   assert.ok(bulk.length < 8_000, '积压结果只能形成有界摘要，不挤爆当前对话');
   setRun('bulk-run', 'committed');
   assert.equal(await context('after-bulk', 'bulk-target'), '', '汇总成功交付后未展开记录也不能变成永远等待已结束日程的残留');
+  for (const id of ['long-a', 'long-b']) {
+    const item = { ...make(id, at(-2)), details: '长备注'.repeat(1300) };
+    await repository.createScheduled(item, at(-90));
+    await repository.mergeScheduled(id, 'long-target', at(0));
+  }
+  const long = await context('long-run', 'long-target');
+  assert.ok(long.length < 8_000);
+  assert.match(long, /安排 long-b.*get_ai_schedule.*long-b/, '长备注省略时保留摘要和详情查询线索');
   const inherited = await add('source-failure', at(-4));
   const failedTarget = await add('target-failure', at(-1));
   assert.equal((await repository.prepareDispatch(dispatch(inherited))).scheduleId, failedTarget.scheduleId);
@@ -189,7 +212,7 @@ try {
     completionDisposition: 'agent_terminal', failureCode: 'MODEL_REQUEST_FAILED' });
   const inheritedFeedback = await context('after-inherited-failure');
   assert.match(inheritedFeedback, /背景 source-failure/);
-  assert.match(inheritedFeedback, /MODEL_REQUEST_FAILED/, '胜出日程失败后，它继承的旧背景必须一并转交聊天');
+  assert.match(inheritedFeedback, /没能完成回复/, '胜出日程失败后，它继承的旧背景必须一并转交聊天');
   const restart = await add('restart-task', at(-1));
   await repository.mergeScheduled(restart.scheduleId, null, at(0), 'dispatch_failed');
   setRun('restart-reply', 'active');

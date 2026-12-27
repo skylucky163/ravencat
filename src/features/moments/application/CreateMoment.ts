@@ -29,6 +29,7 @@ export interface MomentAudienceDirectory {
 }
 
 export interface CreateUserMomentInput {
+  mentionAgentIds?: readonly string[];
   content: string;
   /** 可选显示地点；空/undefined 归一化为「没有地点」。 */
   locationLabel?: string | null;
@@ -80,7 +81,7 @@ export async function prepareUserMoment(
   input: CreateUserMomentInput
 ): Promise<RepositoryCreateMomentInput> {
   const profile = await getCurrentUserProfile();
-  return prepareMoment(directory, {
+  const prepared = await prepareMoment(directory, {
     authorType: 'user',
     authorId: SELF_USER_PROFILE_ID,
     authorNameSnapshot: profile.name,
@@ -89,6 +90,11 @@ export async function prepareUserMoment(
     audience: input.audience,
     abortSignal: input.abortSignal,
   });
+  const mentionAgentIds = [...new Set(input.mentionAgentIds)];
+  if (mentionAgentIds.some(id => !prepared.deliveryRecipientAgentIds.includes(id))) {
+    throw new MomentDomainError('moment_not_visible', '被 @ 的 AI 不在可见范围内，请修改可见范围或移除点名。');
+  }
+  return { ...prepared, mentionAgentIds };
 }
 
 /** AI 发布入口：作者固定为调用方声明的 agentId（trusted runtime 注入）。 */

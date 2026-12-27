@@ -3,10 +3,16 @@ import assert from 'node:assert/strict';
 import { loadTypeScriptModule as load } from '../helpers/load-typescript-module.mjs';
 
 const records = [];
-const capture = load('src/platform/ai/HttpExchangeCapture.ts', { './HttpExchangeDiagnostics': { aiHttpDiagnostics: {
-  beginCapture: async () => 1,
-  record: async record => { records.push(record); },
-} } });
+const capture = load('src/platform/ai/HttpExchangeCapture.ts', {
+  './HttpExchangeDiagnostics': { aiHttpDiagnostics: {
+    beginCapture: async () => 1,
+    record: async record => { records.push(record); },
+  } },
+  './HttpDiagnosticSummary': load('src/platform/ai/HttpDiagnosticSummary.ts', {
+    './errorMapping': load('src/platform/ai/errorMapping.ts'),
+    './OpenAIMessageDecoder': load('src/platform/ai/OpenAIMessageDecoder.ts'),
+  }),
+});
 const { BaseAIClient } = load('src/platform/ai/BaseAIClient.ts', {
   './OpenAIMessageDecoder': load('src/platform/ai/OpenAIMessageDecoder.ts'),
   './reasoning': load('src/platform/ai/reasoning.ts'),
@@ -135,6 +141,40 @@ try {
       controller.close();
     } }), { headers: { 'Content-Type': 'text/event-stream' } });
   };
+  const source = { content: '  前一轮\r\n\n第二段  ', reasoning_content: '  原生思考\n', reasoning_details: details };
+  {
+    const client = create({ baseURL: 'https://api.deepseek.com/v1' });
+    const modelReplay = { message: { content: null, tool_calls: [tool], reasoning_content: source.reasoning_content },
+      results: [{ role: 'tool', tool_call_id: tool.id, name: tool.function.name, content: '' }] };
+    const initial = buildAgentModelMessages([
+      { role: 'assistant', content: '工具状态', modelReplay },
+      { role: 'assistant', content: '显示', modelReplay: { message: { content: '原文' } } }, ...messages,
+    ], []);
+    serve('complete', JSON.stringify({ choices: [{ message: { content: '完成' }, finish_reason: 'stop' }] }));
+    assert.equal((await client.chatWithTools(initial, tools)).success, true);
+    assert.deepEqual(requests.at(-1).messages, [{ role: 'assistant', ...modelReplay.message },
+      ...modelReplay.results, { role: 'assistant', content: '原文', reasoning_content: '' }, ...messages]);
+  }
+  for (const [host, message, expected] of [
+    ['api.moonshot.cn', source, { content: source.content, reasoning_content: source.reasoning_content }],
+    ['api.deepseek.com', source, { content: source.content, reasoning_content: source.reasoning_content }],
+    ['openrouter.ai', source, { content: source.content, reasoning_details: details }],
+    ['api.mistral.ai', { ...source, content: [thinking('甲'), plain('乙'), thinking('丙')] },
+      { content: [thinking('甲'), plain('乙'), thinking('丙')] }],
+    ['generativelanguage.googleapis.com', { content: '答', thought_signature: 'opaque' }, { content: '答', thought_signature: 'opaque' }],
+    ['relay.invalid', source, source],
+    ['relay.invalid', { content: '答', reasoning_content: '' }, { content: '答', reasoning_content: '' }],
+  ]) {
+    const target = create({ baseURL: `https://${host}/v1` });
+    const persisted = buildAgentModelMessages([{ role: 'assistant', content: '末段', modelReplay: { message } }, ...messages], []);
+    serve('complete', JSON.stringify({ choices: [{ message: { content: '继续' }, finish_reason: 'stop' }] }));
+    assert.equal((await target.chat(persisted)).success, true);
+    assert.deepEqual(requests.at(-1).messages[0], { role: 'assistant', ...expected }, host);
+    const inside = buildAgentModelMessages([], [{ role: 'assistant', content: '展示文本',
+      reasoningText: '展示思考', reasoningReplay: message, toolCalls: [] }]);
+    assert.equal((await target.chat(inside)).success, true);
+    assert.deepEqual(requests.at(-1).messages[0], { role: 'assistant', ...expected, tool_calls: [] }, host);
+  }
   for (const transport of ['complete', 'fetch', 'xhr']) {
     const client = create();
     for (const sample of samples) {
@@ -144,9 +184,13 @@ try {
       serve(transport, expectedRaw);
       const events = [];
       const result = transport === 'complete'
-        ? await target.chat(messages, { allowReasoningLengthRetry: false })
+        ? await target.chat(messages)
         : await target.chatStream(messages, { onDelta: event => events.push(event) });
       assert.equal(result.success, true, sample.name);
+      if (transport === 'complete') assert.deepEqual(result.rawAssistantMessage, sample.message);
+      if (sample.message.reasoning_content !== undefined) {
+        assert.equal(result.rawAssistantMessage.reasoning_content, sample.message.reasoning_content, sample.name);
+      }
       assert.equal(result.text, transport === 'complete' ? sample.completeAnswer ?? sample.answer : sample.answer, sample.name);
       assert.equal(result.reasoningText, transport === 'complete' ? sample.reasoning : sample.streamReasoning ?? sample.reasoning, sample.name);
       if (sample.details) assert.deepEqual(result.reasoningReplay.reasoning_details, sample.details);
@@ -159,6 +203,85 @@ try {
       assertions++;
     }
 
+    const gemini = create({ model: 'gemini-3.8-flash' });
+    const geminiGateway = new AgentModelGateway(gemini);
+    const readTurn = async (message, deltas, snapshot, events = []) => {
+      const finish_reason = message.tool_calls ? 'tool_calls' : 'stop';
+      const final = JSON.stringify({ choices: [{ message: snapshot ?? message, finish_reason }] });
+      serve(transport, transport === 'complete' ? JSON.stringify({ choices: [{ message, finish_reason }] })
+        : snapshot ? sse(deltas, null, false) + `data: ${final}\n\ndata: [DONE]\n\n` : sse(deltas, finish_reason));
+      return geminiGateway[transport === 'complete' ? 'complete' : 'stream']({ messages, tools }, event => events.push(event));
+    };
+    const replayTurn = async turn => {
+      const results = turn.toolCalls.map(({ id, name }) => ({ role: 'tool', toolCallId: id, name, content: '已完成' }));
+      const input = buildAgentModelMessages(messages, [...turn.historyItems, ...results]);
+      serve('complete', JSON.stringify({ choices: [{ message: { content: '下一轮' }, finish_reason: 'stop' }] }));
+      assert.equal((await gemini.chatWithTools(input, tools)).success, true);
+      return requests.at(-1).messages.slice(1);
+    };
+    for (const signature of [
+      { thought_signature: 'sig-direct==' }, { thoughtSignature: 'sig-camel==' },
+      { extra_content: { google: { thought_signature: 'sig-google==' } } },
+    ]) {
+      const signed = { ...tool, ...signature };
+      const parallel = { ...tool, id: 'second' };
+      const fragments = [
+        { tool_calls: [{ ...tool, index: 0, function: { name: 'inspect', arguments: '{' } }, { ...parallel, index: 1 }] },
+        { tool_calls: [{ index: 0, function: { arguments: '}' } }] },
+      ];
+      for (const mode of ['delta', 'snapshot', 'both']) {
+        if (transport === 'complete' && mode !== 'delta') continue;
+        const events = [];
+        const hasSignatureDelta = transport !== 'complete' && mode !== 'snapshot';
+        const message = { content: hasSignatureDelta ? '' : null, tool_calls: [signed, parallel] };
+        const deltas = hasSignatureDelta
+          ? [...fragments, { content: '', tool_calls: [{ index: 0, ...signature }] }] : fragments;
+        const turn = await readTurn(message, deltas, mode === 'delta' ? undefined : message, events);
+        assert.deepEqual(turn.rawAssistantMessage, transport === 'complete' ? message : { role: 'assistant', ...message });
+        assert.deepEqual(turn.toolCalls, [tool, parallel].map((call, index) => ({
+          id: call.id, name: 'inspect', arguments: '{}', index,
+        })), '工具只能收到业务参数，完整快照不能把已有参数重复追加');
+        assert.doesNotMatch(JSON.stringify(events.filter(event => event.type.startsWith('tool_call'))), /sig-/);
+        const [assistant, ...outcomes] = await replayTurn(turn);
+        assert.deepEqual(assistant, { role: 'assistant', ...message }, '并行工具签名保持首项原位置，不复制到其他调用');
+        assert.deepEqual(outcomes.map(item => item.tool_call_id), [tool.id, parallel.id]);
+      }
+    }
+    for (const fields of [
+      { thought_signature: 'sig-message==' },
+      { thoughtSignature: 'sig-message-camel==' },
+      { extra_content: { google: { thought_signature: 'sig-message-extra==' } } },
+      { reasoning_details: [{ type: 'thinking', thoughtSignature: 'sig-relay==' }] },
+    ]) {
+      const message = { content: '答复', ...fields };
+      const turn = await readTurn(message, [text('答复'), { content: '', ...fields }], message);
+      assert.equal(turn.assistantText, '答复');
+      assert.equal(turn.reasoningText, '');
+      assert.deepEqual(turn.rawAssistantMessage, transport === 'complete' ? message : { role: 'assistant', ...message });
+      const [sent] = await replayTurn(turn);
+      assert.deepEqual(sent, { role: 'assistant', ...message, tool_calls: [] });
+      assert.equal(JSON.stringify(sent).split('sig-').length, 2, '重复快照中的签名只回传一次');
+      if (transport !== 'complete') {
+        const tail = await readTurn(message, [text('答复'), { content: '', ...fields }]);
+        assert.deepEqual(tail.rawAssistantMessage, turn.rawAssistantMessage, '末尾空文本中的签名不能丢弃');
+        const partial = await readTurn(message, [text('答复'), { content: '', ...fields }], { content: '答复' });
+        assert.deepEqual(partial.rawAssistantMessage, turn.rawAssistantMessage, '仅汇总正文的快照不能擦除签名');
+        const signedEnd = await readTurn(message, [text('答复')], { content: '', ...fields });
+        assert.deepEqual(signedEnd.rawAssistantMessage, turn.rawAssistantMessage, '单独收尾的签名快照不能撤销已交付正文');
+      }
+    }
+    const signedParts = [plain('答复'), { ...plain(''), thoughtSignature: 'sig-part==' }];
+    const partsTurn = await readTurn({ content: signedParts }, signedParts.map(part => ({ content: [part] })));
+    assert.deepEqual((await replayTurn(partsTurn))[0].content, signedParts);
+    if (transport !== 'complete') {
+      const flattened = await readTurn({ content: signedParts }, signedParts.map(part => ({ content: [part] })), text('答复'));
+      assert.deepEqual((await replayTurn(flattened))[0].content, signedParts);
+      const signed = { ...tool, thought_signature: 'sig-final==' };
+      const snapshot = { content: null, tool_calls: [signed] };
+      const finalized = await readTurn(snapshot, [{ content: '', tool_calls: [{ ...tool, index: 0 }] }], snapshot);
+      assert.deepEqual((await replayTurn(finalized))[0], { role: 'assistant', ...snapshot });
+    }
+
     // 经真实 adapter / collector / 历史装配，再让同一个 Client 序列化下一轮。
     for (const opaqueOnly of [false, true]) {
       const replayContent = opaqueOnly ? '' : [thinking('思考'), plain('先查')];
@@ -169,15 +292,22 @@ try {
         { tool_calls: [{ index: 0, function: { arguments: '}' } }] }];
       serve(transport, transport === 'complete' ? JSON.stringify({ choices: [{ message: toolMessage, finish_reason: 'tool_calls' }] }) : sse(toolDeltas, 'tool_calls'));
       const gateway = new AgentModelGateway(client);
+      const stepBefore = requests.length;
       const turn = await gateway[transport === 'complete' ? 'complete' : 'stream']({ messages, tools });
+      assert.equal(requests.length, stepBefore + 1, '工具首步只发送一次 HTTP');
       assert.equal(turn.assistantText, opaqueOnly ? '' : '先查');
+      assert.deepEqual(turn.rawAssistantMessage.content, replayContent);
+      assert.deepEqual(turn.rawAssistantMessage.reasoning_details, replayDetails);
+      assert.deepEqual(turn.rawAssistantMessage.tool_calls, [tool]);
       assert.equal(turn.reasoningText, opaqueOnly ? '' : '思考');
       assert.deepEqual(turn.historyItems[0].reasoningReplay, turn.reasoningReplay);
       assert.deepEqual(turn.reasoningReplay.reasoning_details, replayDetails);
       const nextMessages = buildAgentModelMessages(messages, [...turn.historyItems,
         { role: 'tool', toolCallId: tool.id, name: 'inspect', content: '已完成' }]);
       serve('complete', JSON.stringify({ choices: [{ message: { content: '完成' }, finish_reason: 'stop' }] }));
+      const followupBefore = requests.length;
       assert.equal((await client.chatWithTools(nextMessages, tools)).success, true);
+      assert.equal(requests.length, followupBefore + 1, '工具结果续轮只发送一次 HTTP');
       const sent = requests.at(-1).messages[1];
       assert.deepEqual(sent.content, toolMessage.content);
       assert.deepEqual(sent.reasoning_details, replayDetails);
@@ -192,6 +322,8 @@ try {
     serve(transport, sse(['<th', 'ink>中', '文</thi', 'nk>答复'].map(text), 'stop', false));
     const result = await create().chatStream(messages);
     assert.equal(result.text, '答复'); assert.equal(result.reasoningText, '中文');
+    assert.equal(result.rawAssistantMessage.content, '<think>中文</think>答复');
+    assert.equal(Object.hasOwn(result.rawAssistantMessage, 'reasoning_content'), false);
     chunkSize = 11;
     serve(transport, sse([native('思考'), text('答复')]) + sse([text('迟到正文')], 'stop', false));
     assert.equal((await create().chatStream(messages)).text, '答复', 'DONE 后同批尾帧不得继续交付');
@@ -200,11 +332,13 @@ try {
       + `data: ${JSON.stringify(snapshot)}\n\ndata: [DONE]\n\n`);
     const snap = await create().chatStream(messages);
     assert.equal(snap.text, '答复'); assert.equal(snap.reasoningText, '思考');
+    assert.deepEqual(snap.rawAssistantMessage, { role: 'assistant', ...snapshot.choices[0].message });
     assert.deepEqual(snap.reasoningReplay.reasoning_details, details, '完整快照不可再次拼接签名或密文');
     serve(transport, sse([{ reasoning_content: '思考', reasoning_details: details }, text('答')], null, false)
       + 'data: {"choices":[{"message":{"content":"答复"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
     const partialSnapshot = await create().chatStream(messages);
     assert.equal(partialSnapshot.text, '答复'); assert.equal(partialSnapshot.reasoningText, '思考');
+    assert.deepEqual(partialSnapshot.rawAssistantMessage, snap.rawAssistantMessage);
     assert.deepEqual(partialSnapshot.reasoningReplay.reasoning_details, details, '正文快照没有提供的思考字段必须保留');
 
     const whitespaceSnapshot = { choices: [{ message: native(' \n') }] };
@@ -212,6 +346,7 @@ try {
       + `data: ${JSON.stringify(whitespaceSnapshot)}\n\n`
       + sse([native('思考'), text('答复')]));
     const thoughtAfterSnapshot = await create().chatStream(messages);
+    assert.equal(thoughtAfterSnapshot.rawAssistantMessage.reasoning_content, ' \n思考');
     assert.equal(thoughtAfterSnapshot.reasoningText, ' \n思考', '快照替换已有前缀，后续分片保留该前缀且不重复拼接');
 
     const controller = new AbortController(), received = [], cancelledClient = create();
@@ -285,7 +420,7 @@ try {
       const value = transport === 'complete' ? JSON.stringify({ choices: [{ message: sample.message, finish_reason: 'stop' }] }) : sse(sample.deltas);
       serve(transport, value);
       const events = [];
-      const result = transport === 'complete' ? await client.chat(messages, { allowReasoningLengthRetry: false })
+      const result = transport === 'complete' ? await client.chat(messages)
         : await client.chatStream(messages, { onDelta: event => events.push(event) });
       assert.equal(result.success, !sample.failed, `${transport}/${sample.name}`);
       const record = records.at(-1);
@@ -473,7 +608,7 @@ try {
           task: {}, history: [], tools: [], transport: stream ? 'stream' : 'complete',
           signal: new AbortController().signal,
         }), /HTTP 400/u);
-        assert.equal(modelGateway.requireModelRequestError().parameterRejected, true);
+        assert.match(modelGateway.requireModelRequestError().message, /HTTP 400.*max_tokens/u);
       } finally {
         globalThis.fetch = savedFetch;
       }
@@ -484,8 +619,256 @@ try {
     serve(transport, stream ? `data: ${rejected}\n\n` : rejected);
     const client = create({ maxTokens: 256 });
     const envelope = stream ? await client.chatStream(messages) : await client.chat(messages);
-    assert.equal(envelope.parameterRejected, true, 'HTTP 200 内的明确参数错误也应交给用户修正');
+    assert.equal(envelope.success, false);
+    assert.match(envelope.error, /Unsupported parameter: max_tokens/u);
   }
+
+  // reasoning-only 截断不再扩额重发：默认调用只发一次 HTTP，并保留首次响应事实。
+  for (const maxTokens of [512, 8192]) {
+    const client = create({ maxTokens });
+    const rawMessage = { role: 'assistant', content: '', reasoning_content: '额度内的未竟思考' };
+    serve('complete', JSON.stringify({
+      id: 'truncated-first', usage: { prompt_tokens: 11, completion_tokens: 512, total_tokens: 523 },
+      choices: [{ message: rawMessage, finish_reason: 'length' }],
+    }));
+    for (const invoke of [() => client.chat(messages), () => client.chatWithTools(messages, tools)]) {
+      const before = requests.length;
+      const result = await invoke();
+      assert.equal(result.success, true);
+      assert.equal(requests.length, before + 1, `maxTokens=${maxTokens} 默认调用不得重发`);
+      assert.equal(requests.at(-1).max_tokens, maxTokens);
+      assert.equal(client.config.maxTokens, maxTokens, '客户端配置额度不得被改写');
+      assert.equal(result.finishReason, 'length');
+      assert.equal(result.text, '', '思考截断不制造正文');
+      assert.equal(result.reasoningText, '额度内的未竟思考');
+      assert.deepEqual(result.rawAssistantMessage, rawMessage);
+      assert.deepEqual([result.promptTokens, result.completionTokens, result.totalTokens], [11, 512, 523]);
+    }
+  }
+
+  // 海外 Coding Plan 与国内 Coding Plan 同为 native 回放：wire 只带原生 reasoning_content。
+  for (const baseURL of ['https://api.kimi.com/coding/v1', 'https://api.kimi.ai/coding/v1']) {
+    const client = create({ baseURL, model: 'k3.1-pro', disableThinking: true, reasoningEffort: 'high', maxTokens: 512 });
+    const roundMessage = { role: 'assistant', content: null, reasoning_content: '原生思考原文',
+      reasoning_details: [{ index: 0, type: 'reasoning.text', text: '原生思考原文', id: 'detail-1' }], tool_calls: [tool] };
+    serve('complete', JSON.stringify({ choices: [{ message: roundMessage, finish_reason: 'tool_calls' }] }));
+    const before = requests.length;
+    const first = await client.chatWithTools(messages, tools);
+    assert.equal(first.success, true);
+    assert.equal(first.isToolCall, true);
+    assert.equal(requests.length, before + 1);
+    assert.equal(requests.at(-1).reasoning_effort, 'high');
+    assert.equal(Object.hasOwn(requests.at(-1), 'thinking'), false);
+
+    serve('complete', JSON.stringify({ choices: [{ message: { role: 'assistant', content: '完成' }, finish_reason: 'stop' }] }));
+    const followup = [...messages, { role: 'assistant', content: '', reasoningReplay: first.reasoningReplay, tool_calls: first.toolCalls },
+      { role: 'tool', tool_call_id: first.toolCalls[0].id, name: 'inspect', content: '结果' }];
+    assert.equal((await client.chatWithTools(followup, tools)).success, true);
+    const sent = requests.at(-1).messages.find((message) => message.tool_calls?.length);
+    assert.equal(sent.reasoning_content, '原生思考原文');
+    assert.equal(Object.hasOwn(sent, 'reasoning_details'), false, 'native 协议只回放原生 reasoning_content');
+    assert.equal(Object.hasOwn(sent, 'reasoningReplay'), false);
+  }
+
+  // 固定思考模型保存关闭偏好时，工具轮回放安全仍按思考开启裁决，不借用关闭豁免。
+  for (const [baseURL, model] of [
+    ['https://api.moonshot.cn/v1', 'kimi-k3'],
+    ['https://api.kimi.com/coding/v1', 'k3.1-pro'],
+    ['https://api.kimi.ai/coding/v1', 'k3'],
+  ]) {
+    const client = create({ baseURL, model, disableThinking: true, reasoningEffort: 'high', maxTokens: 512 });
+    const brokenDetails = [
+      { index: 0, type: 'reasoning.encrypted', id: 'a', data: 'a' },
+      { index: 0, type: 'reasoning.encrypted', id: 'b', data: 'b' },
+    ];
+    const message = { role: 'assistant', content: '正文', reasoning_details: brokenDetails, tool_calls: [tool] };
+    serve('complete', JSON.stringify({ choices: [{ message, finish_reason: 'tool_calls' }] }));
+    const before = requests.length;
+    const blocked = await client.chatWithTools(messages, tools);
+    assert.equal(blocked.success, false, `${model} 固定思考下不得借用关闭偏好跳过回放安全`);
+    assert.match(blocked.error, /无法安全回放/);
+    assert.equal(requests.length, before + 1, '回放裁决失败不触发重发');
+  }
+
+  // thinkingMode 三态在四种聊天入口与连接测试共用同一出站参数，legacy disableThinking 仅在 thinkingMode 缺省时兼容。
+  const factory = load('src/platform/ai/OpenAIClient.ts', { './BaseAIClient': { BaseAIClient } });
+  const connection = load('src/platform/ai/connectionTest.ts', { './OpenAIClient': factory });
+  const reasoning = load('src/platform/ai/reasoning.ts');
+  const switchKeys = ['thinking', 'enable_thinking', 'reasoning', 'reasoning_effort'];
+  const thinkingFields = body => {
+    const picked = {};
+    for (const key of switchKeys) if (Object.hasOwn(body, key)) picked[key] = body[key];
+    return picked;
+  };
+  const runThinkingEntries = async (baseURL, model, options, expectedFields, label) => {
+    const completeRaw = JSON.stringify({ choices: [{ message: { content: '答复' }, finish_reason: 'stop' }] });
+    const streamRaw = sse([text('答复')]);
+    globalThis.XMLHttpRequest = undefined;
+    const client = factory.createAIClient({ baseURL, apiKey: 'fixture-only-not-a-key', model, ...options });
+    const before = requests.length;
+    serve('complete', completeRaw);
+    assert.equal((await client.chat(messages)).success, true);
+    serve('fetch', streamRaw);
+    assert.equal((await client.chatStream(messages)).success, true);
+    serve('complete', completeRaw);
+    assert.equal((await client.chatWithTools(messages, tools)).success, true);
+    serve('fetch', streamRaw);
+    assert.equal((await client.chatStreamWithTools(messages, tools)).success, true);
+    serve('complete', completeRaw);
+    const tested = await connection.testAPIConnection(baseURL, 'fixture-only-not-a-key', model, options);
+    assert.equal(tested.success, true, label);
+    assert.equal(requests.length, before + 5, `${label}：四种入口与连接测试各只发一次 HTTP，不重试`);
+    const bodies = requests.slice(before);
+    for (const body of bodies) {
+      assert.deepEqual(thinkingFields(body), expectedFields, `${label} 思考参数`);
+      assert.equal(body.model, model);
+      assert.equal('thinkingPolicy' in body || 'supportedParameters' in body || 'supported_parameters' in body, false);
+      assert.equal(JSON.stringify(body).includes('reasoningReplay'), false, '内部回放包装不出站');
+    }
+    return bodies;
+  };
+
+  const { fetchModelList } = load('src/platform/ai/modelDiscovery.ts', {
+    './baseUrl': load('src/platform/ai/baseUrl.ts'), './errorMapping': load('src/platform/ai/errorMapping.ts'),
+  });
+  const catalogURL = 'https://relay.invalid/v1';
+  const httpFixture = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ data: [
+    { id: 'Vendor/A', supported_parameters: ['tools', 'enable_thinking', 'reasoning_effort', 'enable_thinking', 'apiKey'] },
+    { id: 'Vendor/B', supported_parameters: ['tools'] },
+    { id: 'Vendor/C', supported_parameters: ['thinking', { type: 'enabled' }] },
+    { id: 'Vendor/D' }, { id: 'Vendor/E', supported_parameters: [] },
+  ] });
+  const catalog = await fetchModelList(catalogURL, 'fixture-only');
+  globalThis.fetch = httpFixture;
+  assert.deepEqual(catalog.map(item => item.supportedParameters), [
+    ['enable_thinking', 'reasoning_effort'], [], undefined, undefined, [],
+  ]);
+  const high = { thinkingMode: 'on', reasoningEffort: 'high' };
+  for (const [thinkingPolicy, expected] of [
+    [{ supportedParameters: catalog[0].supportedParameters }, { enable_thinking: true, reasoning_effort: 'high' }],
+    [{ supportedParameters: ['thinking'] }, { thinking: { type: 'enabled' } }],
+    [{ supportedParameters: ['reasoning'] }, { reasoning: { effort: 'high', exclude: false } }],
+    [{ supportedParameters: [] }, {}],
+    [{ format: 'thinking', supportedParameters: [] }, { thinking: { type: 'enabled' }, reasoning_effort: 'high' }],
+    [{ format: 'reasoning_effort' }, { reasoning_effort: 'high' }],
+    [{ format: 'none', supportedParameters: ['reasoning'] }, {}],
+  ]) {
+    await runThinkingEntries(catalogURL, catalog[0].id, { ...high, thinkingPolicy }, expected, JSON.stringify(thinkingPolicy));
+  }
+  await runThinkingEntries(catalogURL, 'Vendor/A', { ...high, thinkingMode: 'off', thinkingPolicy: { format: 'enable_thinking' } },
+    { enable_thinking: false }, '手动关闭不带强度');
+  const conflict = { ...high, thinkingPolicy: { format: 'none', supportedParameters: [] } };
+  await runThinkingEntries('https://api.moonshot.cn/v1', 'kimi-k3', { ...conflict, thinkingMode: 'off' },
+    { reasoning_effort: 'high' }, '固定思考不受外部格式覆盖');
+  await runThinkingEntries('https://api.deepseek.com/v1', 'deepseek-v4-flash', conflict,
+    { thinking: { type: 'enabled' }, reasoning_effort: 'high' }, 'DeepSeek 官方格式');
+  await runThinkingEntries('https://generativelanguage.googleapis.com/v1beta/openai', 'gemini-3-pro', conflict,
+    { reasoning_effort: 'high' }, 'Gemini 官方兼容接口');
+  await runThinkingEntries('https://openrouter.ai/api/v1', 'Vendor/A', conflict, {}, 'OpenRouter 未声明支持');
+  await runThinkingEntries('https://openrouter.ai/api/v1', 'Vendor/A',
+    { ...high, thinkingPolicy: { format: 'none', supportedParameters: ['reasoning'] } },
+    { reasoning: { effort: 'high', exclude: false } }, 'OpenRouter 声明支持');
+
+  for (const [baseURL, model] of [
+    ['https://api.moonshot.cn/v1', 'kimi-k3'],
+    ['https://api.moonshot.ai/v1', 'kimi-k3.1-pro'],
+    ['https://api.kimi.com/coding/v1', 'k3.1-pro'],
+    ['https://api.kimi.com/coding', 'k3.2-flash'],
+    ['https://api.kimi.com/coding', 'k3'],
+  ]) {
+    for (const mode of ['default', 'on', 'off']) {
+      assert.equal(reasoning.resolveThinkingDisabled(baseURL, model, mode), false, `${model} 固定思考恒为 false`);
+      assert.equal(reasoning.resolveThinkingPlan({ baseURL, model, thinkingMode: mode }).thinkingDisabled, false);
+      await runThinkingEntries(baseURL, model, { thinkingMode: mode, disableThinking: mode !== 'off', reasoningEffort: 'auto' }, {}, `${model}/${mode}/auto`);
+      await runThinkingEntries(baseURL, model, { thinkingMode: mode, reasoningEffort: 'high' }, { reasoning_effort: 'high' }, `${model}/${mode}/high`);
+    }
+  }
+
+  for (const [baseURL, model, onFields, offFields] of [
+    ['https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen3-32b', { enable_thinking: true }, { enable_thinking: false }],
+    ['https://api.deepseek.com/v1', 'deepseek-v4-flash', { thinking: { type: 'enabled' } }, { thinking: { type: 'disabled' } }],
+    ['https://api.moonshot.cn/v1', 'kimi-k2.6', { thinking: { type: 'enabled' } }, { thinking: { type: 'disabled' } }],
+    ['https://open.bigmodel.cn/api/paas/v4', 'glm-5.2', { thinking: { type: 'enabled' } }, { thinking: { type: 'disabled' } }],
+  ]) {
+    assert.equal(reasoning.resolveThinkingDisabled(baseURL, model, 'default'), undefined);
+    assert.equal(reasoning.resolveThinkingDisabled(baseURL, model, 'on'), false);
+    assert.equal(reasoning.resolveThinkingDisabled(baseURL, model, 'off'), true);
+    await runThinkingEntries(baseURL, model, { thinkingMode: 'default' }, {}, `${model}/default/auto`);
+    await runThinkingEntries(baseURL, model, { thinkingMode: 'on' }, onFields, `${model}/on/auto`);
+    await runThinkingEntries(baseURL, model, { thinkingMode: 'off' }, offFields, `${model}/off/auto`);
+    // thinkingMode 显式存在时绝不被旧布尔覆盖。
+    await runThinkingEntries(baseURL, model, { thinkingMode: 'default', disableThinking: false }, {}, `${model}/default 覆盖 false`);
+    await runThinkingEntries(baseURL, model, { thinkingMode: 'default', disableThinking: true }, {}, `${model}/default 覆盖 true`);
+    await runThinkingEntries(baseURL, model, { thinkingMode: 'on', disableThinking: true }, onFields, `${model}/on 覆盖 true`);
+    await runThinkingEntries(baseURL, model, { thinkingMode: 'off', disableThinking: false }, offFields, `${model}/off 覆盖 false`);
+    // 旧布尔兼容与完全未指定路径。
+    await runThinkingEntries(baseURL, model, { disableThinking: false }, onFields, `${model}/legacy false`);
+    await runThinkingEntries(baseURL, model, { disableThinking: true }, offFields, `${model}/legacy true`);
+    await runThinkingEntries(baseURL, model, {}, {}, `${model}/未指定思考开关`);
+    assert.equal(reasoning.resolveThinkingDisabled(baseURL, model, true), true, 'resolveThinkingDisabled 兼容旧布尔');
+    assert.equal(reasoning.resolveThinkingDisabled(baseURL, model, false), false);
+    assert.equal(reasoning.resolveThinkingDisabled(baseURL, model), undefined);
+  }
+  // default 仅在显式非 auto 强度时发强度字段（Qwen3 与 GLM-5.2 官方强度映射后仍为 high）。
+  await runThinkingEntries('https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen3-32b',
+    { thinkingMode: 'default', reasoningEffort: 'high' }, { reasoning_effort: 'high' }, 'Qwen3 default/high 只发强度');
+  await runThinkingEntries('https://open.bigmodel.cn/api/paas/v4', 'glm-5.3',
+    { thinkingMode: 'off' }, {}, 'GLM-5.3 off 不发非法关闭参数');
+
+  const orURL = 'https://openrouter.ai/api/v1';
+  await runThinkingEntries(orURL, 'qwen/qwen3-32b', { thinkingMode: 'default', reasoningEffort: 'auto' }, {}, 'OpenRouter toggle default/auto');
+  await runThinkingEntries(orURL, 'qwen/qwen3-32b', { thinkingMode: 'default', reasoningEffort: 'high' }, { reasoning: { effort: 'high' } }, 'OpenRouter toggle default/high');
+  await runThinkingEntries(orURL, 'qwen/qwen3-32b', { thinkingMode: 'on', reasoningEffort: 'auto' }, { reasoning: { enabled: true, exclude: false } }, 'OpenRouter toggle on/auto');
+  await runThinkingEntries(orURL, 'qwen/qwen3-32b', { thinkingMode: 'on', reasoningEffort: 'high' }, { reasoning: { effort: 'high', exclude: false } }, 'OpenRouter toggle on/high');
+  await runThinkingEntries(orURL, 'anthropic/claude-sonnet-4.5', { thinkingMode: 'default', reasoningEffort: 'high' }, { reasoning: { effort: 'high' } }, 'OpenRouter 非 toggle default/high');
+  await runThinkingEntries(orURL, 'anthropic/claude-sonnet-4.5', { thinkingMode: 'on', reasoningEffort: 'auto' }, { reasoning: { exclude: false } }, 'OpenRouter 非 toggle on/auto');
+  await runThinkingEntries(orURL, 'anthropic/claude-sonnet-4.5', { thinkingMode: 'on', reasoningEffort: 'high' }, { reasoning: { effort: 'high', exclude: false } }, 'OpenRouter 非 toggle on/high');
+  for (const model of ['qwen/qwen3-32b', 'anthropic/claude-sonnet-4.5']) {
+    for (const effort of ['auto', 'high']) {
+      await runThinkingEntries(orURL, model, { thinkingMode: 'off', reasoningEffort: effort, disableThinking: false }, { reasoning: { enabled: false } }, `OpenRouter off/${effort}`);
+    }
+  }
+
+  const relayURL = 'https://unknown-relay-08.invalid/v1', relayModel = 'unknown-relay-model-x';
+  await runThinkingEntries(relayURL, relayModel, { thinkingMode: 'default' }, {}, '未知中转站 default/auto');
+  await runThinkingEntries(relayURL, relayModel, { thinkingMode: 'default', reasoningEffort: 'high' }, { reasoning_effort: 'high' }, '未知中转站 default/high 不加 exclude');
+  await runThinkingEntries(relayURL, relayModel, { thinkingMode: 'on' }, {}, '未知非可切换模型 on/auto 不主动发开关');
+  await runThinkingEntries(relayURL, relayModel, { thinkingMode: 'on', reasoningEffort: 'high', disableThinking: true },
+    { reasoning_effort: 'high', reasoning: { exclude: false } }, '未知中转站 on/high 附 exclude:false');
+  await runThinkingEntries(relayURL, relayModel, { thinkingMode: 'off' }, { thinking: { type: 'disabled' } }, '未知中转站 off/auto');
+  await runThinkingEntries(relayURL, relayModel, { thinkingMode: 'off', reasoningEffort: 'high' }, { thinking: { type: 'disabled' } }, '未知中转站 off/high');
+
+  // DeepSeek 官方带工具：default 与 on 保留纯历史补空与工具续轮回放，off 关闭两者。
+  const dsURL = 'https://api.deepseek.com/v1', dsModel = 'deepseek-v4-flash';
+  const pureHistory = [{ role: 'user', content: '先聊一句' }, { role: 'assistant', content: '纯历史正文' }, ...messages];
+  for (const mode of ['default', 'on', 'off']) {
+    const client = factory.createAIClient({ baseURL: dsURL, apiKey: 'fixture-only-not-a-key', model: dsModel, thinkingMode: mode, disableThinking: mode !== 'off' });
+    serve('complete', JSON.stringify({ choices: [{ message: { role: 'assistant', reasoning_content: '真实思考', content: '', tool_calls: [tool] }, finish_reason: 'tool_calls' }] }));
+    const beforeFirst = requests.length;
+    const turn = await client.chatWithTools(pureHistory, tools);
+    assert.equal(turn.success, true, `DeepSeek ${mode} 工具首回合`);
+    assert.equal(requests.length, beforeFirst + 1, 'DeepSeek 工具首回合只发一次 HTTP');
+    const historySent = requests.at(-1).messages.find(item => item.content === '纯历史正文');
+    if (mode === 'off') {
+      assert.equal(Object.hasOwn(historySent, 'reasoning_content'), false, 'off 关闭纯历史补空');
+      assert.equal(reasoning.resolveThinkingDisabled(dsURL, dsModel, mode), true);
+    } else {
+      assert.equal(historySent.reasoning_content, '', 'default/on 保留纯历史补空');
+    }
+
+    serve('complete', JSON.stringify({ choices: [{ message: { role: 'assistant', content: '续轮完成' }, finish_reason: 'stop' }] }));
+    const next = [...pureHistory, { role: 'assistant', content: '', reasoningReplay: turn.reasoningReplay, tool_calls: turn.toolCalls },
+      { role: 'tool', tool_call_id: tool.id, name: 'inspect', content: '观察' }];
+    const beforeNext = requests.length;
+    assert.equal((await client.chatWithTools(next, tools)).success, true);
+    assert.equal(requests.length, beforeNext + 1, 'DeepSeek 工具续轮只发一次 HTTP');
+    const replayed = requests.at(-1).messages.find(item => item.tool_calls);
+    assert.equal(replayed.reasoning_content, '真实思考', '工具续轮回放原生思考原文');
+    assert.equal(Object.hasOwn(replayed, 'reasoningReplay'), false, '回放不双重编码内部字段');
+  }
+  assertions += 5;
+
   console.log(`可选元数据：${metadataChecks} 组容错、${toolChecks} 组回放裁决及冲突／快照回归通过。`);
   console.log(`AI 思考兼容：${assertions} 组三传输样本、原文诊断、工具续轮元数据、逐字分片、快照、取消与 400 验证通过。`);
 } finally {

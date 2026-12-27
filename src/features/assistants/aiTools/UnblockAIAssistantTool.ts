@@ -23,7 +23,7 @@ interface ToolResult {
 
 export const definition = {
   name: 'unblockAIAssistant',
-  description: '解除指定 AI 助手的拉黑状态',
+  description: '解除一位 AI 的拉黑。',
   parameters: {
     type: 'object',
     properties: {

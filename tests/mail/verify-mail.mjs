@@ -44,14 +44,14 @@ const mail = loadTypeScriptModule('src/features/mail/application/Mail.ts', {
   },
   '../domain/Mail': mailDomain,
 });
-mail.configureMailRepository(repository);
+let activeReaction = 'reaction';
+mail.configureMailRepository(repository, async (tx, context) => {
+  assert.ok(await tx.getFirstAsync('SELECT 1'));
+  if (context.runId !== activeReaction) throw new Error('已换代');
+});
 async function pendingDeliveryTimes() {
   const rows = await raw.getAllAsync('SELECT deliver_at FROM mail_pending_deliveries ORDER BY deliver_at');
   return rows.map(row => row.deliver_at);
-}
-async function checkForegroundAfterAllPendingAreDue() {
-  mock.timers.setTime((await pendingDeliveryTimes()).at(-1));
-  await mail.deliverDueMail();
 }
 const unreadEvents = [];
 const unsubscribe = mail.subscribeMailChanged(change => { if (change === 'unread') unreadEvents.push(change); });
@@ -73,29 +73,14 @@ const firstRun = mail.executeMailReply(firstAttempt, async ({ message, prior }) 
 await started.promise;
 await mail.executeMailReply(firstAttempt, () => assert.fail('重复的宿主请求不重复执行'));
 assert.equal((await mail.listMailThread(threadId))[0].replyState, 'running');
-model.resolve({ body: '我也记得。', deliverImmediately: false });
+mock.timers.tick(2_000);
+model.resolve('我也记得。');
 const generatedAt = Date.now();
 await firstRun;
-const [due] = await pendingDeliveryTimes();
-assert.ok(due - generatedAt >= 5 * 60_000 && due - generatedAt <= 30 * 60_000);
-assert.deepEqual((await mail.listMailThread(threadId)).map(letter => letter.body), ['想起之前聊过的故事']);
-assert.deepEqual((await mail.listMailPreviews()).map(letter => letter.direction), ['to_assistant']);
-assert.deepEqual(await mail.searchAssistantMail(identity.id, { keyword: '我也记得' }), []);
-assert.equal(await mail.countUnreadMail(), 0);
-assert.equal(unreadEvents.length, 0);
+assert.deepEqual(await pendingDeliveryTimes(), [], '没有工具调用的回信生成后直接入箱');
+assert.equal((await mail.searchAssistantMail(identity.id, { keyword: '我也记得' })).length, 1);
 await mail.retryMailReply(firstAttempt.messageId);
 assert.equal(requests.length, 1, '已经生成的回信不能再申请重试');
-mock.timers.setTime(due - 1);
-const beforeEarlyCheck = diagnostics.length;
-await mail.deliverDueMail();
-assert.ok(diagnostics.slice(beforeEarlyCheck).every(event => event.kind === 'read'), '尚未到期的检查不占用数据库写者');
-assert.deepEqual(await pendingDeliveryTimes(), [due], '提前进入应用继续保留首次选择的到期时间');
-const returnedAt = due + 60_000;
-mock.timers.setTime(returnedAt);
-assert.equal(await mail.countUnreadMail(), 0, '单纯到期或读取角标不会投递');
-assert.equal((await mail.listMailThread(threadId)).length, 1, '到期后的常规查询仍等待前台检查');
-await Promise.all([mail.deliverDueMail(), mail.deliverDueMail()]);
-assert.deepEqual(await pendingDeliveryTimes(), []);
 const firstLetters = await mail.listMailThread(threadId);
 assert.deepEqual(firstLetters.map(letter => [letter.body, letter.replyState]), [
   ['想起之前聊过的故事', 'replied'], ['我也记得。', null],
@@ -103,7 +88,7 @@ assert.deepEqual(firstLetters.map(letter => [letter.body, letter.replyState]), [
 assert.equal(firstLetters[0].replyToId, null);
 assert.equal(firstLetters[1].replyToId, firstLetters[0].id);
 assert.equal(firstLetters[1].readAt, null);
-assert.equal(firstLetters[1].createdAt, new Date(due).toISOString(), '回信保留抽到的时间，晚些打开应用也不会改变');
+assert.equal(firstLetters[1].createdAt, new Date(generatedAt).toISOString(), '回信显示实际入箱时间');
 assert.equal(await mail.countUnreadMail(), 1);
 assert.equal(unreadEvents.length, 1);
 assert.deepEqual((await mail.listMailPreviews()).map(letter => [letter.threadId, letter.direction, letter.bodyPreview]), [
@@ -130,9 +115,8 @@ assert.equal(requests.length, 3, '同一失败回信只允许一次重试获得�
 const retry = requests.at(-1);
 assert.notEqual(retry.attempt, secondAttempt.attempt);
 assert.equal(retry.messageId, secondAttempt.messageId);
-assert.equal(await repository.completeReply(secondAttempt, '迟到的旧回信', Date.now() + 300_000), false);
-await mail.executeMailReply(retry, async () => ({ body: '唯一回信', deliverImmediately: false }));
-await checkForegroundAfterAllPendingAreDue();
+assert.equal(await repository.completeReply(secondAttempt, '迟到的旧回信'), false);
+await mail.executeMailReply(retry, async () => '唯一回信');
 assert.deepEqual((await mail.listMailThread(threadId)).map(letter => letter.body), [
   '想起之前聊过的故事', '我也记得。', '第二封', '唯一回信',
 ]);
@@ -142,17 +126,20 @@ let mailToolEvent = {
   type: 'tool_call_completed', runId: 'mail-reply', stepIndex: 0, toolCallId: 'unblock',
   toolName: 'set_private_chat_block', outcome: { status: 'success', data: {}, modelContent: '已解除拉黑。' },
 };
-const { runMailChatTurn } = loadTypeScriptModule('src/features/chat/reply/application/RunMailChatTurn.ts', {
-  '@shared/aiTools/mailToolNames': loadTypeScriptModule('src/shared/aiTools/mailToolNames.ts'),
+const { generateReplyBody } = loadTypeScriptModule('src/features/chat/reply/application/GenerateReplyBody.ts', {
   '../../messages/application/ChatMessageRuntime': { getChatMessageRuntimeDependencies: () => ({ messages: {} }) },
-  '../../conversation/application/SetDirectChatBlockTool': { SetDirectChatBlockTool: { name: 'set_private_chat_block' } },
   './ProcessAIReply': {
     processAIReply: async (...args) => {
       const persistence = args.at(-1);
-      persistence.observeRunEvent(mailToolEvent);
+      persistence.observeRunEvent?.(mailToolEvent);
       await persistence.commitAgentTimeline({ items: [{ message: { senderType: 'assistant', text: '我们可以先写信。' } }] });
     },
   },
+});
+const { runMailChatTurn } = loadTypeScriptModule('src/features/chat/reply/application/RunMailChatTurn.ts', {
+  '@shared/aiTools/mailToolNames': loadTypeScriptModule('src/shared/aiTools/mailToolNames.ts'),
+  '../../conversation/application/SetDirectChatBlockTool': { SetDirectChatBlockTool: { name: 'set_private_chat_block' } },
+  './GenerateReplyBody': { generateReplyBody },
 });
 let lastMailTurnInput;
 const { executeMailReplyFromHost } = loadTypeScriptModule('src/host/runtime/ExecuteMailReply.ts', {
@@ -182,9 +169,7 @@ await executeMailReplyFromHost(requests.at(-1), execution);
 assert.deepEqual(await pendingDeliveryTimes(), [], '状态变更工具成功后，回信立即完成投递');
 const threadWithTwoUnread = await mail.listMailThread(threadId);
 assert.equal(threadWithTwoUnread.at(-1).body, '我们可以先写信。', '双方互拉依然能回信');
-const apparentReplyAge = immediateGeneratedAt - Date.parse(threadWithTwoUnread.at(-1).createdAt);
-assert.ok(apparentReplyAge >= 5 * 60_000 && apparentReplyAge <= 30 * 60_000,
-  '立即投递的回信仍显示为随机 5 至 30 分钟前');
+assert.equal(threadWithTwoUnread.at(-1).createdAt, new Date(immediateGeneratedAt).toISOString(), '解除拉黑的回信也使用实际入箱时间');
 assert.deepEqual(threadWithTwoUnread.filter(letter => letter.direction === 'from_assistant').map(letter => letter.replyToId),
   threadWithTwoUnread.filter(letter => letter.direction === 'to_assistant').map(letter => letter.id),
   '主题查询保留每封 AI 回信所回复的原信');
@@ -195,7 +180,7 @@ assert.equal((await mail.listMailThread(threadId)).find(letter => letter.body ==
 
 mailToolEvent = { ...mailToolEvent, toolName: 'search_in_app_mail' };
 const readOnlyReply = await runMailChatTurn({ ...lastMailTurnInput, currentInput: '只读查询' });
-assert.equal(readOnlyReply.deliverImmediately, false, '只读工具不改变普通回信的投递节奏');
+assert.equal(readOnlyReply, '我们可以先写信。', '只读查询后同样返回回信正文');
 
 acceptWake = false;
 const [retained] = await mail.sendMailToAssistants({ assistantIds: [identity.id], subject: '唤醒失败', body: '已经发出的信' });
@@ -222,8 +207,6 @@ db.exec('DROP TRIGGER reject_second_recipient');
 const threads = await mail.sendMailToAssistants({ ...batch, assistantIds: [identity.id, otherIdentity.id, identity.id] });
 assert.equal(threads.length, 2);
 assert.notEqual(threads[0], threads[1]);
-let delayDraw = 0.25;
-const randomDelay = mock.method(Math, 'random', () => delayDraw);
 for (const [index, assistant] of [identity, otherIdentity].entries()) {
   const [sent] = await mail.listMailThread(threads[index]);
   assert.deepEqual([sent.assistantId, sent.subject, sent.body, sent.replyState], [assistant.id, batch.subject, batch.body, 'queued']);
@@ -231,18 +214,11 @@ for (const [index, assistant] of [identity, otherIdentity].entries()) {
   assert.ok(attempt);
   await mail.executeMailReply(attempt, async ({ prior }) => {
     assert.deepEqual(prior, [], '多收件人的同一封信具有独立上下文');
-    return { body: `${assistant.name}的回信`, deliverImmediately: false };
+    return `${assistant.name}的回信`;
   });
-  delayDraw += 0.5;
-}
-randomDelay.mock.restore();
-const batchDeliveryTimes = await pendingDeliveryTimes();
-assert.notEqual(batchDeliveryTimes[0], batchDeliveryTimes[1]);
-await checkForegroundAfterAllPendingAreDue();
-for (const [index, assistant] of [identity, otherIdentity].entries()) {
   const [, reply] = await mail.listMailThread(threads[index]);
   assert.equal(reply.body, `${assistant.name}的回信`);
-  assert.equal(reply.createdAt, new Date(batchDeliveryTimes[index]).toISOString(), '同一次入箱的回信各自保留原定送达时间');
+  assert.equal(reply.replyToId, sent.id, '每位收件人完成回信后独立入箱');
 }
 assert.equal(requests.length, beforeBatch + 2);
 
@@ -395,9 +371,14 @@ assert.deepEqual((await privateSearch(otherIdentity.id)).data.messages.map(lette
 assert.deepEqual(await mail.listAssistantUnreadMail(otherIdentity.id, 12), { total: 0, messages: [] });
 const unreadBeforeDelivery = await mail.countUnreadMail();
 assert.equal((await mail.listMailPreviews()).some(letter => letter.subject === scheduledInput.subject), false);
+mock.timers.setTime(deliveryTime - 1);
+const beforeEarlyCheck = diagnostics.length;
+await mail.deliverDueMail();
+assert.ok(diagnostics.slice(beforeEarlyCheck).every(event => event.kind === 'read'), '尚未到期的检查不占用数据库写者');
+assert.deepEqual(await pendingDeliveryTimes(), [deliveryTime, privateDeliveryTime]);
 mock.timers.setTime(deliveryTime + 14 * 60_000);
 assert.equal(await mail.countUnreadMail(), unreadBeforeDelivery, '定时来信在前台检查前保持隐藏');
-await mail.deliverDueMail();
+await Promise.all([mail.deliverDueMail(), mail.deliverDueMail()]);
 assert.equal(await mail.countUnreadMail(), unreadBeforeDelivery + 1);
 assert.deepEqual(await pendingDeliveryTimes(), [privateDeliveryTime]);
 assert.equal((await SendInAppMailTool.execute(immediateInput, scheduledContext)).data.sendAt, undefined);
@@ -418,6 +399,26 @@ assert.equal(requests.length, wakesBeforePrivateSend, '投递定时邮件不触�
 assert.deepEqual(await pendingDeliveryTimes(), []);
 
 assert.equal(await raw.getFirstAsync('SELECT id FROM messages LIMIT 1'), null, '邮件及回信不写入聊天时间线');
+const reaction = { ...context, task: { ...context.task, type: 'direct_block_reaction' }, runId: activeReaction };
+const beforeReaction = await mail.countUnreadMail();
+assert.equal((await SendInAppMailTool.execute(scheduledInput, reaction)).status, 'error');
+assert.equal((await SendInAppMailTool.execute(privateInput, reaction)).status, 'error');
+await SendInAppMailTool.execute(sentInput, reaction);
+await SendInAppMailTool.execute(sentInput, { ...reaction, toolCallId: 'second' });
+assert.equal(await mail.countUnreadMail(), beforeReaction + 1, '同一关系事件的不同工具调用只投递一次');
+activeReaction = 'newer';
+await assert.rejects(SendInAppMailTool.execute(sentInput, { ...reaction, runId: 'old' }));
+assert.equal(await mail.countUnreadMail(), beforeReaction + 1, '过期回应不能在邮件事务中产生来信');
+
+const [rollbackThread] = await mail.sendMailToAssistants({ assistantIds: [identity.id], subject: '事务回滚', body: '等你回信' });
+const beforeFailedInsert = unreadEvents.length;
+db.exec(`CREATE TEMP TRIGGER reject_reply BEFORE INSERT ON mail_messages
+  WHEN NEW.reply_to_id IS NOT NULL BEGIN SELECT RAISE(ABORT, '回信写入失败'); END`);
+await assert.rejects(mail.executeMailReply(requests.at(-1), async () => '回信正文'), /回信写入失败/);
+db.exec('DROP TRIGGER reject_reply');
+assert.deepEqual((await mail.listMailThread(rollbackThread)).map(letter => letter.replyState), ['running'],
+  '回信写入失败时，原信不能单独变成已回复');
+assert.equal(unreadEvents.length, beforeFailedInsert, '事务回滚不发布未读变更');
 unsubscribe();
 mock.timers.reset();
 db.close();

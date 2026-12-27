@@ -52,7 +52,9 @@ export function buildSharedChatRecordText(record: SharedChatRecord, comment: str
       ...(entry.sticker ? { sticker: { name: entry.sticker.name, description: entry.sticker.description, tags: entry.sticker.tags, emotion: entry.sticker.emotion } } : {}),
       ...(entry.attachments.length ? { attachments: entry.attachments.map((attachment) => ({
         type: attachment.type, fileName: attachment.fileName,
-        ...(attachment.type === 'file' ? { content: attachment.parsedText?.trim() || '[当前未获取文件正文]' } : {}),
+        ...(attachment.type === 'file' ? {
+          preview: Array.from((attachment.previewText || attachment.parsedText || '').trim()).slice(0, 240).join('') || '[文件正文未展开]',
+        } : {}),
       })) } : {}),
     })),
     '[分享记录结束]',

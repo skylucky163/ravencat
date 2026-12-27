@@ -44,7 +44,7 @@ export type SoftLockAppResultData = {
 
 export const definition = {
   name: 'soft_lock_app',
-  description: '创建限时 Soft Lock 业务锁，到时自动解除',
+  description: '给一个应用加一段限时使用限制，到时间会自动放开。',
   parameters: {
     type: 'object',
     properties: {

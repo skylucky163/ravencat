@@ -334,6 +334,23 @@ function userMessage(id = 20) {
   assert.equal(second.turnItemIndex, 3);
 }
 
+// 同 identity 的合成 transient 不得把已落库 canonical 消息降级回旧快照；正 ID replacement 仍可覆盖。
+{
+  const runId = 'canonical-not-downgraded';
+  const canonical = { ...message({ id: 1501, text: '已落库正文', turnRunId: runId, turnItemIndex: 1 }),
+    clientMessageId: agentIdentity.buildAgentTimelineClientMessageId(runId, 1, 0) };
+  const staleSynthetic = { ...canonical, id: -1501, text: '过期瞬态正文' };
+  const committedReplacement = { ...canonical, id: 1502, text: '正式替换正文' };
+  const keptCanonical = transientTimeline.mergeTimelineRenderMessages({ persistedMessages: [canonical], transientMessages: [staleSynthetic] });
+  assert.equal(keptCanonical.length, 1);
+  assert.equal(keptCanonical[0].id, 1501);
+  assert.equal(keptCanonical[0].text, '已落库正文');
+  const replacedCanonical = transientTimeline.mergeTimelineRenderMessages({ persistedMessages: [canonical], transientMessages: [committedReplacement] });
+  assert.equal(replacedCanonical.length, 1);
+  assert.equal(replacedCanonical[0].id, 1502);
+  assert.equal(replacedCanonical[0].text, '正式替换正文');
+}
+
 // 停止执行只结束活动样式，不把未知工具结果改成成功，也不抹掉原文。
 {
   const stopped = message({ id: 1101, senderType: 'system', text: '正在调用：换头像', status: 'streaming',
@@ -632,8 +649,33 @@ function userMessage(id = 20) {
   );
   const historyReads = [];
   let versionTransitions = 0;
+  let bubbleSkinLoads = 0;
+  let bubbleSkinState = { ready: true, user: null, ai: null, presets: [], error: null };
+  const bubbleSkinListeners = new Set();
+  const publishBubbleSkins = (next) => {
+    bubbleSkinState = next;
+    bubbleSkinListeners.forEach((listener) => listener());
+  };
+  const bubbleSkinsHook = loadModule(
+    'src/features/chat/appearance/presentation/useChatBubbleSkins.ts',
+    (name) => {
+      if (name === 'react') return React;
+      if (name === '../application/ChatBubbleSkinRuntime') {
+        return {
+          getBubbleSkinSnapshot: () => bubbleSkinState,
+          loadChatBubbleSkins: async () => { bubbleSkinLoads++; },
+          subscribeBubbleSkins: (listener) => {
+            bubbleSkinListeners.add(listener);
+            return () => bubbleSkinListeners.delete(listener);
+          },
+        };
+      }
+      throw new Error(`未预期的气泡皮肤 Hook 依赖：${name}`);
+    },
+  );
   const chatEvents = loadModule('src/features/chat/messages/events/ChatEvents.ts');
   const boundaries = {
+    '../../../appearance/presentation/useChatBubbleSkins': bubbleSkinsHook,
     '../../../reply/application/ChatTurnPresentationRuntime': {
       reloadTurnDisplayHistory: async (sessionId, messages) => { historyReads.push({ sessionId, messages }); },
       retainTurnDisplayHistory: () => () => {},
@@ -1205,6 +1247,47 @@ function userMessage(id = 20) {
   assert.equal(messageData()[0].msg.text, importedText, '回放不修改已导入原文');
   act(() => renderer.unmount());
   flushFrames();
+
+  // 支持气泡皮肤的 daylight/night 在冷启动皮肤尚未就绪前不得先按默认高度挂载列表，避免解码完成后整屏高度跳变。
+  const loadsBeforeGate = bubbleSkinLoads;
+  publishBubbleSkins({ ready: false, user: null, ai: null, presets: [], error: null });
+  theme = { ...theme, id: 'default-light' };
+  anchorTargets.length = 0;
+  const gatedMessages = [message({ id: 9701, text: '历史消息' }), message({ id: 9702, text: '定位消息' })];
+  act(() => {
+    renderer = create(React.createElement(List, {
+      ...props,
+      sessionId: 'cold-start-bubble-skin-gate',
+      messages: gatedMessages,
+      anchorMessageId: 9702,
+    }));
+  });
+  flushFrames();
+  assert.equal(renderer.root.findAllByType('FlashList').length, 0, 'daylight 皮肤未就绪前不提前按默认气泡高度挂载 FlashList');
+  assert.equal(bubbleSkinLoads, loadsBeforeGate + 1, '进入支持皮肤的聊天列表时确保触发皮肤加载');
+  assert.deepEqual(anchorTargets, [], '列表挂载前不得提前消费 anchorMessageId');
+  act(() => publishBubbleSkins({ ...bubbleSkinState, ready: true }));
+  assert.equal(renderer.root.findAllByType('FlashList').length, 1, '皮肤就绪后一次性挂载 FlashList');
+  flushFrames();
+  assert.deepEqual(anchorTargets, [9702], '皮肤就绪挂载列表后正常完成锚点定位');
+  act(() => renderer.unmount());
+  flushFrames();
+
+  // 不支持自定义气泡皮肤的主题无需等待皮肤就绪。
+  publishBubbleSkins({ ready: false, user: null, ai: null, presets: [], error: null });
+  theme = loadModule('src/shared/theme/themes/moonKimi.ts').moonKimiTheme;
+  act(() => {
+    renderer = create(React.createElement(List, {
+      ...props,
+      sessionId: 'non-skin-theme-immediate',
+      messages: gatedMessages,
+    }));
+  });
+  assert.equal(renderer.root.findAllByType('FlashList').length, 1, '非皮肤主题不受气泡皮肤加载状态阻塞');
+  act(() => renderer.unmount());
+  flushFrames();
+  publishBubbleSkins({ ready: true, user: null, ai: null, presets: [], error: null });
+  theme = { ...theme, id: 'default-light' };
 }
 // 表格文本必须走 Markdown：判断逻辑与气泡层同源，避免列表路径漏渲染。
 const tableText = '| 表头甲 | 表头乙 |\n| --- | --- |\n| 内容甲 | 内容乙 |';

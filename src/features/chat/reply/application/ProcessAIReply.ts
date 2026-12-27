@@ -12,6 +12,7 @@ import {
 } from './ChatReplyErrors';
 import {
   assemblePromptPackForRuntimeContext,
+  buildReplyAIClientConfig,
   buildRuntimeAIToolsConfig,
   createRuntimeToolContext,
 } from './ChatReplyRuntime';
@@ -32,8 +33,7 @@ import type {
   AIReplyRuntimeContext,
   ProcessAIReplyCallbacks,
 } from './ChatReplyTypes';
-import { applyHostModelRunToolExposure } from '@shared/aiTools';
-import type { PromptPackScenario } from '@shared/prompt';
+import { applyHostModelRunToolExposure, type HostModelRunPreparationInput } from '@shared/aiTools';
 
 export type {
   AIReplyConfig,
@@ -151,19 +151,9 @@ export async function processAIReply(
 
     assertChatReplyNotAborted(runtimeContext);
 
-    const client = createAIClient({
-      baseURL: aiConfig.apiBaseUrl,
-      apiKey: aiConfig.apiKey,
-      model: aiConfig.model,
-      temperature: aiConfig.temperature,
-      topP: aiConfig.topP,
-      disableThinking: aiConfig.disableThinking,
-      reasoningEffort: aiConfig.reasoningEffort,
-      maxTokens: aiConfig.maxTokens,
-      maxTokensField: aiConfig.maxTokensField,
+    const client = createAIClient(buildReplyAIClientConfig(aiConfig, {
       systemPrompt: promptPack.systemPrompt,
-      omitHttpDiagnosticBodies: promptPack.omitHttpDiagnosticBodies,
-    });
+    }));
     const requestMessages = applyRuntimeModelInput(
       promptPack.modelMessages,
       runtimeContext.batchModelInput,
@@ -172,7 +162,7 @@ export async function processAIReply(
       runtimeContext.allowedToolNames?.includes(REPLY_TO_MESSAGE_TOOL_NAME),
     );
     persistence.configureSegmentDelivery?.({ aiConfig, runtimeContext, callbacks });
-    const agentReplyResult = await runChatAgentReplyFlow({
+    await runChatAgentReplyFlow({
       sessionId,
       originalUserText: userText,
       requestMessages,
@@ -185,39 +175,21 @@ export async function processAIReply(
       policy,
       persistence,
     });
-
-    if (agentReplyResult.completed) {
-      return;
-    }
-
-    // 流式请求只有在 Agent Runtime 确认尚未观察到输出、工具提案或工具执行时，
-    // 才能安全退回 complete；该状态由唯一 Flow 负责判断。
-    await runChatAgentReplyFlow({
-      sessionId,
-      originalUserText: userText,
-      requestMessages,
-      toolInstructionsSlot: promptPack.toolInstructionsSlot,
-      aiConfig,
-      repository: repo,
-      callbacks,
-      runtimeContext,
-      client,
-      policy: {
-        ...policy,
-        modelTransport: 'complete',
-      },
-      persistence,
-    });
   } catch (error) {
     if (isChatReplyRunCancellationError(error)) {
       return;
     }
     if (runtimeContext.allowSilentReply) throw error;
 
-    // 模型请求失败走既有错误气泡与失败收尾，不升级为开发版 error 提示；
+    // 模型请求与 Agent 终态失败走既有错误气泡与失败收尾，不升级为开发版 error 提示；
     // 内部非预期异常仍保留 error 级别，避免掩盖程序问题。
     if (error instanceof ChatAgentModelRequestError) {
       console.warn('[processAIReply] Model request failed:', error);
+    } else if (error instanceof ChatAgentRunFailedError) {
+      console.warn('[processAIReply] Agent run failed:', {
+        terminalCode: error.terminalCode,
+        diagnosticText: error.diagnosticText,
+      });
     } else {
       console.error('[processAIReply] Process AI reply error:', error);
     }
@@ -233,7 +205,8 @@ export async function processAIReply(
   }
 }
 
-function resolveHostRunScenario(runtimeContext: AIReplyRuntimeContext): PromptPackScenario {
+function resolveHostRunScenario(runtimeContext: AIReplyRuntimeContext): HostModelRunPreparationInput['scenario'] {
+  if (runtimeContext.mail) return 'mail.reply';
   if (runtimeContext.groupChat) return 'chat.group_member_reply';
   if (runtimeContext.triggerSource === 'call_outgoing_decision') return 'call.outgoing_decision';
   if (runtimeContext.triggerSource === 'call') return 'call.live_reply';
@@ -243,11 +216,11 @@ function resolveHostRunScenario(runtimeContext: AIReplyRuntimeContext): PromptPa
 
 function resolveAIReplyErrorMessage(error: unknown): string {
   if (error instanceof ChatAgentModelRequestError) {
-    // 客户端已保留并脱敏 Provider 错误；聊天需展示具体原因，便于用户调整模型或配置。
-    return getErrorDisplayInfo(error, { includeDetails: true }).message;
+    // 面向用户只展示清晰中文分类与 HTTP 状态码；原始报文留在请求诊断和日志中。
+    return getErrorDisplayInfo(error).message;
   }
   if (error instanceof ChatAgentRunFailedError) {
-    return `处理 AI 回复时发生错误\n\n${error.diagnosticText}`;
+    return error.userMessage || '处理 AI 回复时发生错误';
   }
   return '处理 AI 回复时发生错误';
 }
@@ -316,8 +289,8 @@ async function persistReplyError(params: {
     return;
   }
 
-  // 重写和邮件由各自的调用方收口，错误说明不写入聊天。
-  if (runtimeContext.isRegeneration || runtimeContext.mail) throw new Error(errorMessage);
+  // 重写、时刻和邮件由各自的调用方收口，错误说明不写入聊天。
+  if (runtimeContext.isRegeneration || runtimeContext.mail || runtimeContext.triggerSource === 'moment_mention') throw new Error(errorMessage);
 
   // 错误气泡与正常气泡走同一提交 fence：探针之后、INSERT 之前被换代时，
   // 事务内 fence 抛取消错误——安静结束，不写属于旧 plan 的错误气泡。

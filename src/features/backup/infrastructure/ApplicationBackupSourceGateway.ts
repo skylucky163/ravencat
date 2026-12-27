@@ -3,7 +3,6 @@ import {
   createDatabaseBackupSnapshot,
   deleteDatabaseBackupSnapshot,
 } from '@platform/persistence';
-import { aiHttpDiagnostics } from '@platform/ai';
 import {
   getPersistentMediaRootUri,
   persistentMediaStore,
@@ -109,9 +108,6 @@ export class ApplicationBackupSourceGateway implements BackupSourceGateway {
     await this.validateDatabaseMedia(databaseUri, mediaRootUri);
     await this.validateChatCodeCovers(databaseUri, mediaRootUri);
     const settings = parseStableSettingsBackupJson(json);
-    if ('aiHttpDiagnostics' in settings) {
-      aiHttpDiagnostics.validateBackupState(settings.aiHttpDiagnostics);
-    }
     if ('searchCredentials' in settings) {
       await this.dependencies.searchCredentials.validate(settings.searchCredentials, databaseUri);
     }
@@ -138,21 +134,18 @@ export class ApplicationBackupSourceGateway implements BackupSourceGateway {
     if ('mcpCredentials' in settings) {
       await this.dependencies.mcpCredentials.restore(settings.mcpCredentials);
     }
-    if ('aiHttpDiagnostics' in settings) {
-      await aiHttpDiagnostics.restoreBackupState(settings.aiHttpDiagnostics);
-    }
+    // aiHttpDiagnostics 属本机诊断文件：旧包即使携带该字段也不预检、不恢复、不清空本机状态。
   }
 
   private async readStableSettingsSource(databaseUri?: string): Promise<{
     json: string;
     bubbleSkinRootUri: string;
   }> {
-    const [theme, bubbleSkins, searchCredentials, mcpCredentials, diagnostics] = await Promise.all([
+    const [theme, bubbleSkins, searchCredentials, mcpCredentials] = await Promise.all([
       loadStoredThemeBackupState(),
       getBubbleSkinBackupSource(),
       this.dependencies.searchCredentials.export(databaseUri),
       this.dependencies.mcpCredentials.export(databaseUri),
-      aiHttpDiagnostics.exportBackupState(),
     ]);
     // create 侧同样校验底栏图标真实存在，避免产出引用缺失文件的“缩水”备份。
     await this.validateChatFooterImage(theme, getPersistentMediaRootUri());
@@ -164,7 +157,6 @@ export class ApplicationBackupSourceGateway implements BackupSourceGateway {
       bubbleSkins: JSON.parse(bubbleSkins.settingsJson) as unknown,
       searchCredentials,
       mcpCredentials,
-      aiHttpDiagnostics: diagnostics,
     });
 
     // create 侧必须与 restore 侧满足同一份严格契约，避免产生"缩水后仍成功"的备份。

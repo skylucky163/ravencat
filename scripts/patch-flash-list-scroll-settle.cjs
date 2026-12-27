@@ -3,6 +3,33 @@ const fs = require('node:fs');
 const path = require('node:path');
 const root = path.join(__dirname, '..', 'node_modules/@shopify/flash-list/dist/recyclerview');
 const changes = [
+  ['RecyclerViewManager.js', '    getInitialScrollIndex() {', `    get startsAtBottom() {
+        return this.propsRef.initialScrollIndex == null &&
+            !this.propsRef.horizontal && this.propsRef.maintainVisibleContentPosition?.startRenderingFromBottom;
+    }
+    getInitialScrollIndex() {`],
+  ['RecyclerViewManager.js', '            const visibleIndices = this.computeVisibleIndices();', `            // 末行顶部并非底部视口。先测完正常渲染窗口，避免首次绘制后估高收缩，
+            // Android 已截到新底部，阅读锚点又按同一段收缩向上补偿。
+            if (this.startsAtBottom) this.updateScrollOffset(this.getMaxScrollOffset());
+            const visibleIndices = this.startsAtBottom ? this.getEngagedIndices() : this.computeVisibleIndices();`],
+  ['hooks/useRecyclerViewController.js', `            const offset = horizontal
+                ? recyclerViewManager.getLayout(initialScrollIndex).x + additionalOffset`, `            // 由原生滚动范围截到真实底部，末条回复本身可能超过一屏。
+            const offset = recyclerViewManager.startsAtBottom
+                ? recyclerViewManager.getChildContainerDimensions().height
+                : horizontal
+                ? recyclerViewManager.getLayout(initialScrollIndex).x + additionalOffset`],
+  ['hooks/useRecyclerViewController.js', '                    ...recyclerViewManager.getLayout(firstVisibleIndex),', `                    ...recyclerViewManager.getLayout(firstVisibleIndex),
+                    maxScrollOffset: recyclerViewManager.getMaxScrollOffset(),`],
+  ['hooks/useRecyclerViewController.js', '            if (firstVisibleItemKey.current) {', `            // 缓存被更短的首屏替换时，Android 会先按删行后的临时高度截断位置。
+            // 原来就在底部时保留末端锚点，不能再从已截断的位置叠加首行位移。
+            if (recyclerViewManager.startsAtBottom && currentDataLength < lastDataLengthRef.current &&
+                firstVisibleItemLayout.current && recyclerViewManager.isOffsetProjectionEnabled &&
+                recyclerViewManager.getAbsoluteLastScrollOffset() >= firstVisibleItemLayout.current.maxScrollOffset) {
+                // 复用布局提交后的初始定位，此时原生内容仍可能是删行时的中间高度。
+                recyclerViewManager.isInitialScrollComplete = false;
+                updateScrollOffsetWithCallback(recyclerViewManager.getMaxScrollOffset(), () => { });
+            }
+            else if (firstVisibleItemKey.current) {`],
   ['helpers/EngagedIndicesTracker.js', `        const viewportEnd = viewportStart + viewportSize;
         // STEP 2: Determine buffer size and distribution`, `        // 预测末端在缓冲约束之后计算。
         // STEP 2: Determine buffer size and distribution`],

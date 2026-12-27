@@ -21,6 +21,7 @@ import {
 } from '@features/chat/messages/domain';
 import { getAgentTimelineRenderKey } from '@features/chat/messages/application/AgentTransientTimeline';
 import type { ActionGroupPresentationItem } from '../components/chatActionGrouping';
+import { isReasoningInProgress } from '../components/chatMessageRenderUtils';
 import { useReasoningExpansion } from '../components/reasoningExpansionState';
 import {
   getChatInteractionProfile,
@@ -37,7 +38,6 @@ import {
   COMMON_PLAIN_TEXT_STYLE,
   MOON_KIMI_AI_PARAGRAPH_SPACING,
   createMarkdownStylePreset,
-  shouldRenderMarkdownText,
 } from './MessageBubbleContent';
 
 interface ActionGroupProcessCardProps {
@@ -183,6 +183,7 @@ function ActionGroupProcessCard({
     () => createMarkdownStylePreset('reasoning', theme, styles, false),
     [styles, theme]
   );
+  const reasoningPlainTextStyle = useMemo(() => [styles.reasoningText, COMMON_PLAIN_TEXT_STYLE], [styles]);
   const { getMappingKey } = useMappingHelper();
   const [isExpanded, handleToggle] = useReasoningExpansion(group.key);
   const [bodyHeight, setBodyHeight] = useRecyclingState(0, [group.key]);
@@ -193,7 +194,7 @@ function ActionGroupProcessCard({
   const activity = group.activityLifecycle;
   const terminalCode = activity?.terminalCode;
   const title = activity
-    ? `${activity.triggerReason === 'self_wake' ? '自主醒来' : '日程唤醒'} · ${activity.finished
+    ? `${activity.triggerReason === 'longing' ? '思念唤醒' : activity.triggerReason === 'self_wake' ? '自主醒来' : '日程唤醒'} · ${activity.finished
       ? terminalCode === 'COMPLETED' ? activity.responded ? '已执行' : '未执行' : terminalCode === 'CANCELLED_BY_USER' ? '已取消'
         : terminalCode === 'INTERRUPTED' ? '执行因故障中断' : '执行失误'
       : activity.responded ? 'AI 已响应，正在处理…' : '等待 AI 响应…'}`
@@ -220,11 +221,11 @@ function ActionGroupProcessCard({
       <BubbleTextContent
         selectable={isReasoning}
         hasTextContent={Boolean(message.text.trim())}
-        shouldUseMarkdown={shouldRenderMarkdownText(message.text)}
         text={message.text}
         markdownStyles={reasoningMarkdownStyles}
-        plainTextStyle={[styles.reasoningText, COMMON_PLAIN_TEXT_STYLE]}
+        plainTextStyle={reasoningPlainTextStyle}
         paragraphSpacing={isOfficialReplica ? MOON_KIMI_AI_PARAGRAPH_SPACING : null}
+        streamingReasoning={isReasoning && isReasoningInProgress(message.status)}
       />
     );
     return (

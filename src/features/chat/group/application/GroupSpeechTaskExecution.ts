@@ -38,7 +38,7 @@ const GROUP_MEMBER_TURN_REQUEST = [
 const GROUP_SPEECH_DECLINE_INSTRUCTION =
   `你可以在开始发言或调用工具前选择不发言。要略过本轮，最终正文只输出 ${AUTONOMOUS_SILENT_REPLY}。被用户点名时优先考虑回应，但仍可略过。`;
 
-function toAIReplyConfig(ai: AIProfile): AIReplyConfig {
+function toAIReplyConfig(ai: AIProfile, settings: GroupSpeechExecutionContext['replySettings']): AIReplyConfig {
   return {
     id: ai.id,
     agentId: ai.agentId,
@@ -48,9 +48,13 @@ function toAIReplyConfig(ai: AIProfile): AIReplyConfig {
     apiKey: ai.apiKey || '',
     apiBaseUrl: ai.apiBaseUrl || '',
     systemPrompt: ai.systemPrompt || undefined,
+    gender: ai.gender,
+    age: ai.age,
+    signature: ai.signature,
     temperature: ai.temperature,
     topP: ai.topP,
-    disableThinking: ai.disableThinking,
+    thinkingMode: ai.thinkingMode,
+    thinkingPolicy: ai.thinkingPolicy,
     reasoningEffort: ai.reasoningEffort,
     maxTokens: ai.maxTokens,
     maxTokensField: ai.maxTokensField,
@@ -60,7 +64,8 @@ function toAIReplyConfig(ai: AIProfile): AIReplyConfig {
     groupContextSecondaryLimit: ai.groupContextSecondaryLimit,
     enableTools: ai.enableTools,
     manualReply: ai.manualReply,
-    allowMultipleBubbles: ai.allowMultipleBubbles,
+    enableStreamingReply: settings.streamingReply,
+    allowMultipleBubbles: settings.allowMultipleBubbles,
     isHostAI: ai.isHostAI,
     isBlocked: ai.isBlocked,
   };
@@ -80,6 +85,8 @@ function toTriggerReason(task: GroupSpeechTask): string {
 }
 
 interface GroupSpeechExecutionContext {
+  replySettings: Pick<GroupChatDetails['group'], 'streamingReply' | 'allowMultipleBubbles'>;
+  supportsMultipleBubbles: boolean;
   planId: string;
   details: GroupChatDetails;
   currentUserMessages: ChatMessage[];
@@ -95,6 +102,7 @@ interface GroupSpeechExecutionContext {
 }
 
 export async function executeGroupSpeechTasks(params: {
+  supportsMultipleBubbles: boolean;
   planId: string;
   details: GroupChatDetails;
   currentUserMessages: ChatMessage[];
@@ -108,7 +116,9 @@ export async function executeGroupSpeechTasks(params: {
     inputUpperBoundMessageId,
     memberProfiles,
   } = params;
-  const groupId = details.group.id;
+  // 群偏好和主题能力固定在召唤时。每位成员重读的资料只更新发言目录。
+  const { id: groupId, streamingReply, allowMultipleBubbles } = details.group;
+  const replySettings = { streamingReply, allowMultipleBubbles };
   for (;;) {
     const task = await getChatGroupRuntimeDependencies().groups.claimNextQueuedSpeechTask(planId);
     if (!task) return;
@@ -144,6 +154,8 @@ export async function executeGroupSpeechTasks(params: {
     const context: GroupSpeechExecutionContext = {
       planId,
       details: currentDetails,
+      replySettings,
+      supportsMultipleBubbles: params.supportsMultipleBubbles,
       currentUserMessages,
       inputUpperBoundMessageId,
       memberProfiles,
@@ -194,13 +206,14 @@ async function executeGroupSpeechTask(
   // 协作式中止句柄：换代事务 commit 后由发送路径 abort，只节约旧请求资源；
   // 落库资格始终由提交接缝内的持久化 fence 裁决。
   const abortController = new AbortController();
-  const unregisterAbort = registerGroupSpeechAbort(context.planId, abortController, task.id);
+  const unregisterAbort = registerGroupSpeechAbort(context.planId, abortController, task.id,
+    context.replySettings.streamingReply ? { groupId, prepare: persistence.prepareInterruption } : undefined);
   try {
     if (!await runtime.groups.isSpeechTaskCommitEligible(context.planId, task.id)) return;
     await processAIReply(
       groupId,
       context.currentUserMessages.length === 0 ? USER_SUMMON_INTENT : GROUP_MEMBER_TURN_REQUEST,
-      toAIReplyConfig(ai),
+      toAIReplyConfig(ai, context.replySettings),
       context.currentUserMessages.at(-1)?.id ?? 0,
       getChatMessageRuntimeDependencies().messages,
       {
@@ -224,6 +237,7 @@ async function executeGroupSpeechTask(
           } : {}),
         replyRunId: task.id,
         triggerSource: 'group_chat',
+        supportsMultipleBubbles: context.supportsMultipleBubbles,
         triggerReason: toTriggerReason(task),
         relatedEntityType: 'group_speech_plan',
         relatedEntityId: context.planId,
@@ -249,7 +263,7 @@ async function executeGroupSpeechTask(
           taskId: task.id,
           taskSource: task.source,
           sequenceOrder: task.sequenceOrder,
-           declineSpeechInstruction: GROUP_SPEECH_DECLINE_INSTRUCTION,
+          declineSpeechInstruction: GROUP_SPEECH_DECLINE_INSTRUCTION,
           currentTurnUserMessageIds: context.currentUserMessages.map((message) => message.id),
           inputUpperBoundMessageId: context.inputUpperBoundMessageId,
         },

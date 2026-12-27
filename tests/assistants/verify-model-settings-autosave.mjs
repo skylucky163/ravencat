@@ -36,16 +36,32 @@ for (const [model, expected] of [
   ['qwen-plus', reasoning.REASONING_EFFORTS.slice(1)],
   ['kimi-k2.5', reasoning.REASONING_EFFORTS.slice(1)],
 ]) {
-  const mapped = reasoning.REASONING_EFFORTS.slice(1).map(effort => reasoning.resolveReasoningEffort('https://relay.example/v1',model,effort));
+  const mapped = reasoning.REASONING_EFFORTS.slice(1).map(effort =>
+    reasoning.resolveThinkingPlan({ baseURL: 'https://relay.example/v1', model, reasoningEffort: effort }).effectiveEffort);
   assert.deepEqual(mapped,expected,`${model} 的六档偏好必须映射到实际强度`);
-  assert.equal(reasoning.resolveReasoningEffort('https://relay.example/v1',model,'auto'),'auto');
+  assert.equal(reasoning.resolveThinkingPlan({ baseURL: 'https://relay.example/v1', model, reasoningEffort: 'auto' }).effectiveEffort,'auto');
+}
+// 实际生效的关闭状态：固定思考模型忽略保存的关闭偏好，其他模型与同名中转保留三态语义。
+for (const [baseURL, model] of [
+  ['https://api.moonshot.cn/v1', 'kimi-k3'],
+  ['https://api.moonshot.ai', 'kimi-k3.1-pro'],
+  ['https://api.kimi.com/coding', 'k3'],
+  ['https://api.kimi.ai/coding/v1', 'k3.2-flash'],
+]) {
+  assert.equal(reasoning.resolveThinkingDisabled(baseURL, model, true), false);
+  assert.equal(reasoning.resolveThinkingDisabled(baseURL, model, false), false);
+  assert.equal(reasoning.resolveThinkingDisabled(baseURL, model, undefined), false);
+}
+for (const value of [true, false, undefined]) {
+  assert.equal(reasoning.resolveThinkingDisabled('https://api.moonshot.cn/v1', 'kimi-k2.6', value), value);
+  assert.equal(reasoning.resolveThinkingDisabled('https://relay.example/v1', 'k3', value), value);
 }
 const prompt = {
   DEFAULT_GROUP_CONTEXT_PRIMARY_LIMIT: 40, DEFAULT_GROUP_CONTEXT_SECONDARY_LIMIT: 5,
   DEFAULT_PRIVATE_CONTEXT_PRIMARY_LIMIT: 30, DEFAULT_PRIVATE_CONTEXT_SECONDARY_LIMIT: 10,
 };
 const models = load(`${directory}management/AIModelSettings/modelSettingsHelpers.ts`, {
-  '@shared/ui/draftValidation': numbers, '@shared/prompt': prompt,
+  '@shared/ui/draftValidation': numbers, '@shared/prompt': prompt, '@platform/ai': reasoning,
 });
 const auxiliary = load(`${directory}auxiliaryModels/auxiliaryModelDraft.ts`, {
   '@platform/ai/imageGenerationConfig': load('src/platform/ai/imageGenerationConfig.ts'),
@@ -57,7 +73,7 @@ const profile = {
   apiBaseUrl: 'https://example.invalid/v1', apiKey: 'old', model: 'chat', temperature: 0.7, topP: 1, maxTokens: 2000,
   maxTokensField: null,
   privateContextPrimaryLimit: 30, privateContextSecondaryLimit: 10, groupContextPrimaryLimit: 40, groupContextSecondaryLimit: 5,
-  enableTools: false, allowMultipleBubbles: true, disableThinking: false, reasoningEffort: 'auto',
+  enableTools: false, allowMultipleBubbles: true, thinkingMode: 'on', disableThinking: false, reasoningEffort: 'auto',
 };
 const initial = models.getModelSettingsDraft(profile);
 // 页面连接测试和重置复用留空语义，不能把空字符串通过 Number 转成 0。
@@ -71,7 +87,7 @@ const modelForm = load(`${directory}management/AIModelSettings/useModelSettingsF
 }).default;
 for (const sampling of [{ temperature: null, topP: null, maxTokens: null }, { temperature: 0, topP: 0, maxTokens: 300 }, { temperature: 1, topP: 0.95, maxTokens: 2000 }]) {
   const form = modelForm({ aiAssistant: { ...profile, ...sampling } });
-  assert.deepEqual(form.getConnectionParams(), { ...sampling, maxTokensField: null, disableThinking: false, reasoningEffort: 'auto' });
+  assert.deepEqual(form.getConnectionParams(), { ...sampling, maxTokensField: null, thinkingMode: 'on', reasoningEffort: 'auto' });
   assert.equal(form.temperature, sampling.temperature);
   assert.equal(form.topP, sampling.topP);
   form.handleReset();
@@ -95,7 +111,7 @@ try {
     assert.equal(modelForm({ aiAssistant: reopened }).getConnectionParams().maxTokensField, 'max_completion_tokens');
     assert.equal(form.getSnapshot().draft.maxTokens, '3800');
   }
-  // 强度松手后独立保存，重新打开与连接测试共享同一选择；关闭思考不清空强度。
+  // 强度松手后独立保存，重新打开与连接测试共享同一选择；关闭再开启不清空强度。
   {
     const writes = [];
     const form = editor(async (patch) => { writes.push(patch); });
@@ -105,8 +121,12 @@ try {
     const reopened = { ...profile, ...writes[0] };
     assert.equal(models.getModelSettingsDraft(reopened).reasoningEffort, 'max');
     assert.equal(modelForm({ aiAssistant: reopened }).getConnectionParams().reasoningEffort, 'max');
-    form.change({ disableThinking: true }, true); await tick();
+    form.change({ thinkingMode: 'off' }, true); await tick();
     assert.equal(form.getSnapshot().draft.reasoningEffort, 'max');
+    assert.deepEqual(writes.at(-1), { thinkingMode: 'off' });
+    form.change({ thinkingMode: 'on' }, true); await tick();
+    assert.equal(form.getSnapshot().draft.reasoningEffort, 'max');
+    assert.deepEqual(writes.at(-1), { thinkingMode: 'on' });
     form.change({ reasoningEffort: 'auto' }, true); await tick();
     assert.deepEqual(writes.at(-1), { reasoningEffort: 'auto' });
   }
@@ -125,15 +145,25 @@ try {
     assert.deepEqual(writes.at(-1), { temperature: 0, topP: 0 });
     assert.deepEqual(form.getSnapshot().errors, {});
   }
-  // 开关立即增量保存，重新打开沿用已确认选择，不覆盖其他模型参数。
+  // 三态立即增量保存：default 不读旧布尔 false 成 on，切到 on 再切回 default 均只写 thinkingMode。
   {
     const writes = [];
-    const form = editor(async (patch) => { writes.push(patch); });
-    form.change({ disableThinking: true }, true); await tick();
-    assert.deepEqual(writes, [{ disableThinking: true }]);
-    assert.equal(models.getModelSettingsDraft({ ...profile, ...writes[0] }).disableThinking, true);
-    form.change({ disableThinking: false }, true); await form.flush();
-    assert.deepEqual(writes, [{ disableThinking: true }, { disableThinking: false }]);
+    const defaultProfile = { ...profile, thinkingMode: 'default', disableThinking: false };
+    const form = editor(async (patch) => { writes.push(patch); }, models.getModelSettingsDraft(defaultProfile));
+    assert.equal(form.getSnapshot().draft.thinkingMode, 'default');
+    assert.equal(modelForm({ aiAssistant: defaultProfile }).getConnectionParams().thinkingMode, 'default');
+    form.change({ thinkingMode: 'on' }, true); await tick();
+    assert.deepEqual(writes, [{ thinkingMode: 'on' }]);
+    form.change({ thinkingMode: 'default' }, true); await form.flush();
+    assert.deepEqual(writes, [{ thinkingMode: 'on' }, { thinkingMode: 'default' }]);
+    assert.equal(models.getModelSettingsDraft({ ...defaultProfile, thinkingMode: writes.at(-1).thinkingMode }).thinkingMode, 'default');
+
+    // 仅修改温度或切换模型不得把 default 写成 on。
+    form.change({ tempInput: '0.8' }); await form.flush();
+    form.change({ selectedModel: 'qwen3-32b' }); await form.flush();
+    assert.deepEqual(writes.slice(2), [{ temperature: 0.8 }, { model: 'qwen3-32b' }]);
+    assert.equal(form.getSnapshot().draft.thinkingMode, 'default');
+    assert.equal(models.getModelSettingsDraft({ ...defaultProfile, temperature: 0.8, model: 'qwen3-32b' }).thinkingMode, 'default');
   }
   // 停输不保存；失焦提交当时的最新草稿，没有周期性空写入。
   {
@@ -187,8 +217,8 @@ try {
   {
     const writes = []; const form = editor(async (patch) => { writes.push(patch); });
     form.change({ apiKey: 'pending' });
-    form.change({ disableThinking: true }, true); await tick();
-    assert.deepEqual(writes, [{ disableThinking: true }]);
+    form.change({ thinkingMode: 'off' }, true); await tick();
+    assert.deepEqual(writes, [{ thinkingMode: 'off' }]);
     assert.equal(form.getSnapshot().dirty, true);
     await form.commit();
     assert.deepEqual(writes.at(-1), { apiKey: 'pending' });
@@ -200,9 +230,9 @@ try {
     form.change({ apiKey: 'A' }); const first = form.commit(); await tick();
     form.change({ apiKey: 'B' });
     form.change({ enableTools: true }, true);
-    form.change({ disableThinking: true }, true);
+    form.change({ thinkingMode: 'off' }, true);
     work.resolve(); await first;
-    assert.deepEqual(writes, [{ apiKey: 'A' }, { enableTools: true, disableThinking: true }]);
+    assert.deepEqual(writes, [{ apiKey: 'A' }, { enableTools: true, thinkingMode: 'off' }]);
     assert.equal(form.getSnapshot().draft.apiKey, 'B');
     await form.commit();
     assert.deepEqual(writes.at(-1), { apiKey: 'B' });
@@ -224,8 +254,8 @@ try {
     assert.deepEqual(writes, [{ apiKey: 'new' }]);
     assert.equal(form.getSnapshot().draft.tempInput, '3');
     assert.match(form.getSnapshot().errors.tempInput, /尚未保存/);
-    form.change({ disableThinking: true }, true); await tick();
-    assert.deepEqual(writes.at(-1), { disableThinking: true });
+    form.change({ thinkingMode: 'off' }, true); await tick();
+    assert.deepEqual(writes.at(-1), { thinkingMode: 'off' });
     assert.match(form.getSnapshot().errors.tempInput, /尚未保存/, '独立开关保存不能清除尚未修正的字段错误');
     form.change({ tempInput: '1.3' });
     assert.equal(await form.flush(), true);
@@ -287,6 +317,76 @@ try {
     const switched = models.parseModelSettingsDraft({ ...initial, selectedModel: 'text-only' }, ['selectedModel']);
     assert.deepEqual(switched.patch, { model: 'text-only' }, '换主模型不隐式改写图片策略');
   }
+  // default 与 on 互切都会让旧连接测试结果失效；仅重渲染不重复清空。
+  {
+    let resetCount = 0;
+    let thinkingPolicy;
+    let layoutDeps = null;
+    const formState = {
+      apiBaseUrl: 'https://example.invalid/v1', apiKey: 'key', selectedModel: 'qwen3-32b',
+      thinkingMode: 'default', reasoningEffort: 'auto', tempInput: '', topPInput: '', maxTokens: '', maxTokensField: null,
+      getConnectionParams: () => ({ thinkingMode: formState.thinkingMode, reasoningEffort: formState.reasoningEffort }),
+      validateAll: () => true,
+    };
+    const stableConnectionTest = { resetTestState: () => { resetCount++; }, handleTestConnection: async () => {}, testResult: null, isTesting: false };
+    const { default: renderModelSettingsHook } = load(`${directory}management/AIModelSettings/useModelSettings.ts`, {
+      react: { useCallback: (callback) => callback, useLayoutEffect: (effect, deps) => {
+        const changed = !layoutDeps || deps.length !== layoutDeps.length || deps.some((value, index) => value !== layoutDeps[index]);
+        layoutDeps = deps;
+        if (changed) effect();
+      } },
+      './useModelSelection': { default: () => ({ resetModelSelection() {} }) },
+      './useThinkingPolicy': { default: () => ({ thinkingPolicy, policyReady: true, policyBusy: false }) },
+      './useConnectionTest': { default: () => stableConnectionTest },
+      './useModelSettingsForm': { default: () => formState },
+      './useHostAISetting': { default: () => ({}) },
+    });
+    renderModelSettingsHook({ aiAssistant: profile });
+    assert.equal(resetCount, 1);
+    renderModelSettingsHook({ aiAssistant: profile });
+    assert.equal(resetCount, 1, '相同三态重渲染不重复清理测试结果');
+    formState.thinkingMode = 'on';
+    renderModelSettingsHook({ aiAssistant: profile });
+    assert.equal(resetCount, 2, 'default 切到 on 使旧测试结果失效');
+    formState.thinkingMode = 'default';
+    renderModelSettingsHook({ aiAssistant: profile });
+    assert.equal(resetCount, 3, 'on 切回 default 使旧测试结果失效');
+    thinkingPolicy = { supportedParameters: [] };
+    renderModelSettingsHook({ aiAssistant: profile });
+    assert.equal(resetCount, 4, '明确的空列表与未声明不同');
+    thinkingPolicy = { supportedParameters: [] };
+    renderModelSettingsHook({ aiAssistant: profile });
+    assert.equal(resetCount, 4, '重读同一策略不清空结果');
+    thinkingPolicy = { format: 'enable_thinking', supportedParameters: [] };
+    const updated = renderModelSettingsHook({ aiAssistant: profile });
+    assert.equal(resetCount, 5);
+    assert.deepEqual(updated.getConnectionParams().thinkingPolicy, thinkingPolicy);
+  }
+  // 界面说明只根据共享计划的能力、生效档位与实际参数描述效果。
+  {
+    const dashscope = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
+    const defaultHigh = reasoning.resolveThinkingPlan({ baseURL: dashscope, model: 'qwen3-32b', thinkingMode: 'default', reasoningEffort: 'high' });
+    const defaultHighText = models.describeThinkingMode(defaultHigh, 'default');
+    assert.match(defaultHighText, /不发送思考开关/);
+    assert.match(defaultHighText, /强度参数（high）/);
+
+    const fixedPlan = reasoning.resolveThinkingPlan({ baseURL: 'https://api.moonshot.cn/v1', model: 'kimi-k3', thinkingMode: 'off', reasoningEffort: 'high' });
+    assert.equal(fixedPlan.thinkingDisabled, false);
+    assert.match(models.describeThinkingMode(fixedPlan, 'off'), /固定开启思考/);
+    assert.match(models.describeThinkingMode(fixedPlan, 'off'), /保留.*关闭/);
+    const switchableBack = reasoning.resolveThinkingPlan({ baseURL: dashscope, model: 'qwen3-32b', thinkingMode: 'off', reasoningEffort: 'high' });
+    assert.equal(switchableBack.thinkingDisabled, true);
+    assert.match(models.describeThinkingMode(switchableBack, 'off'), /发送关闭思考参数/);
+
+    const noForceOn = reasoning.resolveThinkingPlan({ baseURL: 'https://api.openai.com/v1', model: 'gpt-5.2', thinkingMode: 'on', reasoningEffort: 'auto' });
+    assert.match(models.describeThinkingMode(noForceOn, 'on'), /未发送强制开启开关/);
+    const glmOff = reasoning.resolveThinkingPlan({ baseURL: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.3', thinkingMode: 'off', reasoningEffort: 'auto' });
+    assert.match(models.describeThinkingMode(glmOff, 'off'), /未发送关闭思考参数/);
+
+    const mapped = reasoning.resolveThinkingPlan({ baseURL: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.2', thinkingMode: 'on', reasoningEffort: 'minimal' });
+    const mappedText = models.describeReasoningEffort(mapped, 'minimal', 'glm-5.2');
+    assert.match(mappedText, /保留「极低」.*「高」（high）/);
+  }
   // 辅助模型 Key 显式清空，关联 metadata 失败不能阻止名称与启停保存。
   {
     const draft = speechDraft.getSpeechModelDraft('tts', { name: 'voice', baseUrl: 'https://example.invalid', apiKey: 'old', model: 'speech',
@@ -331,7 +431,7 @@ try {
     const react = {
       default: { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }) },
       useCallback: (callback) => callback, useMemo: (factory) => factory(), useRef: (value) => ({ current: value }),
-      useState: (value) => [value, () => {}], useEffect() {},
+      useState: (value) => [value, () => {}], useLayoutEffect() {},
     };
     const writes = [];
     const { default: SpeechPage } = load(`${directory}auxiliaryModels/SpeechModelEditScreen.tsx`, {
@@ -352,6 +452,7 @@ try {
       },
       '@shared/ui/useAutoSaveFeedback': { useAutoSaveFeedback: () => ({ fieldLayout: () => () => {} }) },
       '@shared/ui/AutoSaveErrors': { AutoSaveErrors: 'Errors' }, './speechModelDraft': speechDraft, './ServiceConnectionPicker': { default: 'ServicePicker' },
+      '@shared/errors/userFacingError': load('src/shared/errors/userFacingError.ts'),
       './ModelFormSection': { default: 'FormSection' },
     });
     const nodes = (tree) => tree && typeof tree === 'object' ? [tree, ...(tree.children ?? []).flat(Infinity).flatMap(nodes)] : [];
@@ -446,7 +547,7 @@ try {
     assert.ok(appointmentNotice.title.includes('「昵称」'), '任命提醒沿用用户的昵称备注');
     assert.ok(appointmentNotice.message.includes('7 天'), '任命前必须告知撤销后的七天冷静期');
     assert.ok(appointmentNotice.message.includes('不会自动授予 Android 系统权限'), '任命提醒必须区分主理关系与系统授权');
-    assert.ok(appointmentNotice.message.includes('保留历史记录'), '任命提醒必须区分未来日程废弃与历史保留');
+    assert.ok(!appointmentNotice.message.includes('未来日程'), '主理任命不再承担日程所有权');
     await confirmation();
     assert.equal(appointmentCalls, 1);
     assert.deepEqual(updates[1], { id: 'ai', isHostAI: true });
@@ -476,6 +577,7 @@ try {
     input.props.onBlur(); assert.equal(blurred, true);
     const { AutoSaveErrors } = load('src/shared/ui/AutoSaveErrors.tsx', {
       react, '@shared/theme': themeModule, './Button': { default: 'Button' }, 'react-native': { View: 'View', Text: 'Text' },
+      '@shared/errors/userFacingError': load('src/shared/errors/userFacingError.ts'),
     });
     assert.equal(AutoSaveErrors({ error: null, blocked: false, retry() {}, restore() {} }), null);
   }
@@ -508,11 +610,20 @@ let selectedChatTheme = 'daylight';
 let hostReplyPolicy;
 const chatThemeVariants = load('src/shared/theme/themeVariants.ts');
 const chatReplyPolicy = load('src/features/chat/reply/application/ReplyPolicy.ts');
+const { buildAssistantReplyModelConfig, buildReplyAIClientConfig } = load('src/features/chat/reply/application/ChatReplyRuntime.ts', {
+  '@platform/ai': reasoning,
+  '@shared/prompt': { DEFAULT_PRIVATE_CONTEXT_PRIMARY_LIMIT: 20 },
+  './ChatReplyRuntimeDependencies': { getChatReplyRuntimeDependencies: () => ({}) },
+  './ChatReplyErrors': { saveErrorMessage() {} },
+  './ChatReplyMetadata': { deriveRuntimeCapabilities: () => [] },
+  './ReplyPolicy': chatReplyPolicy,
+});
 const hostCoordinatorModule = load('src/host/runtime/ConversationTurnCoordinator.ts', {
   '@shared/theme/themeStorage': { loadStoredThemeId: async () => selectedChatTheme },
   '@shared/theme/themeRegistry': { getThemeById: id => ({ id }) },
   '@shared/theme/themeVariants': chatThemeVariants,
   '@features/chat/composition': {
+    buildAssistantReplyModelConfig,
     conversationTurnRepository: {
       claimIfIdle: async (sessionId) => ({ runId: `settings-run-${++hostRunSequence}`, sessionId }),
       revoke: async () => { throw new Error('模型设置回归场景不应撤销回合'); },
@@ -525,7 +636,8 @@ const hostCoordinatorModule = load('src/host/runtime/ConversationTurnCoordinator
       hostReplyPolicy = chatReplyPolicy.resolveAIReplyPolicy(aiConfig, { triggerSource: 'chat' });
       const response = await factory.createAIClient({
         baseURL: aiConfig.apiBaseUrl, apiKey: aiConfig.apiKey, model: aiConfig.model,
-        disableThinking: aiConfig.disableThinking,
+        thinkingMode: aiConfig.thinkingMode,
+        disableThinking: aiConfig.thinkingMode === undefined ? aiConfig.disableThinking : undefined,
       })[hostReplyPolicy.modelTransport === 'stream' ? 'chatStream' : 'chat']([{ role: 'user', content: '你好' }]);
       assert.equal(response.success, true);
       return 'committed';
@@ -541,7 +653,9 @@ const hostCoordinatorModule = load('src/host/runtime/ConversationTurnCoordinator
 });
 const originalFetch = global.fetch;
 const requests = [];
-global.fetch = async (_url, options) => {
+let lastRequestURL;
+global.fetch = async (url, options) => {
+  lastRequestURL = url;
   const body = JSON.parse(options.body); requests.push(body);
   const answer = { id: 'answer', choices: [{ message: { content: '完成', reasoning_content: '思考过程' }, finish_reason: 'stop' }], usage: { total_tokens: 1 } };
   return body.stream
@@ -560,15 +674,15 @@ try {
     detectParamError: () => ({ isParamError: false }),
     getErrorDisplayInfo: (error) => ({ message: String(error) }),
   } });
-  const useConnectionTest = load(`${directory}management/AIModelSettings/useConnectionTest.ts`, {
-    react: { useState: (initial) => [initial, () => {}], useCallback: (callback) => callback },
+  const renderConnectionTest = load(`${directory}management/AIModelSettings/useConnectionTest.ts`, {
+    react: { useState: (initial) => [initial, () => {}], useCallback: (callback) => callback, useRef: current => ({ current }), useLayoutEffect() {} },
     '../../../application/AIModelService': modelService,
   }).default;
   for (const enabled of [false, true]) {
     let permission = enabled;
     const alerts = [];
     const before = requests.length;
-    await useConnectionTest({
+    await renderConnectionTest({
       apiBaseUrl: profile.apiBaseUrl, apiKey: profile.apiKey, selectedModel: profile.model,
       getConnectionParams: () => ({ maxTokens: 300, maxTokensField: 'max_completion_tokens' }),
       enableTools: enabled, setEnableTools: value => { permission = value; },
@@ -580,6 +694,57 @@ try {
     assert.equal(requests.at(-1).max_completion_tokens, 300);
     assert.equal(Object.hasOwn(requests.at(-1), 'max_tokens'), false);
     assert.equal(alerts[0][0], '连接成功');
+  }
+
+  // 09 最小离线冒烟：草稿→增量保存→重开→连接测试 与 普通聊天装配进入真实客户端，思考参数完全一致。
+  {
+    const qwenURL = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
+    const loadForm = (saved) => load(`${directory}management/AIModelSettings/useModelSettingsForm.ts`, {
+      react: { useCallback: (callback) => callback, useMemo: (factory) => factory() },
+      '../../../AIAssistantManagement': { updateAIModelSettings: async () => { throw new Error('读取草稿不应触发保存'); } },
+      '@shared/ui/useAutoSaveDraft': { useAutoSaveDraft: ({ initial: formInitial }) => ({ draft: formInitial, change() {} }) },
+      '@shared/ui/draftValidation': numbers,
+      './modelSettingsHelpers': models,
+    }).default({ aiAssistant: saved });
+    const thinkingFields = (body) => Object.fromEntries(
+      ['thinking', 'enable_thinking', 'reasoning', 'reasoning_effort']
+        .filter((key) => Object.hasOwn(body, key)).map((key) => [key, body[key]]),
+    );
+    const cases = [
+      ['default', 'auto', {}],
+      ['default', 'high', { reasoning_effort: 'high' }],
+      ['on', 'auto', { enable_thinking: true }],
+      ['off', 'high', { enable_thinking: false }],
+    ];
+    for (const [thinkingMode, reasoningEffort, expected] of cases) {
+      const seed = { ...profile, id: 'assistant-qwen09', apiBaseUrl: qwenURL, model: 'qwen3-32b',
+        thinkingMode: 'default', disableThinking: false, reasoningEffort: 'auto', temperature: null, topP: null, maxTokens: null };
+      const draft = { ...models.getModelSettingsDraft(seed), thinkingMode, reasoningEffort };
+      const patch = models.parseModelSettingsDraft(draft, ['thinkingMode', 'reasoningEffort']).patch;
+      assert.deepEqual(patch, { thinkingMode, reasoningEffort }, '三态与强度补丁只写本次修改字段');
+      const saved = { ...seed, ...patch, disableThinking: thinkingMode === 'off' };
+      const form = loadForm(saved);
+      const connectionParams = form.getConnectionParams();
+      assert.equal(connectionParams.thinkingMode, thinkingMode);
+
+      const beforeTest = requests.length;
+      const tested = await modelService.runConnectionTestByConfig({
+        apiBaseUrl: qwenURL, apiKey: 'test-key', selectedModel: 'qwen3-32b', requestOptions: connectionParams,
+      });
+      assert.equal(tested.success, true);
+      assert.equal(requests.length, beforeTest + 1, '连接测试只发送一次请求');
+      const connectionBody = thinkingFields(requests.at(-1));
+
+      const replyConfig = buildAssistantReplyModelConfig(saved, { enableAssistantMessageSegmentation: false, preferStreamingReply: false });
+      const client = factory.createAIClient(buildReplyAIClientConfig(replyConfig, { systemPrompt: '' }));
+      const beforeChat = requests.length;
+      assert.equal((await client.chat([{ role: 'user', content: '你好' }])).success, true);
+      assert.equal(requests.length, beforeChat + 1, '普通非流式聊天只发送一次请求');
+      const chatBody = thinkingFields(requests.at(-1));
+
+      assert.deepEqual(connectionBody, expected, `${thinkingMode}/${reasoningEffort} 连接测试参数`);
+      assert.deepEqual(chatBody, expected, `${thinkingMode}/${reasoningEffort} 普通聊天参数`);
+    }
   }
   // 连通性测试已经取得合法响应，思考截断不能成为第二次付费生成的理由。
   const normalFetch = global.fetch;
@@ -665,12 +830,6 @@ try {
     ['https://openrouter.ai/api/v1', 'anthropic/claude-sonnet-4.5', 'max', 'max'],
     ['https://api.moonshot.cn/v1', 'kimi-k2.5', 'max', undefined],
     ['https://api.moonshot.cn/v1', 'kimi-k2.6', 'max', undefined],
-    ['https://api.moonshot.cn/v1', 'kimi-k3', 'minimal', 'low'],
-    ['https://api.moonshot.ai/v1', 'kimi-k3.1-pro', 'medium', 'high'],
-    ['https://api.moonshot.cn/v1', 'kimi-k3.1-pro-highspeed', 'max', 'max'],
-    ['https://api.moonshot.cn/v1', 'kimi-k3.1-pro', 'auto', undefined],
-    ['https://api.moonshot.cn/v1', 'kimi-k3.1-pro', 'low', 'low', true],
-    ['https://relay.example/v1', 'kimi-k3.1-pro', 'high', 'high'],
     ['https://relay.example/v1', 'kimi-k2.6', 'medium', 'medium'],
     ['https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-plus', 'max', undefined],
     ['https://api.openai.com/v1', 'gpt-4o', 'max', undefined],
@@ -703,7 +862,6 @@ try {
       assert.equal(body.model, model, '按别名配置强度时，仍发送原始模型 ID');
       assert.equal(baseURL.includes('openrouter.ai') ? body.reasoning?.effort : body.reasoning_effort,expectedEffort,`${model} 的 ${reasoningEffort} 应映射为 ${expectedEffort}`);
       assert.notEqual(body.reasoning_effort,'auto');
-      if (model.startsWith('kimi-k3')) assert.equal(body.thinking, undefined, 'K3 官方固定思考，只调节实际强度');
       if (baseURL.includes('openrouter.ai')) {
         assert.deepEqual(body.reasoning, disableThinking ? { enabled: false } : { effort: expectedEffort, exclude: false });
       } else if (baseURL.includes('relay.example') && expectedEffort !== undefined) {
@@ -712,6 +870,139 @@ try {
         assert.equal(body.reasoning, undefined, '自动档、关闭思考和直连协议不添加中转站字段');
       }
     }
+  }
+
+  // 端点与模型能力识别全量覆盖（纯函数，不发 HTTP）；外部 model ID 不得命中 Map 原型属性。
+  const kimiThreeEfforts = ['auto', 'low', 'high', 'max'];
+  for (const [hosts, models, fixedSampling] of [
+    [
+      ['https://api.moonshot.cn', 'https://api.moonshot.cn/v1', 'https://api.moonshot.cn/v1/',
+        'https://api.moonshot.cn:443', 'https://api.moonshot.ai', 'https://api.moonshot.ai/v1/', 'https://api.moonshot.ai:443/v1'],
+      ['kimi-k3', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed'], true,
+    ],
+    [
+      ['https://api.kimi.com/coding', 'https://api.kimi.com/coding/v1', 'https://api.kimi.com/coding/',
+        'https://api.kimi.com:443/coding', 'https://api.kimi.com:443/coding/v1/',
+        'https://api.kimi.ai/coding', 'https://api.kimi.ai/coding/v1/', 'https://api.kimi.ai:443/coding/v1'],
+      ['k3.2-flash', 'k3.1-pro', 'k3.1-pro-highspeed', 'k3', 'k3-256k'], false,
+    ],
+  ]) {
+    for (const baseURL of hosts) {
+      for (const model of models) {
+        const label = `${baseURL} ${model}`;
+        const plan = reasoning.resolveThinkingPlan({ baseURL, model });
+        assert.equal(plan.alwaysOn, true, label);
+        assert.equal(plan.fixedSampling, fixedSampling, label);
+        assert.deepEqual(plan.effortOptions, kimiThreeEfforts, label);
+      }
+    }
+  }
+  for (const [baseURL, model] of [
+    ['https://api.kimi.com/coding', 'kimi-k3'],
+    ['https://api.kimi.com/coding', 'kimi-k3.1-pro'],
+    ['https://api.kimi.ai/coding', 'kimi-k3.1-pro-highspeed'],
+    ['https://api.moonshot.cn/v1', 'k3'],
+    ['https://api.moonshot.ai/v1', 'k3.1-pro'],
+    ['https://api.moonshot.cn/v1', 'k3.2-flash'],
+    ['https://api.moonshot.cn/v1', '__proto__'],
+    ['https://api.moonshot.cn/v1', 'constructor'],
+    ['https://api.moonshot.cn/v1', 'toString'],
+    ['https://api.kimi.com/coding', '__proto__'],
+    ['https://api.kimi.com/coding', 'constructor'],
+    ['https://api.moonshot.cn:8443/v1', 'kimi-k3'],
+    ['https://api.kimi.com:8443/coding', 'k3.1-pro'],
+    ['https://api.kimi.ai:8443/coding/v1', 'k3'],
+    ['https://api.kimi.com:443.evil.invalid/coding', 'k3'],
+    ['https://api.kimi.com/coding:443', 'k3'],
+    ['https://api.moonshot.cn.evil.invalid/v1', 'kimi-k3'],
+    ['https://api.kimi.com.relay.invalid/coding/v1', 'k3.1-pro'],
+    ['https://api.kimi.com/coding.relay.invalid/v1', 'k3.1-pro'],
+    ['https://api.kimi.com/coding/v2', 'k3.1-pro'],
+    ['https://api.kimi.com/coding-extra/v1', 'k3.1-pro'],
+    ['https://api.kimi.com/v1', 'k3.1-pro'],
+    ['https://api.moonshot.cn/other/v1', 'kimi-k3'],
+    ['https://relay.example/v1', 'k3'],
+  ]) {
+    const plan = reasoning.resolveThinkingPlan({ baseURL, model });
+    assert.equal(plan.alwaysOn, false, `${baseURL} ${model} 不得误判恒思考`);
+    assert.equal(plan.fixedSampling, false, `${baseURL} ${model} 不得误判固定采样`);
+  }
+
+  // 代表性请求体组合跑五个入口；其余组合由上方能力识别覆盖。
+  for (const item of [
+    { baseURL: 'https://api.moonshot.cn', expectedUrl: 'https://api.moonshot.cn/v1/chat/completions', model: 'kimi-k3',
+      reasoningEffort: 'auto', effort: undefined, fixedSampling: true },
+    { baseURL: 'https://api.moonshot.ai/v1', expectedUrl: 'https://api.moonshot.ai/v1/chat/completions', model: 'kimi-k3.1-pro',
+      reasoningEffort: 'minimal', effort: 'low', fixedSampling: true },
+    { baseURL: 'https://api.moonshot.cn/v1/', expectedUrl: 'https://api.moonshot.cn/v1/chat/completions', model: 'kimi-k3.1-pro-highspeed',
+      reasoningEffort: 'medium', effort: 'high', fixedSampling: true },
+    // 保存的关闭偏好不改写，但恒思考模型仍发送已解析强度、不发关闭参数。
+    { baseURL: 'https://api.moonshot.cn', expectedUrl: 'https://api.moonshot.cn/v1/chat/completions', model: 'kimi-k3.1-pro',
+      disableThinking: true, reasoningEffort: 'high', effort: 'high', fixedSampling: true },
+    { baseURL: 'https://api.moonshot.ai', expectedUrl: 'https://api.moonshot.ai/v1/chat/completions', model: 'kimi-k3',
+      reasoningEffort: 'xhigh', effort: 'max', fixedSampling: true },
+    { baseURL: 'https://api.kimi.com/coding', expectedUrl: 'https://api.kimi.com/coding/v1/chat/completions', model: 'k3.2-flash',
+      reasoningEffort: 'high', effort: 'high', fixedSampling: false },
+    { baseURL: 'https://api.kimi.ai/coding/v1/', expectedUrl: 'https://api.kimi.ai/coding/v1/chat/completions', model: 'k3.1-pro',
+      reasoningEffort: 'auto', effort: undefined, fixedSampling: false },
+    { baseURL: 'https://api.kimi.com/coding', expectedUrl: 'https://api.kimi.com/coding/v1/chat/completions', model: 'k3',
+      disableThinking: true, reasoningEffort: 'high', effort: 'high', fixedSampling: false },
+    // :443 默认端口回归：不得丢失官方契约而发送 thinking.type=disabled。
+    { baseURL: 'https://api.kimi.com:443/coding', expectedUrl: 'https://api.kimi.com:443/coding/v1/chat/completions', model: 'k3.1-pro',
+      disableThinking: true, reasoningEffort: 'high', effort: 'high', fixedSampling: false },
+    { baseURL: 'https://api.kimi.ai:443/coding/v1', expectedUrl: 'https://api.kimi.ai:443/coding/v1/chat/completions', model: 'k3-256k',
+      disableThinking: true, reasoningEffort: 'auto', effort: undefined, fixedSampling: false },
+    { baseURL: 'https://api.moonshot.cn:443', expectedUrl: 'https://api.moonshot.cn:443/v1/chat/completions', model: 'kimi-k3',
+      reasoningEffort: 'auto', effort: undefined, fixedSampling: true },
+    // 交叉前缀、非默认端口、原型键与同名中转：按非官方通用分支处理，wire model 原样发送。
+    { baseURL: 'https://api.kimi.com/coding', expectedUrl: 'https://api.kimi.com/coding/v1/chat/completions', model: 'kimi-k3',
+      disableThinking: true, reasoningEffort: 'medium', effort: undefined, thinking: { type: 'disabled' }, fixedSampling: false },
+    { baseURL: 'https://api.moonshot.cn', expectedUrl: 'https://api.moonshot.cn/v1/chat/completions', model: 'k3',
+      disableThinking: true, reasoningEffort: 'auto', effort: undefined, thinking: { type: 'disabled' }, fixedSampling: false },
+    { baseURL: 'https://api.kimi.com:8443/coding', expectedUrl: 'https://api.kimi.com:8443/coding/v1/chat/completions', model: 'k3.1-pro',
+      disableThinking: true, reasoningEffort: 'high', effort: undefined, thinking: { type: 'disabled' }, fixedSampling: false },
+    { baseURL: 'https://api.moonshot.cn', expectedUrl: 'https://api.moonshot.cn/v1/chat/completions', model: 'constructor',
+      reasoningEffort: 'max', effort: 'max', fixedSampling: false },
+    { baseURL: 'https://api.kimi.com/coding', expectedUrl: 'https://api.kimi.com/coding/v1/chat/completions', model: '__proto__',
+      reasoningEffort: 'max', effort: 'max', fixedSampling: false },
+    { baseURL: 'https://relay.example/v1', expectedUrl: 'https://relay.example/v1/chat/completions', model: 'k3.1-pro',
+      reasoningEffort: 'medium', effort: 'medium', fixedSampling: false },
+  ]) {
+    const options = {
+      disableThinking: item.disableThinking, reasoningEffort: item.reasoningEffort,
+      temperature: 0.7, topP: 0.8, maxTokens: 512,
+    };
+    const client = factory.createAIClient({ baseURL: item.baseURL, apiKey: 'test-key', model: item.model, ...options });
+    const messages = [{ role: 'user', content: '你好' }];
+    for (const invoke of [
+      () => client.chat(messages), () => client.chatWithTools(messages, []),
+      () => client.chatStream(messages), () => client.chatStreamWithTools(messages, []),
+      () => connection.testAPIConnection(item.baseURL, 'test-key', item.model, options),
+    ]) {
+      const before = requests.length;
+      const result = await invoke();
+      assert.equal(result.success, true);
+      assert.equal(requests.length, before + 1, 'Kimi 参数适配不得触发重发');
+      assert.equal(lastRequestURL, item.expectedUrl, '请求 URL 不被擅自修改');
+      const body = requests.at(-1);
+      assert.equal(body.model, item.model, 'wire model 保持用户填写的原始 ID');
+      assert.equal(body.reasoning_effort, item.effort);
+      assert.equal(Object.hasOwn(body, 'thinking'), item.thinking !== undefined);
+      assert.deepEqual(body.thinking, item.thinking);
+      assert.equal(Object.hasOwn(body, 'reasoning'), false, '不发送 reasoning 对象');
+      assert.equal(Object.hasOwn(body, 'enable_thinking'), false);
+      assert.equal(Object.hasOwn(body, 'temperature'), !item.fixedSampling);
+      assert.equal(Object.hasOwn(body, 'top_p'), !item.fixedSampling);
+      if (!item.fixedSampling) {
+        assert.equal(body.temperature, 0.7, 'Coding Plan 与非官方模型保留显式 temperature');
+        assert.equal(body.top_p, 0.8, 'Coding Plan 与非官方模型保留显式 top_p');
+      }
+      assert.equal(body.max_tokens, 512);
+      assert.equal(Object.hasOwn(body, 'max_completion_tokens'), false, 'maxTokensField 不被改写');
+    }
+    assert.equal(client.config.temperature, 0.7);
+    assert.equal(client.config.topP, 0.8);
+    assert.equal(client.config.disableThinking, item.disableThinking, '不改写客户端保存的关闭偏好');
   }
   for (const [baseURL, model, parameter] of [
     ['https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-plus', { enable_thinking: false }],
@@ -786,30 +1077,35 @@ try {
     assert.equal(hostReplyPolicy.bubbleDeliveryMode, streaming ? 'single-bubble' : 'multi-bubble', `${themeId} 宿主分段策略`);
     assert.equal(Boolean(requests.at(-1).stream), streaming, '实际网络请求必须使用主题选择的传输');
   }
-  for (const disableThinking of [true, false]) {
-    persistedAssistant = { ...persistedAssistant, disableThinking };
+  for (const thinkingMode of ['off', 'on', 'default']) {
+    const disableThinking = thinkingMode === 'off';
+    persistedAssistant = { ...persistedAssistant, thinkingMode, disableThinking };
     const beforeExecution = hostExecutions;
     const beforeRequest = requests.length;
     await hostCoordinator.onCanonicalUserMessageCommitted({
       sessionId: 'moonshot-session', executionMode: 'delegate_to_android_host',
-      aiConfig: { ...persistedAssistant, disableThinking: !disableThinking },
+      aiConfig: { ...persistedAssistant, thinkingMode: 'on', disableThinking: !disableThinking },
     });
     assert.equal(hostExecutions, beforeExecution, '页面提交只启动宿主，不执行模型');
     assert.deepEqual(hostStarts.at(-1), ['moonshot-session']);
     assert.equal(await hostCoordinator.executeTurnFromHost('moonshot-session'), 'executed');
     assert.equal(hostExecutions, beforeExecution + 1);
     assert.equal(requests.length, beforeRequest + 1);
-    if (disableThinking) {
+    if (thinkingMode === 'off') {
       assert.deepEqual(requests.at(-1).thinking, { type: 'disabled' }, '宿主重读角色后必须把关闭选择传到 Moonshot 请求');
-    } else {
+    } else if (thinkingMode === 'on') {
       assert.deepEqual(requests.at(-1).thinking, { type: 'enabled' }, '重新开启后宿主必须明确请求思考');
+    } else {
+      assert.equal(Object.hasOwn(requests.at(-1), 'thinking'), false, 'default 不主动发思考开关，且不被旧布尔覆盖');
     }
   }
   // 自动摘要与角色聊天共用持久参数，关闭思考后也不能重新发送本地默认温度。
   let summaryAssistant = { ...profile, id: 'assistant-summary', name: 'Kimi', apiBaseUrl: 'https://api.moonshot.cn/v1' };
+  let summaryGroup = null, summaryAuxiliary = null;
   let summaryRuntime;
   const summaryComposition = load('src/host/composition/configureChatSummaryRuntime.ts', {
-    '@features/assistants': { aiAssistantRepository: { getById: async () => summaryAssistant } },
+    '@features/assistants': { aiAssistantRepository: { getById: async () => summaryAssistant },
+      resolveAuxiliaryModel: async () => summaryAuxiliary },
     './chatSummaryRepository': { chatSummaryRepository: {} },
     '@features/prompting': { resolveChatSummaryPromptOverride: async () => undefined },
     '@features/profile': { userProfileRepository: {} },
@@ -821,7 +1117,7 @@ try {
       configureChatSummaryRuntime: (runtime) => { summaryRuntime = runtime; },
       SQLiteChatSummaryRepository: class {},
       sessionRepository: { getSession: async () => ({ aiAssistantId: summaryAssistant.id }) },
-      groupChatRepository: { getById: async () => null },
+      groupChatRepository: { getById: async () => summaryGroup },
       createChatSummaryPromptBlock: () => ({}), buildChatSummaryModelInput: () => '摘要输入',
     },
     '@host/prompt': { assembleResolvedSummaryPromptPack: async () => ({ systemPrompt: '摘要规则', modelMessages: [{ role: 'user', content: '摘要输入' }] }) },
@@ -838,7 +1134,9 @@ try {
   });
   summaryComposition.configureChatSummary();
   for (const disableThinking of [true, false]) {
-    summaryAssistant = { ...summaryAssistant, model: 'kimi-k2.6', temperature: null, topP: null, disableThinking };
+    const legacyOnly = { ...summaryAssistant, model: 'kimi-k2.6', temperature: null, topP: null, disableThinking };
+    delete legacyOnly.thinkingMode;
+    summaryAssistant = legacyOnly;
     assert.equal(await summaryRuntime.generateAddition({ conversationId: 'summary-session' }, new AbortController().signal,
       async () => {}, { requestTimeoutSeconds: 300, maxOutputTokens: null, modelConfigId: null }), '完成');
     assert.equal(requests.at(-1).model, 'kimi-k2.6');
@@ -847,5 +1145,39 @@ try {
     if (disableThinking) assert.deepEqual(requests.at(-1).thinking, { type: 'disabled' });
     else assert.deepEqual(requests.at(-1).thinking, { type: 'enabled' });
   }
+  // 单聊跟随角色三态：default 不发开关（且不被旧布尔覆盖）、on 发 enabled、off 发 disabled。
+  for (const [thinkingMode, expectedThinking] of [
+    ['default', undefined], ['on', { type: 'enabled' }], ['off', { type: 'disabled' }],
+  ]) {
+    summaryAssistant = { ...summaryAssistant, model: 'kimi-k2.6', temperature: null, topP: null,
+      thinkingMode, disableThinking: thinkingMode !== 'off' };
+    assert.equal(await summaryRuntime.generateAddition({ conversationId: 'summary-session' }, new AbortController().signal,
+      async () => {}, { requestTimeoutSeconds: 300, maxOutputTokens: null, modelConfigId: null }), '完成');
+    if (expectedThinking) assert.deepEqual(requests.at(-1).thinking, expectedThinking);
+    else assert.equal(Object.hasOwn(requests.at(-1), 'thinking'), false, '单聊摘要 default 不主动发厂商开关');
+  }
+  summaryAssistant = { ...summaryAssistant, apiBaseUrl: 'https://relay.invalid/v1', model: 'private-alias',
+    thinkingMode: 'on', reasoningEffort: 'high', thinkingPolicy: { format: 'enable_thinking' } };
+  await summaryRuntime.generateAddition({ conversationId: 'summary-session' }, new AbortController().signal,
+    async () => {}, { requestTimeoutSeconds: 300, maxOutputTokens: null, modelConfigId: null });
+  assert.equal(requests.at(-1).enable_thinking, true);
+  assert.equal(requests.at(-1).reasoning_effort, 'high');
+  assert.equal('reasoning' in requests.at(-1), false);
+  // 专用辅助摘要模型与群管理员不硬编码 disableThinking: false，不主动发厂商开关。
+  summaryAssistant = { ...summaryAssistant, model: 'kimi-k2.6', thinkingMode: 'off', disableThinking: true };
+  summaryAuxiliary = { modelConfigId: 'aux-summary', capabilityKind: 'summary', baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    apiKey: 'aux-key', model: 'qwen3-32b', temperature: null, topP: null, maxTokens: null, maxTokensField: null };
+  assert.equal(await summaryRuntime.generateAddition({ conversationId: 'summary-session' }, new AbortController().signal,
+    async () => {}, { requestTimeoutSeconds: 300, maxOutputTokens: null, modelConfigId: 'aux-summary' }), '完成');
+  assert.equal(Object.hasOwn(requests.at(-1), 'enable_thinking'), false, '辅助摘要模型不主动发 enable_thinking');
+  assert.equal(Object.hasOwn(requests.at(-1), 'thinking'), false);
+
+  summaryGroup = { group: { id: 'group-summary', name: '合成群' }, adminConfig: { name: '管理员', model: 'qwen3-32b',
+    apiKey: 'admin-key', apiBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', temperature: null, topP: null,
+    maxTokens: null, maxTokensField: null } };
+  assert.equal(await summaryRuntime.generateAddition({ conversationId: 'group-summary' }, new AbortController().signal,
+    async () => {}, { requestTimeoutSeconds: 300, maxOutputTokens: null, modelConfigId: null }), '完成');
+  assert.equal(Object.hasOwn(requests.at(-1), 'enable_thinking'), false, '群管理员摘要未指定思考开关');
+  assert.equal(Object.hasOwn(requests.at(-1), 'thinking'), false);
 } finally { global.fetch = originalFetch; }
 console.log('思考开关：显式开启与关闭、流式、非流式、工具请求、连接测试、普通聊天宿主和非思考模型验证通过。');

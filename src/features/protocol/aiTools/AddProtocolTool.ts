@@ -30,17 +30,17 @@ interface AddProtocolResult {
  */
 export const definition = {
   name: 'addProtocol',
-  description: '向当前 AI 的协议空间添加固定注入的提示词或信息；已有内容无需重复添加。',
+  description: '把一条要长期约定记进协议空间，之后每次对话都会带上；已经有的不用重复添加。',
   parameters: {
     type: 'object',
     properties: {
       content: {
         type: 'string',
-        description: '协议内容，如"请叫我小明"',
+        description: '协议内容',
       },
       summary: { 
         type: 'string', 
-        description: '协议摘要，用于检索，如"称呼约定"', 
+        description: '协议摘要，用于检索"', 
         maxLength: 50 
       },
     },

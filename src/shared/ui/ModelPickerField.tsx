@@ -21,7 +21,7 @@ export default function ModelPickerField({ label, value, displayValue, placehold
   return <View style={styles.field}>
     <Text style={styles.label}>{label}</Text>
     {onChangeText ? <View style={rowStyle}>
-      <AppTextInput value={value} onChangeText={onChangeText} onBlur={onBlur} editable={!disabled}
+      <AppTextInput accessibilityLabel={label} value={value} onChangeText={onChangeText} onBlur={onBlur} editable={!disabled}
         autoCapitalize="none" autoCorrect={false} placeholder={placeholder} style={styles.input} />
       {onPress && <Pressable accessibilityRole="button" accessibilityLabel="选择模型" disabled={disabled || loading}
         onPress={onPress} hitSlop={8} style={styles.arrow}>{indicator}</Pressable>}

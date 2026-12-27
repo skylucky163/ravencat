@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 分享暂存只放私有缓存 archive-share 子目录，由模块按保留期延后清理。 -->
+<paths>
+  <cache-path name="archive_share" path="archive-share/" />
+</paths>

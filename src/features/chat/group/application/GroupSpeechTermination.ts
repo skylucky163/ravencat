@@ -10,8 +10,8 @@
 
 import { getChatGroupRuntimeDependencies } from './ChatGroupRuntime';
 import type { DatabaseTransactionExecutor } from '@platform/persistence';
-import { abortGroupSpeechPlanExecution, listActiveGroupSpeechGroupIds } from './GroupSpeechExecutionAbort';
-import { emitChatGroupSpeechPlanChanged } from '../../messages/events/ChatEvents';
+import { abortGroupSpeechPlanExecution, listActiveGroupSpeechGroupIds, withGroupSpeechInterruption } from './GroupSpeechExecutionAbort';
+import { emitChatGroupSpeechPlanChanged, emitChatMessagesUpdated } from '../../messages/events/ChatEvents';
 
 /** 群工具的持久提交资格来自当前发言任务，与网络取消分工。 */
 export function isGroupSpeechTaskRunCurrentInTransaction(transaction: DatabaseTransactionExecutor, taskId: string): Promise<boolean> {
@@ -30,8 +30,9 @@ export async function interruptAbandonedGroupSpeechPlans(): Promise<void> {
 
 /** 返回 true 表示确实终止了一个 active plan；无 active plan 时返回 false。 */
 export async function terminateGroupSpeechPlan(groupId: string): Promise<boolean> {
-  const terminatedPlanId = await getChatGroupRuntimeDependencies()
-    .groups.terminateActiveSpeechPlan(groupId);
+  const terminatedPlanId = await withGroupSpeechInterruption(groupId, seal =>
+    getChatGroupRuntimeDependencies().groups.terminateActiveSpeechPlan(groupId, seal),
+  );
   if (!terminatedPlanId) {
     return false;
   }
@@ -39,5 +40,6 @@ export async function terminateGroupSpeechPlan(groupId: string): Promise<boolean
   // 以下都是 commit 后的资源节约副作用，不影响已裁决的持久事实：
   // 中止在途请求；是否再次发言由用户下一次显式召唤决定。
   abortGroupSpeechPlanExecution(terminatedPlanId);
+  emitChatMessagesUpdated(groupId);
   return true;
 }

@@ -32,8 +32,10 @@ const presentationSql = load('src/features/chat/reply/infrastructure/ChatTurnPre
 const turnDomain = load('src/features/chat/reply/domain/ConversationTurn.ts');
 const { ConversationTurnRepository } = load('src/features/chat/reply/infrastructure/SQLiteConversationTurnRepository.ts', {
   '@platform/persistence': persistence, './ChatTurnPresentationSql': presentationSql,
-  '../../messages/infrastructure/ChatMessageMutationSql': {}, '../../messages/infrastructure/SQLiteMessageRepository': { messageRepository: {} },
+  '../application/ChatReplyErrors': {},
+  '../../messages/infrastructure/ChatMessageMutationSql': { configureRegenerationPresentationInterrupt() {} }, '../../messages/infrastructure/SQLiteMessageRepository': { messageRepository: {} },
   '../domain/ConversationTurn': turnDomain, '../../messages/domain': {}, './ChatReplyVersionSql': {},
+  '../../messages/domain/SubstantiveUserMessage': {},
 });
 const turns = new ConversationTurnRepository();
 const chatLifecycle = load('src/features/chat/conversation/infrastructure/AssistantChatLifecycle.ts', {
@@ -44,12 +46,13 @@ const scheduleLifecycle = load('src/features/companion/infrastructure/AssistantS
 const momentErrors = load('src/features/moments/domain/MomentErrors.ts');
 const { SQLiteMomentRepository } = load('src/features/moments/infrastructure/SQLiteMomentRepository.ts', {
   '@platform/persistence': persistence, '../domain/MomentErrors': momentErrors,
+  '../domain/MomentRepository': load('src/features/moments/domain/MomentRepository.ts'),
 });
 const moments = new SQLiteMomentRepository();
 const { SQLiteMediaAssetRepository } = load('src/features/media/infrastructure/SQLiteMediaAssetRepository.ts');
 const media = new SQLiteMediaAssetRepository(executor);
 const { AIAssistantRepository } = load('src/features/assistants/infrastructure/SQLiteAssistantRepository.ts', {
-  '@platform/persistence': persistence, './SQLiteModelServiceRepository': {}, '../domain/ModelService': {},
+  '@platform/persistence': persistence, './SQLiteModelServiceRepository': { readThinkingPolicy: () => undefined }, '../domain/ModelService': {},
   '@features/profile': { removeConversationWallpaperInTransaction: async () => null },
   '@features/media': { resolveMediaAssetReferenceUri: async input => input.legacyUri,
     collectAssistantMediaAssetCandidatesInTransaction: (tx, id) => media.listAssistantMediaAssetIds(id, tx),

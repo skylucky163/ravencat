@@ -111,6 +111,13 @@ const params = {
 };
 const groupContext = { groupChat: { groupId: 'group-1', groupName: '群聊', currentAIId: 'ordinary-ai',
   currentAgentId: 'agent-ordinary', currentAIName: '普通 AI', members: [], recentWindowLimit: 10 } };
+const mentionPack = await assembler.assembleChatPromptPack({
+  ...params, currentInput: '点名正文', toolsDescription: '', allowedToolNames: [],
+  runtimeContext: { triggerSource: 'moment_mention', forceAppendUserText: true },
+});
+assert.ok(mentionPack.modelMessages.some(message => String(message.content).includes('点名正文')));
+assert.doesNotMatch(JSON.stringify(mentionPack.modelMessages), /本会话摘要|跨会话背景|moment-for-ordinary/);
+assert.ok(!mentionPack.blocks.some(item => item.key === 'moments_social_inbox' || item.key === 'passive_memory'));
 const packs = [
   await assembler.assembleChatPromptPack(params),
   await assembler.assembleChatPromptPack({ ...params, aiConfig: { ...params.aiConfig, isHostAI: true } }),
@@ -195,8 +202,9 @@ for (const pack of packs) {
     const tool = new LegacyAgentToolAdapter(configuredMoment, { owner: 'moments', risk: 'reversible_write', idempotency: 'none' }, () => ({}));
     registry.register(tool);
     const exposure = registerToolPackagesForHostRun({ registry, bindings: [{ packageId: 'moments', tool }],
-      allowedToolNames: ['aiCreateMoment'], openPackageIds: exposureMode === 'open' ? ['moments'] : [],
+      allowedToolNames: ['aiCreateMoment'],
       directToolNames: exposureMode === 'direct' ? ['aiCreateMoment'] : [] });
+    if (exposureMode === 'open') await registry.get('open_tool_package').execute({ package_id: 'moments' });
     const gateway = new BaseAIClientAgentModelGateway({ client: {}, initialMessages: pack.modelMessages,
       toolInstructionsSlot: pack.toolInstructionsSlot, diagnosticContext: {} });
     const request = (history = []) => ({ transport: 'complete', history,
@@ -209,8 +217,9 @@ for (const pack of packs) {
     assert.equal(first.messages.filter((message) => String(message.content).includes('moment-for-ordinary')).length, 1,
       '群聊与单聊的真实请求均只保留一份当前 AI 社交盒子');
     if (visible) assert.equal(visible.function.parameters.properties.audience.properties.agentIds.description, frozenDescription);
-    if (exposureMode === 'direct') assert.ok(first.messages[0].content.includes('【用户特批工具】'));
-    else assert.ok(first.messages[0].content.includes('【本次运行的工具包用途目录】'));
+    assert.doesNotMatch(first.messages[0].content, /用户特批工具|aiCreateMoment/u);
+    assert.equal(first.messages[0].content.includes('moments：'), exposureMode !== 'direct',
+      '全部星标时系统提示词不再列包，未星标时只保留用途目录');
     if (exposureMode === 'closed') {
       const opened = await registry.get('open_tool_package').execute({ package_id: 'moments' });
       await gateway.runTurn(request([

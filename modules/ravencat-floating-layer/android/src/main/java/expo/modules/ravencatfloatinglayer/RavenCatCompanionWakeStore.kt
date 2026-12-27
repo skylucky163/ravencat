@@ -13,7 +13,7 @@ data class RavenCatCompanionWakeEvent(
   val eventId: String,
   val createdAtEpochMs: Long,
   val scheduleRevision: Long = -1L,
-  val hostAIId: String? = null,
+  val ownerAIId: String? = null,
   val triggerKind: String? = null,
   val expectedRemindAtEpochMs: Long? = null,
   val projectionToken: String? = null,
@@ -121,7 +121,7 @@ internal object RavenCatCompanionWakeStore {
   }
 
   private fun recordHeadlessDiagnostic(context: Context, event: RavenCatCompanionWakeEvent, stage: AIScheduleDiagnosticStage) {
-    if (event.triggerKind != "ai_schedule") return
+    if (event.triggerKind != "ai_schedule" && event.triggerKind != "longing") return
     recordScheduleDiagnostic(context, event.deliveryId(), stage, event.expectedRemindAtEpochMs)
   }
 

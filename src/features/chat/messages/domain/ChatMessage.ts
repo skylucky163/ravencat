@@ -52,6 +52,7 @@ export interface ChatMessage {
   promptTokens?: number;
   completionTokens?: number;
   metadataJson?: string | null;
+  modelReplayJson?: string;
   /** 延后封存的回合沿用原输入位置，不因新取得的数据库 ID 排到后续用户消息之后。 */
   timelineAnchor?: { id: number; createdAt: string };
   /**
@@ -101,6 +102,7 @@ export type UpdateMessageInput = Partial<
     | 'apiMessageId'
     | 'clientMessageId'
     | 'metadataJson'
+    | 'modelReplayJson'
     | 'logicalMessageId'
     | 'segmentIndex'
     | 'segmentTotal'

@@ -11,7 +11,7 @@ class GalleryWriterModule : Module() {
   private val requests = ConcurrentHashMap<String, GalleryWriteRequest>()
   override fun definition() = ModuleDefinition {
     Name("GalleryWriter")
-    Function("begin") { id: String -> check(requests.putIfAbsent(id, GalleryWriteRequest()) == null) }
+    Function("begin") { id: String, allowInBackground: Boolean -> check(requests.putIfAbsent(id, GalleryWriteRequest(allowInBackground)) == null) }
     Function("cancel") { id: String -> requests[id]?.cancel() }
     AsyncFunction("save") { id: String, sourceUri: String, mimeType: String, fileName: String, promise: Promise ->
       try {
@@ -29,7 +29,7 @@ class GalleryWriterModule : Module() {
         promise.reject(failure.code, failure.message, failure)
       } finally { requests.remove(id) }
     }
-    OnActivityEntersBackground { requests.values.forEach { it.cancel() } }
+    OnActivityEntersBackground { requests.values.forEach { it.onActivityBackground() } }
     OnDestroy { requests.values.forEach { it.cancel() } }
   }
 }

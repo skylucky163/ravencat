@@ -11,7 +11,7 @@ export interface OpenAppArgs {
 
 export const definition = {
   name: 'open_app',
-  description: '打开本机应用；只派发普通前台启动请求，不执行应用内操作。',
+  description: '帮对方打开手机上的一个应用。只是把它启动到前台，不会替你点里面的任何东西。',
   parameters: {
     type: 'object',
     properties: {

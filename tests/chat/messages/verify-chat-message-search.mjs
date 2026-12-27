@@ -33,6 +33,17 @@ function load(relative) {
       openTaskExecutor: () => executor,
       transaction: (_metadata, operation) => executor.withExclusiveTransactionAsync(operation),
     } };
+    if (id === '@platform/device/DeviceMediaService') return { getPersistentMediaInfo: async () => ({ exists: true }) };
+    if (id === '@platform/device') return { persistentMediaStore: { readAsText: async (uri) => {
+      const text = globalThis.__CHAT_SEARCH_FILE_TEXTS__?.get(uri);
+      if (text == null) throw new Error(`文件不存在：${uri}`);
+      return text;
+    } } };
+    if (id === '@features/media') return { resolveMediaAsset: async (assetId) => {
+      const uri = globalThis.__CHAT_SEARCH_ASSET_URIS__?.get(assetId);
+      if (!uri) throw new Error(`资产不存在：${assetId}`);
+      return { localUri: uri };
+    } };
     if (id === 'expo-crypto') return { randomUUID };
     let target;
     if (id.startsWith('.')) target = path.resolve(path.dirname(filename), id);
@@ -300,6 +311,20 @@ try {
   assert.equal(lastRead.data.text, secondFilePage);
   assert.equal(lastRead.data.nextOffset, null);
   assert.equal((await fileTool.execute(nextRead, { ...context, task: { assistantId: 'b' } })).code, 'CHAT_FILE_NOT_AVAILABLE');
+
+  // 新附件 metadata 不带 parsedText，read_chat_file 通过 mediaAssetId 解析本地文件并按 4,000 码点分页。
+  globalThis.__CHAT_SEARCH_ASSET_URIS__ = new Map([['asset-long-file', 'file:///persisted/long-file.txt']]);
+  globalThis.__CHAT_SEARCH_FILE_TEXTS__ = new Map([['file:///persisted/long-file.txt', '🙂'.repeat(4_001)]]);
+  const storedOnlyFile = { id: 'stored-only', type: 'file', fileName: '长文件.txt', source: 'document', mediaAssetId: 'asset-long-file', parseStatus: 'success', parsedText: null };
+  const storedMessage = add('', { role: 'user', createdAt: fileTime, metadata: { kind: 'file', attachments: [storedOnlyFile] } });
+  assert.ok(!db.prepare('SELECT metadata_json FROM messages WHERE id=?').get(storedMessage).metadata_json.includes('🙂'), 'metadata_json 不保存文件全文');
+  const storedFirst = await fileTool.execute({ messageId: storedMessage, attachmentId: 'stored-only' }, context);
+  assert.equal(storedFirst.status, 'success');
+  assert.equal(Array.from(storedFirst.data.text).length, 4_000);
+  assert.equal(storedFirst.data.nextOffset, 4_000);
+  const storedSecond = await fileTool.execute({ messageId: storedMessage, attachmentId: 'stored-only', offset: 4_000 }, context);
+  assert.equal(storedSecond.data.text, '🙂');
+  assert.equal(storedSecond.data.nextOffset, null);
 
   const callTime = '2026-10-10T04:00:00.000Z', endTime = '2026-10-10T05:00:00.000Z';
   db.prepare(`INSERT INTO call_sessions(id,chat_session_id,ai_assistant_id,agent_id,direction,state,requested_mode,

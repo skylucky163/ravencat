@@ -1,7 +1,11 @@
 /** 新建库、当前公开版升级、数据保留、失败回滚与恢复出厂后的基线验证。 */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { bootstrapSqlite, createSqliteExecutor, DATABASE_SCHEMA_VERSION, loadSqliteModule } from '../helpers/sqlite-bootstrap-fixture.mjs';
+import { loadTypeScriptModule } from '../helpers/load-typescript-module.mjs';
 const tables = db => db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(row=>row.name);
 // 这里只比较既有业务事实；服务设置默认行与新引用列由服务迁移专项验证。
 const data = db => tables(db).filter(name=>!['assistant_nickname_changes','model_service_settings'].includes(name)).map(name=>({name, rows:db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all().map(row=>{
@@ -10,12 +14,15 @@ const data = db => tables(db).filter(name=>!['assistant_nickname_changes','model
  if(row.edit_revision===0)delete row.edit_revision;
  if(row.deleted_at===null)delete row.deleted_at;
  if(row.reasoning_effort==='auto')delete row.reasoning_effort;
+ // thinking_mode 仅在与旧布尔列投影一致时视为默认冗余；偏离桥接的值仍参与通用对比。
+ if(row.thinking_mode!==undefined && row.thinking_mode===(row.disable_thinking===1?'off':'on'))delete row.thinking_mode;
  if(row.manual_reply===1)delete row.manual_reply;
  if(row.reply_requested===1)delete row.reply_requested;
  if(row.summon_requested===0)delete row.summon_requested;
- for(const key of ['recurrence_json','series_id','conversation_id','reply_revision','next_follow_up_minutes']) if(row[key]===null)delete row[key];
+ for(const key of ['recurrence_json','series_id','conversation_id','reply_revision']) if(row[key]===null)delete row[key];
  if(row.trigger_kind==='scheduled')delete row.trigger_kind;
  if(row.follow_up_enabled===0)delete row.follow_up_enabled;
+ if(row.stop_follow_up_on_manual_message===1)delete row.stop_follow_up_on_manual_message;
  if(row.follow_up_interval_minutes===10)delete row.follow_up_interval_minutes;
  return row;
 })})).filter(table=>table.rows.length>0);
@@ -52,8 +59,8 @@ function removeScheduleTimingSchema(db) {
  for(const column of ['edited_at','edit_revision'])if(momentColumns.has(column))db.exec(`ALTER TABLE moments DROP COLUMN ${column}`);
  db.exec('DROP TABLE IF EXISTS raven_cat_ai_schedule_unanswered; DROP TABLE IF EXISTS raven_cat_ai_schedule_wait;');
  for(const [table,columns] of [
-  ['raven_cat_ai_schedules',['recurrence_json','series_id','trigger_kind','conversation_id','reply_revision','next_follow_up_minutes']],
-  ['raven_cat_contact_settings',['follow_up_enabled','follow_up_interval_minutes']],
+  ['raven_cat_ai_schedules',['recurrence_json','series_id','trigger_kind','conversation_id','reply_revision']],
+  ['raven_cat_contact_settings',['follow_up_enabled','follow_up_interval_minutes','stop_follow_up_on_manual_message']],
  ]) {
   const existing=new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(row=>row.name));
   for(const column of columns)if(existing.has(column))db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
@@ -124,7 +131,7 @@ function installLegacyTriggers(db, version) {
 const db=create();
 await bootstrapSqlite(createSqliteExecutor(db));
 assert.equal(db.prepare('PRAGMA user_version').get().user_version,DATABASE_SCHEMA_VERSION);
-for(const retired of ['memories','memory_entries','capability_bindings','raven_cat_self_wakes','raven_cat_contact_traces']) assert.ok(!tables(db).includes(retired));
+for(const retired of ['memories','memory_entries','capability_bindings','raven_cat_self_wakes','raven_cat_contact_traces','chat_tool_package_exposure']) assert.ok(!tables(db).includes(retired));
 assert.ok(!tables(db).includes('call_background_legacy_migration'),'新库不创建旧文件迁移标记');
 seed(db);check(db);
 const schema=structure(db);
@@ -223,7 +230,7 @@ for (const { first, second, saved, expected, candidates } of [
 // 177 → 178：默认强度不改变旧开关；失败时列与版本一起回滚。
 {
  const upgrade=create();await bootstrapSqlite(createSqliteExecutor(upgrade));seed(upgrade);
- upgrade.exec("UPDATE ai_assistants SET disable_thinking=1; ALTER TABLE ai_assistants DROP COLUMN reasoning_effort; PRAGMA user_version=177;");
+ upgrade.exec("UPDATE ai_assistants SET disable_thinking=1; ALTER TABLE ai_assistants DROP COLUMN reasoning_effort; ALTER TABLE ai_assistants DROP COLUMN thinking_mode; PRAGMA user_version=177;");
  const raw=createSqliteExecutor(upgrade), original=data(upgrade);
  await assert.rejects(bootstrapSqlite({...raw,execAsync:async sql=>{
   if(sql.includes('PRAGMA user_version ='))throw new Error('强度升级提交失败');
@@ -318,6 +325,7 @@ removeServiceSchema(readUpgrade);readUpgrade.exec(`INSERT INTO messages(id,sessi
  INSERT INTO chat_turn_display_items(run_id,identity,version,snapshot_json,shown_version,shown_json,message_id)
  VALUES ('read-upgrade','unbound',1,'{}',1,'{}',NULL),
         ('read-upgrade','read',1,'{}',1,'{}',43),('read-upgrade','unread',1,'{}',1,'{}',44);
+ DROP INDEX idx_chat_turn_display_unpersisted_unread;
  ALTER TABLE chat_turn_display_items DROP COLUMN is_read; PRAGMA user_version=147;`);
 const readExecutor=createSqliteExecutor(readUpgrade);
 await assert.rejects(bootstrapSqlite({ ...readExecutor, execAsync: async sql => {
@@ -517,6 +525,30 @@ await bootstrapSqlite(calendarRaw);
 assert.equal(calendarUpgrade.prepare("SELECT system_calendar FROM raven_cat_ai_schedules WHERE schedule_id='schedule-proof'").get().system_calendar,0);
 assert.deepEqual(structure(calendarUpgrade),schema); check(calendarUpgrade); calendarUpgrade.close();
 // 136 的原消息和业务数据原样升级，版本表与 user_version 同事务建立。
+const replayUpgrade = create();
+await bootstrapSqlite(createSqliteExecutor(replayUpgrade));
+seed(replayUpgrade);
+replayUpgrade.exec(`ALTER TABLE messages DROP COLUMN model_replay_json;
+  INSERT INTO messages(session_id,text,is_me,sender_type,created_at)
+  VALUES ('direct-proof','旧思考卡片',0,'reasoning','2026-10-10');
+  PRAGMA user_version=189;`);
+await bootstrapSqlite(createSqliteExecutor(replayUpgrade));
+assert.equal(replayUpgrade.prepare("SELECT text FROM messages WHERE sender_type='reasoning'").get().text, '旧思考卡片');
+assert.equal(replayUpgrade.prepare('SELECT COUNT(*) AS n FROM messages WHERE model_replay_json IS NOT NULL').get().n, 0);
+replayUpgrade.close();
+
+const groupReplyUpgrade = create();
+await bootstrapSqlite(createSqliteExecutor(groupReplyUpgrade));
+seed(groupReplyUpgrade);
+groupReplyUpgrade.exec(`ALTER TABLE group_chats DROP COLUMN streaming_reply;
+  ALTER TABLE group_chats DROP COLUMN allow_multiple_bubbles;
+  PRAGMA user_version=190;`);
+await bootstrapSqlite(createSqliteExecutor(groupReplyUpgrade));
+assert.deepEqual({ ...groupReplyUpgrade.prepare("SELECT name, streaming_reply, allow_multiple_bubbles FROM group_chats WHERE id='group-proof'").get() },
+  { name: '测试群聊', streaming_reply: 0, allow_multiple_bubbles: 1 });
+assert.deepEqual(structure(groupReplyUpgrade), schema);
+groupReplyUpgrade.close();
+
 const versionUpgrade=create(); await bootstrapSqlite(createSqliteExecutor(versionUpgrade)); seed(versionUpgrade);
 removeServiceSchema(versionUpgrade);versionUpgrade.exec('ALTER TABLE ai_assistants DROP COLUMN show_action_steps; ALTER TABLE ai_assistants DROP COLUMN streaming_reply; DROP TABLE chat_reply_versions; DROP TABLE chat_reply_version_sets; ALTER TABLE chat_summary_request_settings DROP COLUMN primary_limit; ALTER TABLE group_chat_members DROP COLUMN muted; ALTER TABLE group_chat_members DROP COLUMN joined_during_plan_id; DROP TABLE group_chat_history; PRAGMA user_version=136;');
 const versionBefore=data(versionUpgrade), versionRaw=createSqliteExecutor(versionUpgrade);
@@ -708,13 +740,26 @@ await bootstrapSqlite(createSqliteExecutor(modelUpgrade));
 assert.deepEqual({...modelUpgrade.prepare("SELECT * FROM chat_summary_request_settings WHERE conversation_id='group-proof'").get()},
  {conversation_id:'group-proof',timeout_seconds:600,max_output_tokens:2048,model_config_id:null,group_trigger_count:40,primary_limit:null});
 check(modelUpgrade);modelUpgrade.close();
-// 126 的三轮状态直接清空重建；所有其他业务资料和升级原子性保持不变。
+// 191 的工具包展开表升级后直接退役，其他业务资料保持不变。
+const openUpgrade=create();await bootstrapSqlite(createSqliteExecutor(openUpgrade));seed(openUpgrade);
+openUpgrade.exec(`CREATE TABLE chat_tool_package_exposure (
+  session_id TEXT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+  assistant_id TEXT NOT NULL REFERENCES ai_assistants(id) ON DELETE CASCADE,
+  package_id TEXT NOT NULL, idle_turns INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(session_id, assistant_id, package_id));
+ INSERT INTO chat_tool_package_exposure VALUES ('direct-proof','ai-proof','memory',0);
+ PRAGMA user_version=191;`);
+const openBefore=data(openUpgrade).filter(table=>table.name!=='chat_tool_package_exposure');
+await bootstrapSqlite(createSqliteExecutor(openUpgrade));
+assert.equal(tables(openUpgrade).includes('chat_tool_package_exposure'),false,'旧跨轮展开表不得保留');
+assert.deepEqual(data(openUpgrade),openBefore);
+assert.deepEqual(structure(openUpgrade),schema);
+openUpgrade.close();
+// 126 的三轮状态表在升级中退役；所有其他业务资料和升级原子性保持不变。
 const packageUpgrade=create();await bootstrapSqlite(createSqliteExecutor(packageUpgrade));seed(packageUpgrade);
-packageUpgrade.exec("INSERT INTO chat_tool_package_exposure VALUES ('direct-proof','ai-proof','memory'); INSERT INTO chat_tool_package_exposure VALUES ('direct-proof','ai-proof','neteaseMusic');");
-const packageExpected=data(packageUpgrade).map(table=>table.name==='chat_tool_package_exposure'?{...table,rows:[]}:table).filter(table=>table.rows.length>0);
+const packageExpected=data(packageUpgrade);
 installLegacyNicknameAudit(packageUpgrade);
-removeServiceSchema(packageUpgrade);packageUpgrade.exec(`DROP TABLE chat_tool_package_exposure;
- CREATE TABLE chat_tool_package_exposure (
+removeServiceSchema(packageUpgrade);packageUpgrade.exec(`CREATE TABLE chat_tool_package_exposure (
   session_id TEXT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
   assistant_id TEXT NOT NULL REFERENCES ai_assistants(id) ON DELETE CASCADE,
   package_id TEXT NOT NULL, remaining_turns INTEGER NOT NULL CHECK(remaining_turns BETWEEN 1 AND 3),
@@ -734,6 +779,349 @@ await bootstrapSqlite(packageRaw);
 assert.deepEqual(data(packageUpgrade),packageExpected);assert.deepEqual(structure(packageUpgrade),schema);
 assert.equal(packageUpgrade.prepare('PRAGMA user_version').get().user_version,DATABASE_SCHEMA_VERSION);
 check(packageUpgrade);packageUpgrade.close();
+// 196 → 197：旧思念档位迁入自由自然积满时间，保留个人偏好与历史，并补上续轮沉默上限/计数。
+for (const [oldTempo, expectedMinutes] of [['fast', 720], ['normal', 1440], ['slow', 1440]]) {
+ const upgrade = create(); await bootstrapSqlite(createSqliteExecutor(upgrade)); seed(upgrade);
+ upgrade.exec(`INSERT INTO raven_cat_contact_settings(id,created_at,updated_at) VALUES('default','2026-11-01','2026-11-01');
+  DROP TABLE raven_cat_longing_settings;
+  CREATE TABLE raven_cat_longing_settings (id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0,
+    tempo TEXT NOT NULL DEFAULT 'normal' CHECK(tempo IN ('fast','normal','slow')));
+  INSERT INTO raven_cat_longing_settings VALUES(1,1,'${oldTempo}');
+  DROP TABLE raven_cat_longing_profiles;
+  CREATE TABLE raven_cat_longing_profiles (ai_id TEXT PRIMARY KEY REFERENCES ai_assistants(id) ON DELETE CASCADE,
+    start_ms INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0, preferences TEXT NOT NULL,
+    moment_seq INTEGER NOT NULL DEFAULT 0, mail_id INTEGER NOT NULL DEFAULT 0);
+  INSERT INTO raven_cat_longing_profiles(ai_id,start_ms,revision,preferences,moment_seq,mail_id)
+    VALUES ('ai-proof',1000,3,'{"tempo":"slow","disabled":false,"items":[{"id":"i1","text":"等面试","date":"2026-12-01T00:00:00.000Z","leadHours":12}],"weights":{"moment":10,"mail":10,"expectation":15,"date":30}}',2,5);
+  INSERT INTO raven_cat_longing_runs(run_id,ai_id,session_id,started_at,ended_at,status,summary,reply_revision)
+    VALUES ('run-old','ai-proof','direct-proof','2026-11-02T00:00:00.000Z',NULL,'completed','旧活动',1);
+  INSERT INTO raven_cat_longing_contacts(session_id,contact_at) VALUES ('direct-proof','2026-11-02T01:00:00.000Z');
+  ALTER TABLE raven_cat_contact_settings DROP COLUMN follow_up_max_silent_count;
+  ALTER TABLE raven_cat_ai_schedule_wait DROP COLUMN silent_streak;
+  PRAGMA user_version=196;`);
+ const raw = createSqliteExecutor(upgrade);
+ await bootstrapSqlite(raw);
+ assert.equal(upgrade.prepare('PRAGMA user_version').get().user_version, DATABASE_SCHEMA_VERSION);
+ const migratedSettings = upgrade.prepare('SELECT enabled,natural_minutes FROM raven_cat_longing_settings WHERE id=1').get();
+ assert.equal(migratedSettings.enabled, 1);
+ assert.equal(migratedSettings.natural_minutes, expectedMinutes);
+ const profile = upgrade.prepare("SELECT * FROM raven_cat_longing_profiles WHERE ai_id='ai-proof'").get();
+ assert.equal(profile.start_ms, 1000);
+ assert.equal(profile.revision, 3);
+ assert.equal(profile.moment_seq, 2);
+ assert.equal(profile.mail_id, 5);
+ assert.equal(profile.last_action_at, 0);
+ const preferences = JSON.parse(profile.preferences);
+ assert.equal(preferences.naturalMinutes, 1440);
+ assert.equal('tempo' in preferences, false);
+ assert.equal(preferences.disabled, false);
+ assert.deepEqual(preferences.items, [{ id: 'i1', text: '等面试', date: '2026-12-01T00:00:00.000Z', leadHours: 12 }]);
+ assert.deepEqual(preferences.weights, { moment: 10, mail: 10, expectation: 15, date: 30 });
+ assert.equal(upgrade.prepare("SELECT COUNT(*) n FROM raven_cat_longing_runs WHERE run_id='run-old'").get().n, 1);
+ assert.equal(upgrade.prepare("SELECT contact_at FROM raven_cat_longing_contacts WHERE session_id='direct-proof'").get().contact_at,
+   '2026-11-02T01:00:00.000Z');
+ assert.equal(upgrade.prepare("SELECT follow_up_max_silent_count FROM raven_cat_contact_settings WHERE id='default'").get().follow_up_max_silent_count, 3);
+ assert.equal(upgrade.prepare('PRAGMA table_info(raven_cat_ai_schedule_wait)').all().some(row => row.name === 'silent_streak'), true);
+ check(upgrade); upgrade.close();
+}
+// 198 → 199：旧库升级保留原人设与业务资料，新增资料列初值为空且拒绝非法年龄。
+{
+ const upgrade=create(); await bootstrapSqlite(createSqliteExecutor(upgrade)); seed(upgrade);
+ upgrade.exec(`UPDATE ai_assistants SET system_prompt='旧 AI 的长人设\n第二行' WHERE id='ai-proof';
+  ALTER TABLE ai_assistants DROP COLUMN gender;
+  ALTER TABLE ai_assistants DROP COLUMN age;
+  ALTER TABLE ai_assistants DROP COLUMN signature;
+  PRAGMA user_version=198;`);
+ await bootstrapSqlite(createSqliteExecutor(upgrade));
+ assert.equal(upgrade.prepare('PRAGMA user_version').get().user_version, DATABASE_SCHEMA_VERSION);
+ const row=upgrade.prepare("SELECT gender,age,signature,system_prompt FROM ai_assistants WHERE id='ai-proof'").get();
+ assert.deepEqual({gender:row.gender,age:row.age,signature:row.signature},{gender:'',age:null,signature:''},'升级后资料字段初值为空');
+ assert.equal(row.system_prompt,'旧 AI 的长人设\n第二行','升级保留旧 AI 原人设');
+ assert.throws(()=>upgrade.prepare("UPDATE ai_assistants SET age=-1 WHERE id='ai-proof'").run(),/CHECK/u);
+ assert.equal(upgrade.prepare("UPDATE ai_assistants SET age=0 WHERE id='ai-proof'").run().changes,1,'年龄 0 有效');
+ assert.deepEqual(structure(upgrade),schema);
+ check(upgrade);upgrade.close();
+}
+// 199 → 200：升级后保留跟进开关与间隔，手动发送默认仍结束等待。
+{
+ const upgrade=create(); await bootstrapSqlite(createSqliteExecutor(upgrade));
+ upgrade.exec(`INSERT INTO raven_cat_contact_settings(id,follow_up_enabled,follow_up_interval_minutes,created_at,updated_at)
+  VALUES('default',1,6,'2026-12-18','2026-12-18');
+  ALTER TABLE raven_cat_contact_settings DROP COLUMN stop_follow_up_on_manual_message;
+  PRAGMA user_version=199;`);
+ await bootstrapSqlite(createSqliteExecutor(upgrade));
+ const row=upgrade.prepare('SELECT follow_up_enabled,follow_up_interval_minutes,stop_follow_up_on_manual_message FROM raven_cat_contact_settings').get();
+ assert.deepEqual({...row},{follow_up_enabled:1,follow_up_interval_minutes:6,stop_follow_up_on_manual_message:1});
+ assert.deepEqual(structure(upgrade),schema);
+ check(upgrade);upgrade.close();
+}
+// 200 起升级：移除已退役的 next_follow_up_minutes 列，保留已有日程且失败整笔回滚。
+{
+ const upgrade=create(); await bootstrapSqlite(createSqliteExecutor(upgrade)); seed(upgrade);
+ upgrade.exec(`ALTER TABLE raven_cat_ai_schedules ADD COLUMN next_follow_up_minutes INTEGER CHECK (next_follow_up_minutes IS NULL OR next_follow_up_minutes BETWEEN 2 AND 43200);
+  UPDATE raven_cat_ai_schedules SET next_follow_up_minutes=30 WHERE schedule_id='schedule-proof';
+  PRAGMA user_version=200;`);
+ const raw200=createSqliteExecutor(upgrade);
+ await assert.rejects(bootstrapSqlite({...raw200,execAsync:async sql=>{
+  if(sql.includes('PRAGMA user_version ='))throw new Error('续轮列清理提交失败');
+  return raw200.execAsync(sql);
+ }}),/续轮列清理提交失败/);
+ assert.equal(upgrade.prepare('PRAGMA user_version').get().user_version,200);
+ assert.equal(upgrade.prepare('PRAGMA table_info(raven_cat_ai_schedules)').all().some(col=>col.name==='next_follow_up_minutes'),true);
+ await bootstrapSqlite(raw200);
+ assert.equal(upgrade.prepare('PRAGMA user_version').get().user_version,DATABASE_SCHEMA_VERSION);
+ assert.equal(upgrade.prepare('PRAGMA table_info(raven_cat_ai_schedules)').all().some(col=>col.name==='next_follow_up_minutes'),false);
+ assert.equal(upgrade.prepare("SELECT summary FROM raven_cat_ai_schedules WHERE schedule_id='schedule-proof'").get().summary,'保留日程');
+ assert.deepEqual(structure(upgrade),schema);
+ check(upgrade);upgrade.close();
+}
+// 201 → 202：来源跨多代续轮还原，既有时间和普通日程来源保留。
+{
+ const upgrade = create();
+ const raw201 = createSqliteExecutor(upgrade);
+ await bootstrapSqlite(raw201);
+ seed(upgrade);
+ upgrade.exec(`ALTER TABLE raven_cat_ai_schedules DROP COLUMN longing_follow_up;
+  ALTER TABLE raven_cat_longing_runs DROP COLUMN follow_up_stopped;
+  PRAGMA user_version=201;
+  INSERT INTO raven_cat_longing_runs(run_id,ai_id,session_id,started_at,ended_at,status,summary,reply_revision)
+    VALUES ('longing-proof','ai-proof','direct-proof','2026-10-10T12:00:00.000Z','2026-10-10T12:01:00.000Z','completed','思念',0);
+  INSERT INTO raven_cat_ai_schedules(schedule_id,owner_ai_id,remind_at,summary,details,trigger_kind,status,claimed_by_run_id,
+    claimed_at,consumed_at,completion_disposition,created_at,updated_at)
+    VALUES ('unanswered:longing-proof','ai-proof','2026-10-10T12:10:00.000Z','思念续轮','背景','unanswered','consumed','follow-proof',
+      '2026-10-10T12:10:00.000Z','2026-10-10T12:11:00.000Z','agent_terminal','2026-10-10T12:01:00.000Z','2026-10-10T12:11:00.000Z');
+  INSERT INTO raven_cat_ai_schedules(schedule_id,owner_ai_id,remind_at,summary,details,trigger_kind,status,created_at,updated_at)
+    VALUES ('unanswered:follow-proof','ai-proof','2026-10-10T18:00:00.000Z','下一次思念续轮','背景','unanswered','scheduled',
+      '2026-10-10T12:11:00.000Z','2026-10-10T12:11:00.000Z'),
+    ('unanswered:schedule-proof','ai-proof','2026-10-10T13:00:00.000Z','日程续轮','背景','unanswered','scheduled',
+      '2026-10-10T12:11:00.000Z','2026-10-10T12:11:00.000Z');`);
+ await bootstrapSqlite(raw201);
+ const followUps = upgrade.prepare(`SELECT schedule_id, longing_follow_up, remind_at FROM raven_cat_ai_schedules
+  WHERE trigger_kind='unanswered' ORDER BY remind_at`).all().map(row => Object.values(row));
+ assert.deepEqual(followUps, [
+  ['unanswered:longing-proof', 1, '2026-10-10T12:10:00.000Z'],
+  ['unanswered:schedule-proof', 0, '2026-10-10T13:00:00.000Z'],
+  ['unanswered:follow-proof', 1, '2026-10-10T18:00:00.000Z'],
+ ]);
+ assert.deepEqual(structure(upgrade), schema);
+ check(upgrade); upgrade.close();
+}
+// 202 → 203：thinking_mode 三态列按旧 disable_thinking 回填，结构、约束、幂等、原子性与备份契约。
+assert.ok(DATABASE_SCHEMA_VERSION >= 203);
+const make202 = async () => {
+ const legacy = create();
+ await bootstrapSqlite(createSqliteExecutor(legacy));
+ legacy.exec(`INSERT INTO ai_assistants(id,agent_id,name,model,disable_thinking,reasoning_effort,temperature,top_p,max_tokens,max_tokens_field,system_prompt,enable_tools,private_context_primary_limit,deleted_at,created_at,updated_at) VALUES
+  ('m1-on','actor-m1-on','开启角色','kimi-k3',0,'high',0.42,0.8,1234,'max_tokens','合成提示词-0',1,17,NULL,'2026-12-01T00:00:00.000Z','2026-12-02T00:00:00.000Z'),
+  ('m1-off','actor-m1-off','关闭角色','deepseek-chat',1,'max',0.9,0.95,4321,'max_completion_tokens','合成提示词-1',0,29,NULL,'2026-12-03T00:00:00.000Z','2026-12-04T00:00:00.000Z'),
+  ('m1-trash-on','actor-m1-trash-on','回收开启','qwen3-32b',0,'low',0.55,0.7,777,'max_tokens','回收提示词-0',1,11,'2026-12-05T08:00:00.000Z','2026-12-05T00:00:00.000Z','2026-12-05T01:00:00.000Z'),
+  ('m1-trash-off','actor-m1-trash-off','回收关闭','glm-5.2',1,'medium',1.1,0.6,888,'max_tokens','回收提示词-1',0,13,'2026-12-06T08:00:00.000Z','2026-12-06T00:00:00.000Z','2026-12-06T01:00:00.000Z');
+  ALTER TABLE ai_assistants DROP COLUMN thinking_mode;
+  PRAGMA user_version=202;`);
+ return legacy;
+};
+const thinkingRows = db => db.prepare("SELECT * FROM ai_assistants WHERE id LIKE 'm1-%' ORDER BY id").all().map(row => ({ ...row }));
+// (M1) 真实 202 结构升级：0→'on'、1→'off'、回收站行回填且其余字段原样保留。
+let thinkingUpgradeStructure;
+{
+ const upgrade = await make202();
+ assert.equal(upgrade.prepare('PRAGMA user_version').get().user_version, 202);
+ assert.equal(upgrade.prepare("SELECT COUNT(*) AS n FROM pragma_table_info('ai_assistants') WHERE name='thinking_mode'").get().n, 0);
+ const before = thinkingRows(upgrade);
+ await bootstrapSqlite(createSqliteExecutor(upgrade));
+ assert.equal(upgrade.prepare('PRAGMA user_version').get().user_version, DATABASE_SCHEMA_VERSION);
+ const after = thinkingRows(upgrade);
+ assert.deepEqual(after.map(({ thinking_mode: _thinkingMode, ...row }) => row), before, '升级不改动思考映射之外的任何列');
+ const modes = Object.fromEntries(after.map(row => [row.id, row.thinking_mode]));
+ assert.deepEqual(modes, { 'm1-on': 'on', 'm1-off': 'off', 'm1-trash-on': 'on', 'm1-trash-off': 'off' });
+ assert.deepEqual(after.filter(row => row.deleted_at !== null).map(row => [row.id, row.deleted_at]), [
+  ['m1-trash-off', '2026-12-06T08:00:00.000Z'], ['m1-trash-on', '2026-12-05T08:00:00.000Z'],
+ ], '回收站行保留 deleted_at');
+ thinkingUpgradeStructure = structure(upgrade);
+ assert.deepEqual(thinkingUpgradeStructure, schema, '202 升级库与当前新建库全表结构一致');
+ check(upgrade); upgrade.close();
+}
+// (M2) 空库直接建到当前基线、与升级库结构逐列一致，且三态 CHECK 与 NOT NULL 生效。
+{
+ const emptyFresh = create();
+ await bootstrapSqlite(createSqliteExecutor(emptyFresh));
+ assert.equal(emptyFresh.prepare('PRAGMA user_version').get().user_version, DATABASE_SCHEMA_VERSION);
+ assert.deepEqual(structure(emptyFresh), thinkingUpgradeStructure, '空库新建与 202 升级全表结构逐列一致');
+ for (const mode of ['default', 'on', 'off']) {
+  emptyFresh.prepare('INSERT INTO ai_assistants(id,agent_id,name,model,thinking_mode,created_at,updated_at) VALUES (?,?,?,?,?,?,?)')
+   .run(`m2-${mode}`, `actor-m2-${mode}`, `模式${mode}`, 'm2-model', mode, 't', 't');
+ }
+ for (const invalid of ['enabled', '']) {
+  assert.throws(() => emptyFresh.prepare('INSERT INTO ai_assistants(id,agent_id,name,model,thinking_mode,created_at,updated_at) VALUES (?,?,?,?,?,?,?)')
+   .run(`m2-bad-${invalid}`, `actor-bad-${invalid}`, '非法', 'm2-model', invalid, 't', 't'), /CHECK/u);
+ }
+ assert.throws(() => emptyFresh.prepare('INSERT INTO ai_assistants(id,agent_id,name,model,thinking_mode,created_at,updated_at) VALUES (?,?,?,?,NULL,?,?)')
+  .run('m2-null', 'actor-m2-null', '空值', 'm2-model', 't', 't'), /NOT NULL/u);
+ emptyFresh.close();
+}
+// (M3) 临时文件库关闭重开 + 重复 bootstrap 幂等：后续改为 'default' 或 'off' 不被重置。
+{
+ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravencat-203-reopen-'));
+ const file = path.join(dir, 'thinking.db');
+ let fileDb = new DatabaseSync(file);
+ try {
+  fileDb.exec('PRAGMA foreign_keys=ON');
+  await bootstrapSqlite(createSqliteExecutor(fileDb));
+  fileDb.exec(`INSERT INTO ai_assistants(id,agent_id,name,model,thinking_mode,disable_thinking,created_at,updated_at) VALUES
+   ('persist-default','actor-persist-default','默认档','m3-model','default',0,'t','t'),
+   ('persist-off','actor-persist-off','关闭档','m3-model','off',1,'t','t');`);
+  fileDb.close();
+  fileDb = new DatabaseSync(file);
+  fileDb.exec('PRAGMA foreign_keys=ON');
+  await bootstrapSqlite(createSqliteExecutor(fileDb));
+  await bootstrapSqlite(createSqliteExecutor(fileDb));
+  assert.equal(fileDb.prepare('PRAGMA user_version').get().user_version, DATABASE_SCHEMA_VERSION);
+  assert.deepEqual(fileDb.prepare("SELECT id, thinking_mode, disable_thinking FROM ai_assistants WHERE id LIKE 'persist-%' ORDER BY id").all()
+   .map(row => [row.id, row.thinking_mode, row.disable_thinking]), [['persist-default', 'default', 0], ['persist-off', 'off', 1]]);
+  check(fileDb);
+ } finally {
+  fileDb.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+ }
+}
+// (M7) 在 PRAGMA user_version 写入前注入失败：新增列、回填与版本号一起回滚，撤销故障后重跑成功。
+{
+ const upgrade = await make202();
+ const raw202 = createSqliteExecutor(upgrade);
+ const beforeRows = thinkingRows(upgrade);
+ const beforeStructure = structure(upgrade);
+ await assert.rejects(bootstrapSqlite({ ...raw202, execAsync: async sql => {
+  if (sql.includes('PRAGMA user_version =')) throw new Error('三态思考迁移提交失败');
+  return raw202.execAsync(sql);
+ } }), /三态思考迁移提交失败/);
+ assert.equal(upgrade.prepare('PRAGMA user_version').get().user_version, 202);
+ assert.equal(upgrade.prepare("SELECT COUNT(*) AS n FROM pragma_table_info('ai_assistants') WHERE name='thinking_mode'").get().n, 0, '回滚后无残留 thinking_mode 列');
+ assert.deepEqual(thinkingRows(upgrade), beforeRows, '回滚后业务数据无损');
+ assert.deepEqual(structure(upgrade), beforeStructure);
+ await bootstrapSqlite(raw202);
+ assert.equal(upgrade.prepare('PRAGMA user_version').get().user_version, DATABASE_SCHEMA_VERSION);
+ assert.deepEqual(thinkingRows(upgrade).map(row => [row.id, row.thinking_mode]), [
+  ['m1-off', 'off'], ['m1-on', 'on'], ['m1-trash-off', 'off'], ['m1-trash-on', 'on'],
+ ]);
+ assert.deepEqual(structure(upgrade), schema);
+ check(upgrade); upgrade.close();
+}
+// (M8) 备份契约版本保持 1；202 旧快照文件冷启动 bootstrap 升级到 203 后映射准确。
+{
+ const { DATABASE_BACKUP_CONTRACT_VERSION } = loadTypeScriptModule('src/platform/persistence/sqlite/backupSnapshot.ts', {
+  'expo-file-system/legacy': {}, '../runtime': { databaseCoordinator: {} },
+ });
+ assert.equal(DATABASE_BACKUP_CONTRACT_VERSION, 1);
+ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravencat-203-snapshot-'));
+ const snapshotFile = path.join(dir, 'snapshot-202.db');
+ try {
+  let snapshot = new DatabaseSync(snapshotFile);
+  snapshot.exec('PRAGMA foreign_keys=ON');
+  await bootstrapSqlite(createSqliteExecutor(snapshot));
+  snapshot.exec(`INSERT INTO ai_assistants(id,agent_id,name,model,disable_thinking,reasoning_effort,created_at,updated_at) VALUES
+   ('m8-on','actor-m8-on','快照开启','m8-model',0,'high','t','t'),
+   ('m8-off','actor-m8-off','快照关闭','m8-model',1,'max','t','t');
+   ALTER TABLE ai_assistants DROP COLUMN thinking_mode;
+   PRAGMA user_version=202;`);
+  snapshot.close();
+  snapshot = new DatabaseSync(snapshotFile);
+  snapshot.exec('PRAGMA foreign_keys=ON');
+  await bootstrapSqlite(createSqliteExecutor(snapshot));
+  assert.equal(snapshot.prepare('PRAGMA user_version').get().user_version, DATABASE_SCHEMA_VERSION);
+  assert.deepEqual({ ...snapshot.prepare("SELECT thinking_mode, reasoning_effort FROM ai_assistants WHERE id='m8-on'").get() },
+   { thinking_mode: 'on', reasoning_effort: 'high' });
+  assert.deepEqual({ ...snapshot.prepare("SELECT thinking_mode, reasoning_effort FROM ai_assistants WHERE id='m8-off'").get() },
+   { thinking_mode: 'off', reasoning_effort: 'max' });
+  check(snapshot);
+  snapshot.close();
+ } finally {
+  fs.rmSync(dir, { recursive: true, force: true });
+ }
+}
+// 203 → 204：用未读部分索引替换失效的 idx_messages_unread_lookup，并补充展示项未读索引。
+{
+ assert.ok(DATABASE_SCHEMA_VERSION >= 204);
+ const upgrade = create();
+ await bootstrapSqlite(createSqliteExecutor(upgrade));
+ seed(upgrade);
+ upgrade.exec(`
+  DROP INDEX idx_messages_unread_assistant;
+  DROP INDEX idx_chat_turn_display_unpersisted_unread;
+  CREATE INDEX idx_messages_unread_lookup ON messages(session_id, sender_type, is_me, is_read);
+  PRAGMA user_version = 203;
+ `);
+ const beforeData = data(upgrade);
+ await bootstrapSqlite(createSqliteExecutor(upgrade));
+ assert.equal(upgrade.prepare('PRAGMA user_version').get().user_version, DATABASE_SCHEMA_VERSION);
+ assert.deepEqual(data(upgrade), beforeData, '203 → 204 索引升级不改写任何业务行');
+ assert.deepEqual(structure(upgrade), schema, '203 升级后全库结构与新库一致');
+ check(upgrade); upgrade.close();
+}
+// 204 → 205：清理非开放展示态的失败/取消/取代重写回合未绑定残片，保留其他残片与已绑定展示行，失败整笔回滚。
+{
+ const upgrade = create();
+ await bootstrapSqlite(createSqliteExecutor(upgrade));
+ seed(upgrade);
+ const stamp = '2026-12-20T00:00:00.000Z';
+ const insertRun = upgrade.prepare(`INSERT INTO conversation_turn_runs
+  (run_id,session_id,kind,reply_cursor_at_claim,input_high_watermark,revision_at_claim,status,created_at)
+  VALUES (?, 'direct-proof', ?, 0, 41, 1, ?, ?)`);
+ const insertPresentation = upgrade.prepare(`INSERT INTO chat_turn_presentations(run_id, session_id, state, updated_at)
+  VALUES (?, 'direct-proof', ?, ?)`);
+ const cases = [
+  ['regen-failed', 'regenerate', 'failed', 'interrupted', true],
+  ['regen-cancelled', 'regenerate', 'cancelled', 'interrupted', true],
+  ['regen-superseded', 'regenerate', 'superseded', 'interrupted', true],
+  ['regen-failed-open', 'regenerate', 'failed', 'open', false],
+  ['reply-failed', 'user_reply', 'failed', 'interrupted', false],
+  ['regen-active', 'regenerate', 'active', 'open', false],
+ ];
+ for (const [runId, kind, status, presentationState] of cases) {
+  insertRun.run(runId, kind, status, stamp);
+  insertPresentation.run(runId, presentationState, stamp);
+  upgrade.prepare(`INSERT INTO chat_turn_display_items(run_id, identity, version, snapshot_json, shown_version, shown_json)
+   VALUES (?, ?, 1, '{}', 1, '{}')`).run(runId, `${runId}-unbound`);
+ }
+ const boundMessageId = Number(upgrade.prepare(`INSERT INTO messages(session_id, text, is_me, sender_type, created_at)
+  VALUES ('direct-proof', '已绑定正文', 0, 'assistant', ?)`).run(stamp).lastInsertRowid);
+ upgrade.prepare(`INSERT INTO chat_turn_display_items(run_id, identity, version, snapshot_json, message_id)
+  VALUES ('regen-failed', 'regen-failed-bound', 1, '{}', ?)`).run(boundMessageId);
+ upgrade.exec('PRAGMA user_version = 204;');
+ const unboundIds = () => upgrade.prepare('SELECT identity FROM chat_turn_display_items WHERE message_id IS NULL ORDER BY identity')
+  .all().map(row => row.identity);
+ const beforeUnbound = unboundIds();
+ const raw = createSqliteExecutor(upgrade);
+ await assert.rejects(bootstrapSqlite({ ...raw, execAsync: async sql => {
+  if (sql.includes('PRAGMA user_version =')) throw new Error('重写残片清理提交失败');
+  return raw.execAsync(sql);
+ } }), /重写残片清理提交失败/);
+ assert.equal(upgrade.prepare('PRAGMA user_version').get().user_version, 204);
+ assert.deepEqual(unboundIds(), beforeUnbound, '迁移失败回滚不留下部分删除');
+ await bootstrapSqlite(raw);
+ assert.equal(upgrade.prepare('PRAGMA user_version').get().user_version, DATABASE_SCHEMA_VERSION);
+ assert.deepEqual(unboundIds(), ['regen-active-unbound', 'regen-failed-open-unbound', 'reply-failed-unbound']);
+ assert.ok(upgrade.prepare("SELECT 1 FROM chat_turn_display_items WHERE identity = 'regen-failed-bound'").get(), '已绑定展示行保留');
+ assert.deepEqual(structure(upgrade), schema);
+ await bootstrapSqlite(raw);
+ assert.deepEqual(unboundIds(), ['regen-active-unbound', 'regen-failed-open-unbound', 'reply-failed-unbound'], '重复初始化幂等');
+ check(upgrade); upgrade.close();
+}
+// 旧连接与直填角色升级后均无预置覆盖，原有思考偏好保留。
+{
+ const upgrade = create();
+ const io = createSqliteExecutor(upgrade);
+ await bootstrapSqlite(io);
+ seed(upgrade);
+ upgrade.exec(`ALTER TABLE ai_assistants DROP COLUMN thinking_policies_json;
+ ALTER TABLE model_service_configs DROP COLUMN thinking_policies_json;
+ UPDATE ai_assistants SET thinking_mode='default'; PRAGMA user_version=205;`);
+ await bootstrapSqlite(io);
+ assert.equal(upgrade.prepare('PRAGMA user_version').get().user_version, DATABASE_SCHEMA_VERSION);
+ assert.equal(upgrade.prepare("SELECT count(*) n FROM ai_assistants WHERE thinking_policies_json IS NOT NULL OR thinking_mode <> 'default'").get().n, 0);
+ assert.equal(upgrade.prepare('SELECT count(*) n FROM model_service_configs WHERE thinking_policies_json IS NOT NULL').get().n, 0);
+ assert.deepEqual(structure(upgrade), schema);
+ check(upgrade); upgrade.close();
+}
 const failed=create();const raw=createSqliteExecutor(failed);
 await assert.rejects(bootstrapSqlite({...raw,execAsync:async sql=>{
  if(sql.includes('CREATE UNIQUE INDEX'))throw new Error('注入索引失败');

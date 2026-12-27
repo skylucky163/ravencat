@@ -1,5 +1,6 @@
 /** 自主唤醒复用普通单聊，Chat 保存过程并提交最终正文或静默结果。 */
 
+import type { DatabaseTransactionExecutor } from '@platform/persistence';
 import { createAIClient } from '@platform/ai';
 import {
   BaseAIClientAgentModelGateway,
@@ -10,18 +11,27 @@ import {
   type AgentTask,
   type AgentTaskSource,
   type AIToolsConfig,
+  type ModelTransportMode,
 } from '@shared/aiTools';
 import type {
   PromptPackBlock,
   PromptScenarioId,
 } from '@shared/prompt';
+import {
+  buildAssistantReplyModelConfig,
+  resolveChatHistoryReplayTarget,
+  buildReplyAIClientConfig,
+  resolveRoleModelTransport,
+} from '@features/chat';
+import { loadStoredThemeId } from '@shared/theme/themeStorage';
+import { getThemeById } from '@shared/theme/themeRegistry';
+import { getChatInteractionProfile } from '@shared/theme/themeVariants';
 import { getCompanionRuntimeDependencies } from './CompanionRuntimeDependencies';
-import { buildCompanionAIRequestConfig } from './CompanionConversationTarget';
 
 const AUTONOMOUS_TASK_BUDGET = {
   maxSteps: 10,
   maxToolCalls: 30,
-  maxToolCallsPerStep: 3,
+  maxToolCallsPerStep: 8,
 } as const;
 
 export interface RunHostAutonomousAgentInput {
@@ -38,6 +48,8 @@ export interface RunHostAutonomousAgentInput {
   taskGoal: string;
   taskSource: AgentTaskSource;
   additionalPromptBlocks: PromptPackBlock[];
+  executionDeadlineAt?: number;
+  canCommit?: (transaction: DatabaseTransactionExecutor) => Promise<boolean>;
   signal?: AbortSignal;
 }
 /**
@@ -54,12 +66,16 @@ export async function runHostAutonomousAgent(
     throw new Error(`autonomous owner ${input.ownerAIId} 不存在`);
   }
 
-  const aiConfig = { ...buildCompanionAIRequestConfig(assistant), enableTools: assistant.enableTools };
+  const interactionProfile = getChatInteractionProfile(getThemeById(await loadStoredThemeId()));
+  const aiConfig = buildAssistantReplyModelConfig(assistant, interactionProfile);
+  const replayTarget = resolveChatHistoryReplayTarget(aiConfig, { triggerSource: input.triggerSource });
   return dependencies.chat.runVisibleAgent({
     sessionId: input.sessionId,
     runId: input.runId,
     aiConfig,
+    canCommit: input.canCommit,
     runtimeContext: {
+      executionDeadlineAt: input.executionDeadlineAt,
       correlationId: input.correlationId,
       triggerSource: input.triggerSource,
       triggerReason: input.triggerReason,
@@ -71,7 +87,7 @@ export async function runHostAutonomousAgent(
     },
     finalAssistantPolicy: 'autonomous_reply',
     signal: input.signal,
-    prepare: async (signal, privateChatBlockNotice) => {
+    prepare: async (signal, privateChatBlockNotice, chatInput) => {
       const mcpExposure = assistant.enableTools
         ? await dependencies.tools.resolveMcpExposure(assistant.id)
         : { allowedToolNames: [], services: [] };
@@ -116,13 +132,16 @@ export async function runHostAutonomousAgent(
       });
       const promptPack = await dependencies.prompt.assembleChatPromptPack({
         aiConfig,
+        ...(replayTarget ? { replayTarget } : {}),
         toolContext: createToolContext(),
         sessionId: input.sessionId,
         currentInput: '',
         recentWindowLimit: aiConfig.privateContextPrimaryLimit,
+        applicationTurnInput: chatInput?.turnInputMessages,
         runtimeContext: {
           inputSource: 'application',
           privateChatBlockNotice,
+          batchedUserMessageIds: chatInput?.userMessages.map(message => message.id),
           forceAppendUserText: true,
           triggerSource: input.triggerSource,
           triggerReason: input.triggerReason,
@@ -140,19 +159,9 @@ export async function runHostAutonomousAgent(
           ...runPreparation.additionalPromptBlocks,
         ],
       });
-      const client = createAIClient({
-        apiBaseUrl: assistant.apiBaseUrl || undefined,
-        apiKey: assistant.apiKey || '',
-        model: assistant.model,
-        temperature: assistant.temperature,
-        topP: assistant.topP,
-        disableThinking: assistant.disableThinking,
-        reasoningEffort: assistant.reasoningEffort,
-        maxTokens: assistant.maxTokens ?? undefined,
-        maxTokensField: assistant.maxTokensField,
+      const client = createAIClient(buildReplyAIClientConfig(aiConfig, {
         systemPrompt: promptPack.systemPrompt,
-        omitHttpDiagnosticBodies: promptPack.omitHttpDiagnosticBodies,
-      });
+      }));
       const modelGateway = new BaseAIClientAgentModelGateway({
         client,
         initialMessages: promptPack.modelMessages,
@@ -171,6 +180,7 @@ export async function runHostAutonomousAgent(
         createdAt: input.triggeredAt,
         goal: input.taskGoal,
         source: input.taskSource,
+        modelTransport: resolveRoleModelTransport(aiConfig),
       });
       return {
         request: { task, initialHistory: [], signal },
@@ -189,6 +199,7 @@ function createAutonomousTask(input: {
   createdAt: string;
   goal: string;
   source: AgentTaskSource;
+  modelTransport: ModelTransportMode;
 }): AgentTask {
   return {
     id: `raven_cat_autonomous_${input.runId}`,
@@ -198,7 +209,7 @@ function createAutonomousTask(input: {
     assistantId: input.assistantId,
     sessionId: input.sessionId,
     allowedToolNames: [...input.allowedToolNames],
-    modelTransport: 'stream',
+    modelTransport: input.modelTransport,
     ...AUTONOMOUS_TASK_BUDGET,
     createdAt: input.createdAt,
   };

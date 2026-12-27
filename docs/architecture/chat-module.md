@@ -166,7 +166,7 @@ presentation surface
 
 XML 只属于需要明确 `<message>` 边界的 segmented output format。它不等于 streaming、特定主题、全部短消息能力或 presentation surface。
 
-Provider 不支持某种传输能力时，由 reply policy / model gateway 在既定 contract 中选择合法模式；不得在 UI、调用点或 persistence 层复制 fallback 链。
+回复策略在本轮开始时确定传输方式。模型请求失败或响应协议异常时，本轮直接进入失败收尾。即使首个增量尚未到达，也不切换传输方式重发。聊天错误气泡展示服务商返回的状态码和脱敏原因，用户可自行决定是否重试。
 
 ## 10. Tool calling 与 tool status
 
@@ -219,7 +219,7 @@ timeline refresh
 
 Group Chat 属于 Chat，但拥有独立的 speaker planning、持久 task、CAS claim、append 与 termination application flow。
 
-群聊复用 Chat 的 message semantics 和 Agent Runtime adapter，不复制第二套通用 reply engine。群聊是否允许工具或某种 transport 由明确 capability / policy 决定，不由 presentation theme 推断。
+群聊复用 Chat 的 message semantics 和 Agent Runtime adapter，不复制第二套通用 reply engine。群聊信息页按群保存流式与多气泡偏好，召唤时固定全群本轮配置。主题只提供是否支持多气泡的能力，回复策略在首次投影前决定分段方式；工具授权和流式传输不由主题推断。成员目录按任务刷新，不重读本轮回复策略。
 
 每个群成员发言任务拥有独立 run。工具调用参数、结果正文和观察附图由本次 run 提供给同一成员的模型续轮。群聊持久时间线只保存工具批次展示和用量。成员首轮历史、管理员调度、群摘要的原文来源、跨会话群背景和退出快照均跳过工具记录，包括旧版已经落库的工具记录。公开发言及已发送的图片、语音、表情包仍进入各自的业务消息投影。
 

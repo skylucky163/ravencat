@@ -10,12 +10,12 @@ export const ReplyToMessageTool = {
   name: REPLY_TO_MESSAGE_TOOL_NAME,
   definition: {
     name: REPLY_TO_MESSAGE_TOOL_NAME,
-    description: '在当前单聊或群聊发出一条带引用卡片的回复。需要针对某条用户消息单独回应时，使用该消息的 message_id 或聊天搜索返回的 messageId。工具的 text 就是完整回复正文，成功后无需再输出相同文字。',
+    description: '想单独回应某一句话时，带着引用回复那条消息。',
     parameters: {
       type: 'object',
       properties: {
-        message_id: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: '当前会话用户消息的 ID' },
-        text: { type: 'string', minLength: 1, description: '回复正文' },
+        message_id: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: '要引用的那条用户消息的 ID，也可以用聊天搜索返回的 messageId' },
+        text: { type: 'string', minLength: 1, description: '你要说的完整回复内容；发出后不必在正文里重复' },
       },
       required: ['message_id', 'text'],
       additionalProperties: false,

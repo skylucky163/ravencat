@@ -29,3 +29,4 @@ export { configureImageGenerationModels, notifyImageGenerationModelsChanged } fr
 export { SQLiteImageGenerationSettingsRepository } from './infrastructure/SQLiteImageGenerationSettingsRepository';
 export { SQLiteAIGeneratedImageRepository } from './infrastructure/SQLiteAIGeneratedImageRepository';
 export { createConfiguredGenerateImageTool } from './application/GenerateImageTool';
+export { executeUserImageGeneration, resetUserImageGeneration } from './application/UserImageGeneration';

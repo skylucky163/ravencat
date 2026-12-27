@@ -39,8 +39,8 @@ export {
   getPersistentMediaRootUri,
 } from './PersistentMediaStore';
 export { inspectMediaFileContent } from './MediaFileContent';
-export { detectImageAnimation, inspectImageAnimation } from './ImageAnimation';
-export { inspectLocalImage, readLocalImageAsBase64, ImageFileReadError } from './InspectLocalImage';
+export { detectImageAnimation } from './ImageAnimation';
+export { inspectLocalImage, readLocalImageAsBase64, resizeStaticPng, ImageFileReadError } from './InspectLocalImage';
 export type { LocalImageInspection } from './InspectLocalImage';
 export { resolveBundledImageUri } from './ResolveBundledImageUri';
 export { readVisionImageAsBase64 } from './PrepareVisionImage';
@@ -69,6 +69,7 @@ export {
   installDownloadedDeviceAssistantApk,
   openDeviceAssistantUninstall,
   discardDeviceAssistantDownload,
+  addAccessibilityStateChangeListener,
   addDeviceAssistantDownloadProgressListener,
   type AccessibilityAssistantState,
   type AccessibilityProvider,
@@ -118,6 +119,7 @@ export {
   selectChatImages,
   captureChatPhoto,
   selectChatDocument,
+  MAX_CHAT_FILE_SIZE,
 } from './chat';
 
 export type {

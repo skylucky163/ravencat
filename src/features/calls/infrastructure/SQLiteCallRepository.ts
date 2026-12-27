@@ -576,7 +576,7 @@ export class SQLiteCallRepository extends SQLiteCallHistoryRepository implements
   }
 
   async listSummarySources(params: {
-    chatSessionId: string; excludedCallIds: readonly string[]; after: string | null;
+    chatSessionId: string; excludedCallIds: readonly string[]; after: string | null; includedCallIds?: readonly string[];
   }): Promise<CallSummarySource[]> {
     const db = databaseCoordinator.openTaskExecutor({ name: 'calls.summarySources', feature: 'calls', priority: 'maintenance' });
     return this.readSummarySources(db, params);
@@ -584,8 +584,9 @@ export class SQLiteCallRepository extends SQLiteCallHistoryRepository implements
 
   /** Host 在 Chat 的同一事务内装配只读事实，避免通话状态与摘要领取之间的竞态。 */
   async readSummarySources(db: DatabaseReadExecutor, params: {
-    chatSessionId: string; excludedCallIds: readonly string[]; after: string | null;
+    chatSessionId: string; excludedCallIds: readonly string[]; after: string | null; includedCallIds?: readonly string[];
   }): Promise<CallSummarySource[]> {
+    const included = params.includedCallIds === undefined ? null : JSON.stringify(params.includedCallIds);
     const rows = await db.getAllAsync<{
       call_id: string; active_mode: CallContextInfo['mediaMode']; direction: CallContextInfo['direction'];
       state: CallState; started_at: string; accepted_at: string | null; ended_at: string | null;
@@ -596,6 +597,7 @@ export class SQLiteCallRepository extends SQLiteCallHistoryRepository implements
       FROM call_sessions c JOIN sessions s ON s.id = c.chat_session_id
       WHERE c.chat_session_id = ?
         AND c.id NOT IN (SELECT value FROM json_each(?))
+        AND (? IS NULL OR c.id IN (SELECT value FROM json_each(?)))
     ) SELECT c.id AS call_id, c.active_mode, c.direction, c.state,
       COALESCE(c.started_at, c.created_at) AS started_at, c.accepted_at, c.ended_at, c.end_reason,
       NULLIF(c.history_starts_after, '') AS history_starts_after,
@@ -606,7 +608,7 @@ export class SQLiteCallRepository extends SQLiteCallHistoryRepository implements
         AND length(trim(e.text)) > 0
       WHERE c.ended_at IS NULL OR c.ended_at > c.history_starts_after
       ORDER BY COALESCE(c.accepted_at, c.started_at, c.created_at), c.id, e.created_at, e.id`,
-    [params.after, params.chatSessionId, JSON.stringify(params.excludedCallIds)]);
+    [params.after, params.chatSessionId, JSON.stringify(params.excludedCallIds), included, included]);
     const sources = new Map<string, CallSummarySource>();
     for (const row of rows) {
       let source = sources.get(row.call_id);

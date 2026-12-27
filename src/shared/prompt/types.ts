@@ -76,8 +76,6 @@ export interface PromptPackBlock {
   placeholderTodo?: string;
   estimatedTokens?: number;
   systemSegment?: PromptSystemSegment;
-  /** 本轮模型需要的私有资料，保存 HTTP 诊断副本时隐藏。 */
-  omitFromHttpDiagnostics?: true;
 }
 
 export interface PromptPresetItemDefinition {
@@ -104,9 +102,33 @@ export type PromptPackMessageContentPart =
 
 export type PromptPackMessageContent = string | PromptPackMessageContentPart[];
 
+export interface PromptReplayTarget {
+  assistantId: string;
+  endpoint: string;
+  model: string;
+}
+
+export interface PromptThoughtSignatures {
+  thought_signature?: string;
+  thoughtSignature?: string;
+  extra_content?: { google: { thought_signature?: string; thoughtSignature?: string } };
+}
+
+/** 仅随已选中的原消息进入模型请求，不能进入摘要、跨会话背景或展示正文。 */
+export interface PromptModelReplay {
+  message: PromptThoughtSignatures & {
+    content?: string | unknown[] | null;
+    reasoning_content?: string;
+    reasoning_details?: Record<string, unknown>[];
+    tool_calls?: (PromptThoughtSignatures & { id: string; type: 'function'; function: { name: string; arguments: string } })[];
+  };
+  results?: { role: 'tool'; tool_call_id: string; name: string; content: string }[];
+}
+
 export interface PromptPackMessage {
   role: 'user' | 'assistant';
   content: PromptPackMessageContent;
+  modelReplay?: PromptModelReplay;
   /** 原消息时间仅作为元数据传递；是否注入由本轮冻结的 AI 配置决定。 */
   createdAt?: string;
   /** 可信组装器提供的来源说明或规则，独立成为 system 消息，不混入历史正文。 */
@@ -130,6 +152,10 @@ export interface PromptPackAIConfig {
   /** 当前 AI 使用的模型名，用于顶层基础规则里的运行环境说明；缺省时不注入该句。 */
   model?: string;
   systemPrompt?: string;
+  /** 资料卡字段；与 systemPrompt（其他）共同生成 AI 人设。 */
+  gender?: string | null;
+  age?: number | null;
+  signature?: string | null;
   enableTools?: boolean;
   allowMultipleBubbles?: boolean;
   messageTimestampsEnabled?: boolean;
@@ -199,7 +225,10 @@ export interface PromptPackRuntimeContext {
 
 export interface AssemblePromptPackParams {
   sessionId: string;
+  replayTarget?: PromptReplayTarget;
   currentInput: string;
+  /** 应用唤醒时，Chat 固定的原角色输入批次；对应消息已从普通历史排除。 */
+  applicationTurnInput?: readonly PromptPackMessage[];
   aiConfig: PromptPackAIConfig;
   toolContext: ToolContext;
   runtimeContext?: PromptPackRuntimeContext;
@@ -235,7 +264,6 @@ export interface PromptPack {
   /** 应用触发没有真实用户输入时为 null；触发资料在本轮 system 中。 */
   currentInput: PromptPackTextMessage | null;
   modelMessages: PromptPackRequestMessage[];
-  omitHttpDiagnosticBodies?: true;
   estimatedTokenCount: number;
   truncationLog?: string[];
 }

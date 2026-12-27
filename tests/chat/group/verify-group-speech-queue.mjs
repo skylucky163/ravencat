@@ -331,7 +331,9 @@ async function loadGroupTaskExecution(groupRuntimeUrl, turnCommitUrl) {
       const state = globalThis.__GROUP_QUEUE_STATE__;
       state.executions.push(aiConfig.id);
       state.thinkingSettings ??= [];
-      state.thinkingSettings.push([aiConfig.id, aiConfig.disableThinking]);
+      state.thinkingSettings.push([aiConfig.id, aiConfig.thinkingMode, aiConfig.thinkingPolicy?.format]);
+      state.replySettings ??= [];
+      state.replySettings.push([aiConfig.enableStreamingReply, aiConfig.allowMultipleBubbles, runtimeContext.supportsMultipleBubbles]);
       const scripts = state.replyScripts[aiConfig.id] || [{ text: '好的。' }];
       const script = scripts.length > 1 ? scripts.shift() : scripts[0];
       persistence.observeRunEvent?.({ type: 'run_completed', result: {
@@ -593,7 +595,8 @@ function buildGroupTestBed(db, GroupChatRepository) {
       name: `小${id.slice(3)}`,
       avatar: null,
       model: 'model-x',
-      disableThinking: id === 'ai-A',
+      thinkingMode: id === 'ai-A' ? 'off' : 'default',
+      thinkingPolicy: id === 'ai-A' ? { format: 'thinking' } : id === 'ai-B' ? { format: 'none' } : undefined,
       isBlocked: id === 'ai-D',
     }]),
   );
@@ -707,8 +710,11 @@ async function verifyDynamicQueueExecution(GroupChatRepository, executeGroupSpee
     },
   };
 
+  testBed.details.group.streamingReply = true;
+  testBed.details.group.allowMultipleBubbles = false;
   await executeGroupSpeechTasks({
     planId: 'p1',
+    supportsMultipleBubbles: true,
     details: testBed.details,
     currentUserMessages: [{ id: 42, text: '大家好', isMe: true, senderType: 'user' }],
     inputUpperBoundMessageId: 42,
@@ -723,8 +729,11 @@ async function verifyDynamicQueueExecution(GroupChatRepository, executeGroupSpee
 
   const tasks = listTasks(db, 'p1');
   assert.deepEqual(globalThis.__GROUP_QUEUE_STATE__.thinkingSettings,
-    [['ai-A', true], ['ai-C', false], ['ai-B', false], ['ai-A', true]],
-    '群成员请求沿用各自角色的思维链开关');
+    [['ai-A', 'off', 'thinking'], ['ai-C', 'default', undefined], ['ai-B', 'default', 'none'], ['ai-A', 'off', 'thinking']],
+    '同一轮中各群成员独立沿用自己的思考模式与参数格式');
+  assert.deepEqual(globalThis.__GROUP_QUEUE_STATE__.replySettings,
+    Array.from({ length: 4 }, () => [true, false, true]),
+    '用户点名、管理员调度和递归 @ 共享同一轮群设置');
   assert.equal(db.prepare("SELECT last_message FROM group_chats WHERE id='g1'").get().last_message,
     '收尾，不再召唤任何人。', '最后成员消息已同步进入群列表预览');
   assert.deepEqual(

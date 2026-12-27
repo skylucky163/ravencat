@@ -18,8 +18,8 @@ export interface NetEaseSearchSongsArgs {
 export const netEaseSearchSongsDefinition = {
   name: 'netease_search_songs',
   description: [
-    '搜索网易云公开歌曲候选，返回歌曲、艺人、专辑等身份信息。',
-    '结果仅是候选：结合歌名、艺人、专辑和用户上下文消歧，可询问用户。',
+    '找一首想听的歌，或者探索符合此刻心情的音乐。',
+    '结果只是候选：结合歌名、艺人、专辑判断是不是那一首，拿不准就问问对方。',
   ].join(''),
   parameters: {
     type: 'object',

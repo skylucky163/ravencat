@@ -11,6 +11,9 @@ export type {
   PromptPackGroupChatContext,
   PromptPackGroupChatMemberContext,
   PromptPackMessage,
+  PromptModelReplay,
+  PromptThoughtSignatures,
+  PromptReplayTarget,
   PromptPackRequestMessage,
   PromptPackMessageContent,
   PromptPackMessageContentPart,
@@ -25,6 +28,8 @@ export type {
   PromptToolInstructions,
 } from './types';
 export { estimateTextTokens } from './estimateTextTokens';
+export { formatAssistantPersona } from './assistantPersona';
+export type { AssistantPersonaFields } from './assistantPersona';
 export { renderPromptMessageWithTimestamp } from './messageTimestamp';
 export { CHAT_PROMPT_READING_FLOW } from './readingFlow';
 export type { ChatPromptReadingStep } from './readingFlow';

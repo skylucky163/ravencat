@@ -14,7 +14,7 @@ import type {
   CommitAdoptedMediaAssetReferenceInput,
 } from './AdoptExistingMediaAssets';
 import type { MediaAssetResolver, ResolvedMediaAsset } from './MediaAssetResolver';
-import type { PrepareMediaAssetBatch, PreparedMediaAssetBatch } from './PreparedMediaAssetBatch';
+import type { MediaAssetBatchInput, PrepareMediaAssetBatch, PreparedMediaAssetBatch } from './PreparedMediaAssetBatch';
 import type {
   MediaAssetCleanupResult,
   MediaAssetClosureAudit,
@@ -56,8 +56,12 @@ export function resolveMediaAsset(assetId: string): Promise<ResolvedMediaAsset> 
   return mediaAssetRuntimeSlot.get().resolver.resolve(assetId);
 }
 
+export function prepareMediaAssetSource(input: CreateMediaAssetInput) {
+  return mediaAssetRuntimeSlot.get().preparer.prepareSource(input);
+}
+
 export function prepareMediaAssetBatch(
-  inputs: readonly CreateMediaAssetInput[],
+  inputs: readonly MediaAssetBatchInput[],
 ): Promise<PreparedMediaAssetBatch> {
   return mediaAssetRuntimeSlot.get().preparer.execute(inputs);
 }

@@ -9,7 +9,7 @@ import type {
   MediaAssetBackingWriter,
   PreparedMediaAssetBacking,
 } from './MediaAssetBacking';
-import type { MediaAssetCatalog, MediaAssetReuseSnapshot } from './MediaAssetCatalog';
+import type { MediaAssetCatalog } from './MediaAssetCatalog';
 
 export interface MediaAssetContentMetadata {
   contentHash: string;
@@ -56,17 +56,17 @@ export type MediaAssetPreparationDependencies = Pick<
   'catalog' | 'backings' | 'contentInspector' | 'generateId' | 'now'
 >;
 
-export interface PreparedMediaAssetDraft {
+export interface PreparedMediaAssetFile {
   asset: MediaAsset;
   prepared: PreparedMediaAssetBacking;
   writer: MediaAssetBackingWriter;
-  reuse: MediaAssetReuseSnapshot;
 }
 
-export async function prepareMediaAssetDraft(
+/** 文件准备可以提前做，复用候选要到提交前再查，避免沿用用户编辑期间的旧快照。 */
+export async function prepareMediaAssetFile(
   dependencies: MediaAssetPreparationDependencies,
   input: CreateMediaAssetInput,
-): Promise<PreparedMediaAssetDraft> {
+): Promise<PreparedMediaAssetFile> {
   const writer = dependencies.backings.requireWriter(input.storageBackend);
   const id = dependencies.generateId();
   const prepared = await writer.prepare({
@@ -83,13 +83,7 @@ export async function prepareMediaAssetDraft(
       byteSize: content.byteSize, width: input.width, height: input.height,
       durationMs: input.durationMs, status: 'ready', createdAt: timestamp, updatedAt: timestamp,
     };
-    const reuse = await dependencies.catalog.inspectReuseCandidates(asset, dependencies.backings);
-    return {
-      writer,
-      prepared,
-      asset,
-      reuse,
-    };
+    return { writer, prepared, asset };
   } catch (error) {
     try {
       await writer.delete(prepared.storageKey);
@@ -111,17 +105,18 @@ export class CreateMediaAsset {
     input: CreateMediaAssetInput,
     commitReference: (input: CommitMediaAssetReferenceInput) => Promise<T>,
   ): Promise<CreateMediaAssetResult<T>> {
-    let draft: PreparedMediaAssetDraft | null = null;
+    let draft: PreparedMediaAssetFile | null = null;
 
     try {
-      draft = await prepareMediaAssetDraft(this.dependencies, input);
+      draft = await prepareMediaAssetFile(this.dependencies, input);
+      const reuse = await this.dependencies.catalog.inspectReuseCandidates(draft.asset, this.dependencies.backings);
 
       const committed = await this.dependencies.database.withExclusiveTransactionAsync(
         async (transaction) => {
           const selected = await this.dependencies.catalog.selectOrCreateInTransaction(
             transaction,
             draft!.asset,
-            draft!.reuse,
+            reuse,
           );
           const value = await commitReference({ transaction, asset: selected.asset });
           return { ...selected, value };

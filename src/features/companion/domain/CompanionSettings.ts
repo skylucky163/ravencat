@@ -5,6 +5,16 @@ export const COMPANION_SETTINGS_ID = 'default';
 export const DEFAULT_QUIET_HOURS_ENABLED = true;
 export const DEFAULT_QUIET_HOURS_START_MINUTES = 23 * 60;
 export const DEFAULT_QUIET_HOURS_END_MINUTES = 8 * 60;
+export const MIN_FOLLOW_UP_MAX_SILENT_COUNT = 1;
+export const MAX_FOLLOW_UP_MAX_SILENT_COUNT = 20;
+export const DEFAULT_FOLLOW_UP_MAX_SILENT_COUNT = 3;
+export const DEFAULT_STOP_FOLLOW_UP_ON_MANUAL_MESSAGE = true;
+
+export function isFollowUpMaxSilentCount(value: unknown): value is number {
+  return Number.isInteger(value)
+    && (value as number) >= MIN_FOLLOW_UP_MAX_SILENT_COUNT
+    && (value as number) <= MAX_FOLLOW_UP_MAX_SILENT_COUNT;
+}
 
 export interface CompanionSettings {
   id: string;
@@ -13,7 +23,9 @@ export interface CompanionSettings {
   quietHoursEndMinutes: number;
   userScreenCaptureBlacklist: string[];
   followUpEnabled: boolean;
+  stopFollowUpOnManualMessage: boolean;
   followUpIntervalMinutes: number;
+  followUpMaxSilentCount: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -25,7 +37,9 @@ export type UpdateCompanionSettingsInput = Partial<Pick<
   | 'quietHoursEndMinutes'
   | 'userScreenCaptureBlacklist'
   | 'followUpEnabled'
+  | 'stopFollowUpOnManualMessage'
   | 'followUpIntervalMinutes'
+  | 'followUpMaxSilentCount'
 >>;
 
 export interface CompanionSettingsRow {
@@ -35,7 +49,9 @@ export interface CompanionSettingsRow {
   quiet_hours_end_minutes: number;
   user_screen_capture_blacklist_json: string;
   follow_up_enabled: number;
+  stop_follow_up_on_manual_message: number;
   follow_up_interval_minutes: number;
+  follow_up_max_silent_count: number;
   created_at: string;
   updated_at: string;
 }
@@ -56,7 +72,9 @@ export function createCompanionSettings(
       data.userScreenCaptureBlacklist ?? []
     ),
     followUpEnabled: data.followUpEnabled ?? false,
+    stopFollowUpOnManualMessage: data.stopFollowUpOnManualMessage ?? DEFAULT_STOP_FOLLOW_UP_ON_MANUAL_MESSAGE,
     followUpIntervalMinutes: data.followUpIntervalMinutes ?? DEFAULT_FOLLOW_UP_MINUTES,
+    followUpMaxSilentCount: data.followUpMaxSilentCount ?? DEFAULT_FOLLOW_UP_MAX_SILENT_COUNT,
     createdAt: data.createdAt ?? now,
     updatedAt: data.updatedAt ?? now,
   };
@@ -72,7 +90,9 @@ export function createCompanionSettingsFromRow(
   return createCompanionSettings({
     id: row.id,
     followUpEnabled: row.follow_up_enabled === 1,
+    stopFollowUpOnManualMessage: row.stop_follow_up_on_manual_message === 1,
     followUpIntervalMinutes: row.follow_up_interval_minutes,
+    followUpMaxSilentCount: row.follow_up_max_silent_count,
     quietHoursEnabled: row.quiet_hours_enabled === 1,
     quietHoursStartMinutes: row.quiet_hours_start_minutes,
     quietHoursEndMinutes: row.quiet_hours_end_minutes,
@@ -91,9 +111,13 @@ export function assertCompanionSettings(
     | 'quietHoursStartMinutes'
     | 'quietHoursEndMinutes'
     | 'followUpIntervalMinutes'
+    | 'followUpMaxSilentCount'
   >
 ): void {
   if (!isFollowUpInterval(settings.followUpIntervalMinutes)) throw new Error('续轮间隔必须为 2 至 43200 分钟的整数');
+  if (!isFollowUpMaxSilentCount(settings.followUpMaxSilentCount)) {
+    throw new Error(`连续沉默次数必须为 ${MIN_FOLLOW_UP_MAX_SILENT_COUNT} 至 ${MAX_FOLLOW_UP_MAX_SILENT_COUNT} 的整数`);
+  }
   assertIntegerInRange(
     settings.quietHoursStartMinutes,
     0,

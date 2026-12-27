@@ -13,6 +13,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.ByteBuffer
 import java.util.zip.CRC32
 import java.util.zip.Deflater
@@ -130,6 +131,43 @@ class SampledVisionResizeTest {
     assertTrue(result.byteSize > 0)
     val encoded = Base64.decode(result.base64, Base64.DEFAULT)
     assertEquals(2000 to 1000, pngSize(encoded))
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun screenshotFitsLongEdgeWithoutCroppingOrFlatteningTransparency() {
+    val target = File.createTempFile("screenshot", ".png")
+    try {
+      val source = ImageDecoder.createSource(ByteBuffer.wrap(png(1080, 2400)))
+      val dimensions = VisionImageResizer.writeStaticPng(source, target, 2048, 5 * 1024 * 1024)
+      assertEquals(921 to 2048, dimensions)
+      assertEquals(dimensions, pngSize(target.readBytes()))
+      val bitmap = BitmapFactory.decodeFile(target.path)
+      assertEquals(Color.TRANSPARENT, bitmap.getPixel(0, 0))
+      bitmap.recycle()
+    } finally {
+      target.delete()
+    }
+  }
+
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun noisyImageFitsEncodedByteBudget() {
+    val input = Bitmap.createBitmap(640, 640, Bitmap.Config.ARGB_8888)
+    val pixels = java.util.Random(42).ints(640L * 640).toArray()
+    input.setPixels(pixels, 0, 640, 0, 0, 640, 640)
+    val bytes = ByteArrayOutputStream()
+    input.compress(Bitmap.CompressFormat.PNG, 100, bytes)
+    input.recycle()
+    val target = File.createTempFile("noisy", ".png")
+    try {
+      val limit = 256 * 1024
+      assertTrue(bytes.size() > limit)
+      val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes.toByteArray()))
+      val dimensions = VisionImageResizer.writeStaticPng(source, target, 2048, limit)
+      assertEquals(dimensions, pngSize(target.readBytes()))
+      assertTrue(target.length() in 1L..limit.toLong())
+    } finally {
+      target.delete()
+    }
   }
 
   @GraphicsMode(GraphicsMode.Mode.NATIVE)

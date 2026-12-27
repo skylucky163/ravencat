@@ -18,8 +18,6 @@ import { registerToolPackagesForHostRun } from './ToolPackageExposure';
 export interface HostAgentRunRequest extends AgentRuntimeRequest {
   modelGateway: AgentRunModelGateway;
   createLegacyContext: LegacyToolContextFactory;
-  /** Chat 提交 owner 提供的会话有效拆包状态；其他运行只在当前 run 展开。 */
-  openToolPackageIds?: readonly string[];
 }
 
 interface ActiveHostAgentRun {
@@ -68,17 +66,18 @@ export async function runHostAgent(request: HostAgentRunRequest): Promise<AgentR
 }
 
 async function executeHostRun(request: HostAgentRunRequest, signal: AbortSignal): Promise<AgentRunResult> {
-  const { modelGateway, createLegacyContext, openToolPackageIds = [], ...runtimeRequest } = request;
+  const { modelGateway, createLegacyContext, ...runtimeRequest } = request;
   if (signal.aborted) return cancelledBeforeExecution(request, signal);
   const registry = await prepareAgentToolRegistry(createLegacyContext, runtimeRequest.task);
   if (signal.aborted) return cancelledBeforeExecution(request, signal);
-  const directToolNames = await readDirectToolNamesForHostRun(runtimeRequest.task.assistantId);
+  const directToolNames = runtimeRequest.task.source === 'mail'
+    ? []
+    : await readDirectToolNamesForHostRun(runtimeRequest.task.assistantId);
   if (signal.aborted) return cancelledBeforeExecution(request, signal);
   const toolPackages = registerToolPackagesForHostRun({
     registry,
     allowedToolNames: runtimeRequest.task.allowedToolNames,
     bindings: getToolPackageRuntimeBindings(registry),
-    openPackageIds: openToolPackageIds,
     directToolNames,
   });
   const mcpTools = await registerMcpToolsForHostRun({
@@ -106,12 +105,14 @@ async function executeHostRun(request: HostAgentRunRequest, signal: AbortSignal)
     });
     const packagedNames = new Set(toolPackages.packageToolNames);
     const alwaysVisibleNames = task.allowedToolNames.filter((name) => !packagedNames.has(name));
-    return await runtime.run({
+    const result = await runtime.run({
       ...runtimeRequest,
       task,
       signal,
       resolveVisibleToolNames: () => [...alwaysVisibleNames, ...toolPackages.visibleToolNames()],
+      resolveDeferredToolPackage: toolPackages.resolveDeferredToolPackage,
     });
+    return result;
   } finally {
     // 连接释放仍在登记范围内，reset 不能在 dispose 尚未结束时开放清库。
     await mcpTools.dispose();

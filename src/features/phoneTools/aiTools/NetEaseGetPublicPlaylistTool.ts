@@ -20,13 +20,13 @@ export interface NetEaseGetPublicPlaylistArgs {
 
 export const netEaseGetPublicPlaylistDefinition = {
   name: 'netease_get_public_playlist',
-  description: '分页读取指定网易云公开歌单的元数据和歌曲。',
+  description: '看一份歌单里都有哪些歌。',
   parameters: {
     type: 'object',
     properties: {
       playlist_id: {
         type: 'integer',
-        description: '网易云歌单的正 JS safe integer ID',
+        description: '网易云歌单的数字 ID（正整数）',
         minimum: 1,
         maximum: Number.MAX_SAFE_INTEGER,
       },

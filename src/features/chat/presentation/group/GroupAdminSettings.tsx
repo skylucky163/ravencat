@@ -58,6 +58,7 @@ export default function GroupAdminSettings({
     setMaxTokensField,
     handleContextMessageCountChange,
     handleFetchModels,
+    handleModelChange,
     handleSelectModel,
     handleTestConnection,
     fillServiceConnection,
@@ -119,6 +120,9 @@ export default function GroupAdminSettings({
           {/* 模型选择 + 测试连接 */}
           <View onLayout={feedback.fieldLayout(['selectedModel'])}><ModelSection
             selectedModel={selectedModel}
+            error={errors.selectedModel}
+            onChangeText={handleModelChange}
+            onBlur={blur}
             hasAvailableModels={availableModels.length > 0}
             isLoadingModels={isLoadingModels}
             testResult={testResult === 'success' ? 'success' : testResult === 'error' ? 'error' : null}
@@ -127,7 +131,7 @@ export default function GroupAdminSettings({
             onShowPicker={() => setShowModelPicker(true)}
             onTestConnection={handleTestConnection}
           />
-          {errors.selectedModel || connectionError ? <Text accessibilityRole="alert" style={{ color: theme.colors.feedback.error, paddingHorizontal: theme.spacing.lg, fontSize: 13 }}>{errors.selectedModel || connectionError}</Text> : null}
+          {connectionError ? <Text accessibilityRole="alert" style={{ color: theme.colors.feedback.error, paddingHorizontal: theme.spacing.lg, fontSize: 13 }}>{connectionError}</Text> : null}
           </View>
 
           {/* Temperature */}
@@ -191,6 +195,7 @@ export default function GroupAdminSettings({
         models={availableModels}
         selectedModel={selectedModel}
         onSelect={handleSelectModel}
+        onRefresh={handleFetchModels}
         onClose={() => setShowModelPicker(false)}
       />
     </SafeAreaView>

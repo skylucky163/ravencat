@@ -8,6 +8,7 @@ import android.content.Intent
 import androidx.work.Configuration
 import androidx.work.Data
 import androidx.work.ListenableWorker
+import androidx.work.WorkManager
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.TestWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
@@ -112,6 +113,55 @@ class RavenCatAIScheduleSchedulerTest {
     assertEquals(1, alarms.scheduledAlarms.size)
     RavenCatAIScheduleScheduler.setEnabled(context, false)
     RavenCatAIScheduleScheduler.restoreFutureAlarms(context)
+    assertEquals(0, alarms.scheduledAlarms.size)
+  }
+
+  @Test
+  fun `registered longing work reaches the shared host while schedules are off`() {
+    RavenCatAIScheduleScheduler.setEnabled(context, false)
+    RavenCatAIScheduleScheduler.scheduleLongingReview(context, "assistant", System.currentTimeMillis() + 60_000L)
+    val work = WorkManager.getInstance(context).getWorkInfosByTag(RavenCatAIScheduleWorkScheduler.WORK_TAG)
+      .get().single { !it.state.isFinished }
+    checkNotNull(WorkManagerTestInitHelper.getTestDriver(context)).setInitialDelayMet(work.id)
+    val event = executionPort.events.single()
+    assertEquals("longing", event.triggerKind)
+    assertEquals("assistant", event.ownerAIId)
+    assertNull(RavenCatAIScheduleStore.get(context, LONGING_REVIEW_ID))
+    RavenCatAIScheduleScheduler.enqueueFromAlarm(context, LONGING_REVIEW_ID,
+      checkNotNull(event.expectedRemindAtEpochMs), checkNotNull(event.projectionToken))
+    assertEquals(1, executionPort.headlessStarts.get())
+  }
+
+  @Test
+  fun `longing survives schedule pause and boot and uses the same worker once per version`() {
+    val due = System.currentTimeMillis() + 60_000L
+    val alarms = shadowOf(context.getSystemService(Context.ALARM_SERVICE) as AlarmManager)
+    RavenCatAIScheduleScheduler.schedule(context, projection("v1").copy(expectedRemindAtEpochMs = due))
+    RavenCatAIScheduleScheduler.scheduleLongingReview(context, "first", due)
+    val first = checkNotNull(RavenCatAIScheduleStore.get(context, LONGING_REVIEW_ID))
+    assertEquals(2, alarms.scheduledAlarms.size)
+    assertEquals(listOf(scheduleId), RavenCatAIScheduleScheduler.list(context).map { it.scheduleId })
+    RavenCatAIScheduleScheduler.setEnabled(context, false)
+    assertEquals(1, alarms.scheduledAlarms.size)
+    RavenCatAIScheduleAlarmScheduler.cancel(context, LONGING_REVIEW_ID)
+    RavenCatAIScheduleBootReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+    assertEquals(1, alarms.scheduledAlarms.size)
+    RavenCatAIScheduleScheduler.scheduleLongingReview(context, "second", due)
+    val second = checkNotNull(RavenCatAIScheduleStore.get(context, LONGING_REVIEW_ID))
+    assertEquals(1, alarms.scheduledAlarms.size)
+    worker(first.projectionToken, first).doWork()
+    assertEquals(0, executionPort.headlessStarts.get())
+    repeat(2) { worker(second.projectionToken, second).doWork() }
+    val event = executionPort.events.single()
+    assertEquals("longing", event.triggerKind)
+    assertEquals("second", event.ownerAIId)
+    assertEquals("$LONGING_REVIEW_ID@${second.projectionToken}", event.deliveryEventId)
+    assertEquals(0, alarms.scheduledAlarms.size)
+    RavenCatAIScheduleScheduler.scheduleLongingReview(context, "second", due)
+    val next = checkNotNull(RavenCatAIScheduleStore.get(context, LONGING_REVIEW_ID))
+    RavenCatAIScheduleScheduler.scheduleLongingReview(context, null, 0L)
+    worker(next.projectionToken, next).doWork()
+    assertEquals(1, executionPort.headlessStarts.get())
     assertEquals(0, alarms.scheduledAlarms.size)
   }
 
@@ -259,14 +309,14 @@ class RavenCatAIScheduleSchedulerTest {
    * Worker 的 inputData key 是 WorkManager 持久化的工作请求的一部分（升级后仍要能读回），
    * 因此这里是 wire 契约而不是实现细节。
    */
-  private fun worker(projectionToken: String) =
+  private fun worker(projectionToken: String, input: RavenCatAIScheduleProjection = projection(projectionToken)) =
     TestWorkerBuilder<RavenCatAIScheduleWorker>(
       context = context,
       executor = SynchronousExecutor(),
       inputData = Data.Builder()
-        .putString("eventId", scheduleId)
-        .putString("ownerAIId", "host-ai")
-        .putLong("expectedRemindAtEpochMs", remindAtEpochMs)
+        .putString("eventId", input.scheduleId)
+        .putString("ownerAIId", input.ownerAIId)
+        .putLong("expectedRemindAtEpochMs", input.expectedRemindAtEpochMs)
         .putString("projectionToken", projectionToken)
         .build(),
     ).build()

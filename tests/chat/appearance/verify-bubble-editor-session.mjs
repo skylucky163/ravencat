@@ -356,11 +356,65 @@ openAppearanceColor('用户文字');
 await act(async () => appearanceColor().props.onConfirm('#123456'));
 assert.equal(themeState.theme.colors.chat.userText, '#123456', '默认气泡继续修改主题自己的字色');
 assert.equal(skinState.presets.find(item => item.id === 'saved').textColor, '#456789');
+openAppearanceColor('用户默认气泡底色');
+await act(async () => appearanceColor().props.onConfirm('#C0FFEE'));
+assert.equal(themeState.theme.colors.chat.bubbleUser, '#C0FFEE');
+assert.equal(themeState.theme.colors.chat.bubbleAI, theme.colors.chat.bubbleAI);
+assert.equal(themeState.theme.colors.chat.userText, '#123456');
+await act(async () => themeState.setThemeId(darkTheme.id));
+assert.equal(themeState.theme.colors.chat.bubbleUser, darkTheme.colors.chat.bubbleUser);
+openAppearanceColor('AI 默认气泡底色');
+await act(async () => appearanceColor().props.onConfirm('#233B55'));
+assert.equal(themeState.theme.colors.chat.bubbleAI, '#233B55');
+assert.equal(skinState.ai.textColor, domain.DEFAULT_BUBBLE_TEXT_COLORS.ai, '默认底色不改动选中的图片组合');
+await act(async () => themeState.setThemeId(theme.id));
+assert.equal(themeState.theme.colors.chat.bubbleUser, '#C0FFEE', '切回 daylight 恢复该主题保存的底色');
+openAppearanceColor('用户默认气泡底色');
+await act(async () => appearanceColor().props.onReset());
+assert.equal(themeState.theme.colors.chat.bubbleUser, theme.colors.chat.bubbleUser);
+assert.equal(themeState.theme.colors.chat.userText, '#123456', '恢复底色只清除该侧底色');
+act(() => appearanceColor().props.onClose());
 act(() => renderer.unmount());
 await act(async () => { renderer = create(colorPair()); });
 assert.equal(editorColor().props.currentColor, '#456789', '未启用组合的编辑页也读取该组合自己的字色');
 act(() => renderer.unmount());
-console.log('气泡与外观字色：同一来源、组合/角色隔离、跨主题共用、默认气泡与新建草稿验证通过。');
+console.log('气泡外观：组合字色共享、默认底色按主题和角色独立保存、单独恢复与新建草稿验证通过。');
+
+const Picker = load('src/shared/ui/ColorPickerModal.tsx', {
+  ...base, 'expo-linear-gradient': { LinearGradient: 'Gradient' },
+  'react-native-gesture-handler': { GestureHandlerRootView: 'GestureRoot' },
+  './Button': defaultExport('Button'), './InputField': defaultExport('InputField'),
+  './ModalSheet': defaultExport('Sheet'), './Slider': defaultExport('Slider'),
+}).default;
+const pickedColors = [];
+let pickerCloses = 0;
+const pickerProps = {
+  title: '颜色', currentColor: '#FF0000', defaultColor: '#FFFFFF',
+  onClose: () => pickerCloses++, onConfirm: color => pickedColors.push(color),
+};
+act(() => { renderer = create(React.createElement(Picker, { ...pickerProps, visible: true })); });
+const hexInput = () => renderer.root.findByType('InputField');
+const applyColor = () => renderer.root.findByProps({ title: '应用' });
+act(() => renderer.root.findByType('Sheet').findAllByType('Slider')
+  .find(node => node.props.accessibilityLabel === '色相').props.onValueChange(120));
+assert.equal(hexInput().props.value, '#00FF00', '拖动色相同步更新 Hex');
+assert.deepEqual(pickedColors, [], '拖动预览期间不保存');
+act(() => hexInput().props.onChangeText('invalid'));
+assert.equal(applyColor().props.disabled, true, '无效 Hex 无法提交');
+act(() => hexInput().props.onChangeText('aBc'));
+assert.equal(applyColor().props.disabled, false);
+act(() => applyColor().props.onPress());
+assert.deepEqual(pickedColors, ['#AABBCC'], '允许省略 #，将短色号规范化后提交');
+assert.equal(pickerCloses, 1);
+act(() => renderer.update(React.createElement(Picker, { ...pickerProps, visible: false })));
+act(() => renderer.update(React.createElement(Picker, { ...pickerProps, visible: true })));
+assert.equal(hexInput().props.value, '#FF0000', '重开从调用方颜色初始化');
+act(() => renderer.root.findByProps({ accessibilityLabel: '#FFFFFF' }).props.onPress());
+assert.equal(hexInput().props.value, '#FFFFFF');
+act(() => renderer.root.findByType('Sheet').props.onClose());
+assert.deepEqual(pickedColors, ['#AABBCC'], '关闭弹窗放弃预设色预览');
+act(() => renderer.unmount());
+console.log('公共取色弹窗：滑条和 Hex 联动、非法色号、明确提交及关闭放弃验证通过。');
 
 // 组合管理按归属展开；名称选择与编辑、删除是独立操作。
 let selected = { user: null, ai: null };

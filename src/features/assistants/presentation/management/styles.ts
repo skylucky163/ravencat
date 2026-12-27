@@ -11,33 +11,6 @@ export const createStyles = (theme: PresentationTheme) =>
       borderBottomWidth: 0.5,
       borderBottomColor: theme.colors.border.light,
     },
-    selectedModelContainer: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      backgroundColor: theme.colors.brand.primary + '10',
-      borderRadius: theme.radius.md,
-      paddingHorizontal: theme.spacing.md,
-      paddingVertical: 12,
-    },
-    selectedModelText: {
-      fontSize: 16,
-      color: theme.colors.brand.primary,
-      fontWeight: '500',
-      flex: 1,
-      marginRight: theme.spacing.md,
-    },
-    changeModelBtn: {
-      backgroundColor: theme.colors.surface.default,
-      borderRadius: theme.radius.sm,
-      paddingHorizontal: 12,
-      paddingVertical: 6,
-    },
-    changeModelText: {
-      color: theme.colors.brand.primary,
-      fontSize: 13,
-      fontWeight: '500',
-    },
     testButton: {
       backgroundColor: theme.colors.text.secondary,
       borderRadius: theme.radius.md,

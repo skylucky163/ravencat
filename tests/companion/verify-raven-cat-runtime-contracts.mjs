@@ -334,8 +334,7 @@ await Promise.all([oldProjection, disableProjection]);
 assert.equal(floatingEnabled, false);
 assert.equal(floatingRunning, false, '迟到的对账不能让悬浮层在用户关闭后重新启动');
 
-// 主理 AI 关系由 assistants 持有；首次开启前 RavenCat 尚未绑定 hostAIId，
-// 产品状态仍必须返回已经任命的主理 AI，避免设置入口形成循环依赖。
+// 主理 AI 关系由 assistants 持有；全局日程状态查询不消耗或改写这份关系。
 const appointedHostSummary = {
   id: 'host-ai-1',
   name: '主理 AI',
@@ -372,9 +371,6 @@ const companionSettingsFacade = loadTypeScriptModuleWithMocks(
               return companionState;
             },
           },
-          assistants: {
-            getHostSummary: async () => appointedHostSummary,
-          },
         },
         native: {
           companion: {
@@ -385,28 +381,26 @@ const companionSettingsFacade = loadTypeScriptModuleWithMocks(
         },
       }),
     },
+    './LongingEngine': {
+      refreshLongingAfterSchedule: async () => {},
+    },
     './AIScheduleProjectionOwner': {
-      activateCompanionScheduling: async (hostAIId) => {
+      activateCompanionScheduling: async () => {
         companionState = {
           ...companionState,
           desiredEnabled: true,
           activationStatus: 'enabled',
-          hostAIId,
           lastFailureCode: null,
           lastFailureAt: null,
         };
         return companionState;
       },
       disableCompanionScheduling: async (input) => {
-        if (input.expectedOwnerAIId && companionState.hostAIId !== input.expectedOwnerAIId) {
-          return companionState;
-        }
         companionWakeCancellationCount += 1;
         companionState = {
           ...companionState,
           desiredEnabled: false,
           activationStatus: 'disabled',
-          hostAIId: input.clearHostAI ? null : companionState.hostAIId,
           lastFailureCode: input.failureCode,
           lastFailureAt: input.failureCode ? '2026-08-29T08:00:00.000Z' : null,
         };
@@ -415,13 +409,8 @@ const companionSettingsFacade = loadTypeScriptModuleWithMocks(
     },
   },
 );
-const disabledProductWithAppointedHost =
-  await companionSettingsFacade.loadCompanionProductState();
-assert.equal(
-  disabledProductWithAppointedHost.hostAI,
-  appointedHostSummary,
-  '伴随尚未绑定 hostAIId 时仍必须识别 assistants 已任命的主理 AI',
-);
+const disabledProduct = await companionSettingsFacade.loadCompanionProductState();
+assert.equal(disabledProduct.state.desiredEnabled, false, '未任命主理 AI 也能读取日程开关');
 await companionSettingsFacade.updateCompanionProductSettings({
   userScreenCaptureBlacklist: [
     ...protectedAppsPolicyModule.SYSTEM_PROTECTED_PACKAGES,
@@ -433,10 +422,9 @@ assert.deepEqual(
   [{ userScreenCaptureBlacklist: ['com.example.bank'] }],
   '任一 CompanionSettings 写入口都不得把固定系统保护集合写回用户字段',
 );
-await companionSettingsFacade.activateCompanionProductState('host-ai-1');
+await companionSettingsFacade.activateCompanionProductState();
 assert.equal(companionState.desiredEnabled, true);
 assert.equal(companionState.activationStatus, 'enabled');
-assert.equal(companionState.hostAIId, 'host-ai-1');
 await companionSettingsFacade.disableCompanionProductState();
 assert.equal(companionState.desiredEnabled, false);
 assert.equal(companionState.activationStatus, 'disabled');
@@ -545,7 +533,7 @@ assert.match(rootNavigationReadySource, /addListener\([\s\S]*'state'/);
 const settingsSource = read(
   'src/features/companion/presentation/CompanionSettingsScreen.tsx'
 );
-assert.match(settingsSource, /NavigationHeader title="本地伴随"/);
+assert.match(settingsSource, /NavigationHeader title="日程与主动联系"/);
 assert.match(settingsSource, /勿扰时段/);
 assert.match(settingsSource, /窥屏黑名单/);
 assert.doesNotMatch(settingsSource, /CONTACT_ROUTE_POINT_COSTS/);
@@ -608,11 +596,12 @@ const companionWakeHeadlessTask = loadTypeScriptModuleWithMocks(
         },
       }),
     },
+    './LongingEngine': {},
     './RunHeadlessAISchedule': {
       runHeadlessAISchedule: async (data) => {
         headlessEvents.push(['claim', {
           wakeId: data.eventId,
-          expectedOwnerAIId: data.hostAIId,
+          expectedOwnerAIId: data.ownerAIId,
           claimedByRunId: 'autonomous-run',
         }]);
         headlessEvents.push(['autonomous-run', {
@@ -633,10 +622,10 @@ await companionWakeHeadlessTask.runCompanionWake({
   eventId: 'formal-wake',
   triggerKind: 'ai_schedule',
   source: 'work-manager',
-  hostAIId: 'host-ai',
+  ownerAIId: 'host-ai',
   scheduleRevision: 1,
   createdAtEpochMs: Date.parse('2026-08-30T08:00:05.000Z'),
-});
+}, new AbortController().signal, Infinity);
 assert.equal(headlessEvents[0][0], 'claim');
 assert.equal(headlessEvents[0][1].claimedByRunId, 'autonomous-run');
 assert.equal(headlessEvents[1][0], 'autonomous-run');

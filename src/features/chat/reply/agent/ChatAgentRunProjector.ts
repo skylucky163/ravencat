@@ -4,9 +4,10 @@ import type {
   AgentRunTerminalResult,
 } from '@platform/agentRuntime';
 import { assertChatReplyNotAborted, ChatReplyRunCancelledError } from '../application/ChatReplyAbort';
-import { isAutonomousSilentReply, readPrivateChatSilenceReason } from '../application/AutonomousReplyContract';
+import { readPrivateChatSilenceReason } from '../application/AutonomousReplyContract';
 import { buildMessageMetadata } from '../application/ChatReplyMetadata';
 import { formatMessageTime } from '../application/ChatReplyUtils';
+import { MAIL_TOOL_NAMES } from '@shared/aiTools/mailToolNames';
 import type { AssistantTurnCommitPort } from '../application/AssistantTurnCommit';
 import type { IMessageRepository } from '../../messages/domain/MessageRepository';
 import type {
@@ -15,6 +16,7 @@ import type {
   AIResponse,
   ProcessAIReplyCallbacks,
 } from '../application/ChatReplyTypes';
+import type { ChatAgentRunResult } from '../application/ChatReplyRuntimeDependencies';
 import type { AIReplyPolicy } from '../application/ReplyPolicy';
 import { ChatAgentToolTimelineProjector } from './ChatAgentToolTimelineProjector';
 import type { ChatAgentModelTurn } from './ChatAgentModelGateway';
@@ -46,31 +48,60 @@ export interface AgentTimelineCommitPort {
 export class ChatAgentRunFailedError extends Error {
   readonly terminalCode: AgentRunTerminalResult['terminalCode'];
   readonly diagnosticText: string;
+  readonly userMessage: string;
 
   constructor(result: AgentRunTerminalResult) {
     super(`Chat Agent run failed: ${result.terminalCode}`);
     this.name = 'ChatAgentRunFailedError';
     this.terminalCode = result.terminalCode;
-    // 错误气泡需要跨重启保留线索；只投影编号、工具名和结果码，不携带参数、正文或 observation。
+    // 详细诊断仅留日志便于开发排查；面向用户的聊天错误气泡只展示温和且一一对应的中文说明。
+    let hasToolCalls = false;
+    let hasFailedTools = false;
     const toolLines = result.steps.flatMap((step) => step.modelTurn.toolCalls.map((call) => {
+      hasToolCalls = true;
       const record = step.toolCalls.find((item) => item.toolCall.id === call.id);
       let status: string;
       if (!record) {
+        hasFailedTools = true;
         status = result.terminalCode === 'MODEL_PROTOCOL_ERROR' ? '未执行：调用未通过协议检查' : '未记录完成结果';
       } else if (record.outcome.status === 'success') {
         status = '成功';
       } else if (record.outcome.code === 'TOOL_EXECUTION_TIMEOUT') {
+        hasFailedTools = true;
         status = '超时：结果未知';
       } else {
+        hasFailedTools = true;
         status = `${record.startedAt === null ? '未执行' : '执行失败'}：${record.outcome.code}`;
       }
       return `第 ${step.stepIndex} 轮 ${call.name}：${status}`;
     }));
+    const lastTurn = result.steps[result.steps.length - 1]?.modelTurn;
+    const reasons: string[] = [];
+    if (result.terminalCode === 'MODEL_PROTOCOL_ERROR' && lastTurn && lastTurn.toolCalls.length === 0) {
+      reasons.push(lastTurn.finishReason === 'content_filter'
+        ? '服务商过滤了本次回复（content_filter）。'
+        : '模型未返回可用的回复内容。');
+    }
     this.diagnosticText = [
+      ...reasons,
       `错误码：${result.terminalCode}`,
       `回复编号：${result.runId}`,
       ...(toolLines.length ? ['工具记录：', ...toolLines] : ['本次没有已返回的工具调用记录。']),
     ].join('\n');
+
+    if (result.terminalCode === 'MODEL_PROTOCOL_ERROR') {
+      if (lastTurn?.finishReason === 'content_filter') {
+        this.userMessage = '服务商过滤了本次回复，请换一种说法再试。';
+      } else if (hasToolCalls) {
+        this.userMessage = '模型返回的工具调用格式异常，本次回复未能完成，请稍后重试。';
+      } else {
+        this.userMessage = '模型没有返回可用的回复内容，请稍后重试。';
+      }
+    } else {
+      this.userMessage = hasFailedTools
+        ? '本次回复处理时遇到内部异常，部分工具未能完成执行，请稍后重试。'
+        : '本次回复处理时遇到内部异常，请稍后重试。';
+    }
   }
 }
 
@@ -156,17 +187,22 @@ export class ChatAgentRunProjector {
         });
   }
 
-  async projectModelTurn(stepIndex: number, turn: ChatAgentModelTurn): Promise<void> {
+  freezeVisibleText() {
+    return this.canonicalTimeline!.freezeVisibleText({
+      sessionId: this.sessionId, aiConfig: this.aiConfig, runtimeContext: this.runtimeContext,
+    });
+  }
+
+  async projectModelTurn(stepIndex: number, modelTurn: ChatAgentModelTurn, hasUnexposedTools = false): Promise<void> {
     this.assertActive();
+    // 猜错的函数名无法命中邮件等隐私工具名单。提案快照和原生回放都不能保留这批参数。
+    const turn = hasUnexposedTools ? {
+      ...modelTurn, rawAssistantMessage: undefined, modelReplayJson: undefined,
+      toolCalls: modelTurn.toolCalls.map(call => ({ ...call, arguments: '{}' })),
+    } : this.withModelReplay(stepIndex, modelTurn);
     this.modelTurns.set(stepIndex, turn);
     if (this.canonicalTimeline) {
-      this.canonicalTimeline.reconcileModelTurn(
-        stepIndex,
-        this.runtimeContext.groupChat?.declineSpeechInstruction
-          && this.policy.modelTransport === 'complete' && isAutonomousSilentReply(turn.assistantText)
-          ? { ...turn, reasoningText: '', assistantText: '' }
-          : turn,
-      );
+      this.canonicalTimeline.reconcileModelTurn(stepIndex, turn);
       return;
     }
     if (this.streamingReply) {
@@ -176,6 +212,21 @@ export class ChatAgentRunProjector {
     if (!this.streamingReply && turn.toolCalls.length > 0) {
       await this.persistAssistantPrelude(turn);
     }
+  }
+
+  private withModelReplay(stepIndex: number, turn: ChatAgentModelTurn): ChatAgentModelTurn {
+    if (!turn.rawAssistantMessage) return turn;
+    if (turn.toolCalls.length && (this.runtimeContext.groupChat
+      || turn.toolCalls.some(call => MAIL_TOOL_NAMES.includes(call.name)))) return turn;
+    const endpoint = new URL(this.aiConfig.apiBaseUrl);
+    const modelReplayJson = JSON.stringify({
+      assistantId: this.aiConfig.id,
+      endpoint: endpoint.origin + endpoint.pathname,
+      model: this.aiConfig.model,
+      stepIndex,
+      message: turn.rawAssistantMessage,
+    });
+    return { ...turn, modelReplayJson };
   }
 
   async handleEvent(event: AgentRunEvent): Promise<void> {
@@ -195,7 +246,7 @@ export class ChatAgentRunProjector {
     return this.toolTimeline?.handleEvent(event);
   }
 
-  async completeRun(result: AgentRunTerminalResult): Promise<void> {
+  async completeRun(result: ChatAgentRunResult): Promise<void> {
     if (this.canonicalTimeline) {
       this.canonicalTimeline.closeRun(result.terminalCode);
       // 通话提交后由投影层停止模型续轮；这次内部停止不能丢弃已完成的工具记录。
@@ -226,11 +277,6 @@ export class ChatAgentRunProjector {
             sessionId: this.sessionId,
             response,
             items,
-            toolPackageChanges: result.steps.flatMap((step) => step.toolCalls.flatMap(({ outcome }) => (
-              outcome.status === 'success' && outcome.metadata?.toolPackageChange
-                ? [outcome.metadata.toolPackageChange]
-                : []
-            ))),
             repository: this.repository,
             callbacks: this.callbacks,
             aiConfig: this.aiConfig,
@@ -360,8 +406,6 @@ export class ChatAgentRunProjector {
       return;
     }
     if (event.type === 'reasoning_delta') {
-      // 非流式的思考由完整结果统一投影，静默时无需先创建卡片。
-      if (this.runtimeContext.groupChat?.declineSpeechInstruction && this.policy.modelTransport === 'complete') return;
       timeline.appendDelta(event.stepIndex, 'reasoning', event.text);
       return;
     }
@@ -428,6 +472,7 @@ function requireLastStep(
 function toAIResponse(turn: ChatAgentModelTurn): AIResponse {
   return {
     success: true,
+    modelReplayJson: turn.modelReplayJson,
     text: turn.assistantText,
     reasoningText: turn.reasoningText,
     messageId: turn.messageId,

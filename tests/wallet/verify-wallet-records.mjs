@@ -109,7 +109,7 @@ const bindings = walletTools.map((tool) => {
   return { packageId: 'wallet', tool: adapted };
 });
 const exposure = registerToolPackagesForHostRun({
-  registry, bindings, allowedToolNames: bindings.map(({ tool }) => tool.descriptor.name), openPackageIds: [],
+  registry, bindings, allowedToolNames: bindings.map(({ tool }) => tool.descriptor.name),
 });
 assert.deepEqual(exposure.visibleToolNames(), []);
 await registry.get('open_tool_package').execute({ package_id: 'wallet' }, {});
@@ -564,6 +564,7 @@ mocks['react-native'].BackHandler = { addEventListener: () => ({ remove: () => {
 mocks['react-native-safe-area-context'] = { SafeAreaView: 'SafeAreaView' };
 mocks['@shared/ui/NavigationHeader'] = { __esModule: true, default: 'NavigationHeader' };
 mocks['@shared/theme'].ThemedSurface = 'ThemedSurface';
+mocks['@shared/ui'].SegmentedTabs = load('src/shared/ui/SegmentedTabs.tsx').SegmentedTabs;
 
 const rangeQueries = [];
 let rangeGate = null;

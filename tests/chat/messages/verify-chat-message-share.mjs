@@ -80,6 +80,7 @@ function load(relative) {
     if (id === './GroupAutoInvocationScheduler') return { scheduleGroupAutoInvocation: (params) => scheduled.push(params), acknowledgeGroupInvocationInput() {}, notifyGroupInvocationSettled() {}, cancelGroupAutoInvocation() {} };
     if (id === './GroupChatMessaging') return { invokeGroupChat() {} };
     if (id === './ResolveChatImageModelInput') return { resolveChatImageModelInput: async (params) => { imageInputs.push(params); return { parts: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } }] }; } };
+    if (id.endsWith('/ChatAttachmentTextReader')) return { readChatAttachmentText: async (attachment) => attachment.parsedText ?? null };
     if (id === './ChatMessageMutationSql') return chatMessageMutations;
     if (id === '../../reply/infrastructure/ChatReplyVersionSql') return chatReplyVersionSql;
     if (id === './ChatSummaryRuntime') return { emitChatSummaryChanged() {}, getChatSummaryRuntime: () => ({}) };
@@ -116,22 +117,36 @@ const userId = insert('source-direct', '我自己的话');
 insert('source-direct', '私有思考不转发', { senderType: 'reasoning', run: 'a', index: 1 });
 const aiFirst = insert('source-direct', '第一步回复', { senderType: 'assistant', run: 'a', agentId: 'agent-a', index: 2, metadata: { actorName: '发送时的名字' } });
 insert('source-direct', '原始工具结果不能转发', { senderType: 'tool', run: 'a', index: 3 });
-insert('source-direct', '公开工具状态', { senderType: 'tool', run: 'a', index: 4, metadata: { type: 'toolStatus', status: 'completed', toolNames: ['search'], displayNames: ['查询'], source: 'chatToolFlow', displayText: '查询已完成', actorAgentId: 'agent-a' } });
-const aiLast = insert('source-direct', '最终回复', { senderType: 'assistant', run: 'a', index: 5, agentId: 'agent-a' });
+const toolStatus = { type: 'toolStatus', status: 'completed', toolNames: ['search'], displayNames: ['查询'], source: 'chatToolFlow', displayText: '查询已完成', actorAgentId: 'agent-a' };
+insert('source-direct', '查询已完成', { senderType: 'system', run: 'a', index: 4, metadata: toolStatus });
+insert('source-direct', '自主执行过程', { senderType: 'system', run: 'a', index: 5, metadata: { type: 'agentActivity', source: 'chatAgentRun', phase: 'started' } });
+const aiLast = insert('source-direct', '最终回复', { senderType: 'assistant', run: 'a', index: 6, agentId: 'agent-a' });
 const source = { sessionId: 'source-direct', name: '原单聊', assistantId: 'ai-a' };
 const single = await share.createChatShareSnapshot(source, [aiLast]);
 assert.deepEqual(single, await share.createChatShareSnapshot(source, [aiFirst]), '单条分享和同轮任意锚点得到相同记录');
 assert.equal(single.selectionCount, 1);
-assert.deepEqual(single.entries.map((entry) => entry.text), ['第一步回复', '查询已完成', '最终回复']);
+assert.deepEqual(single.entries.map((entry) => entry.text), ['第一步回复', '最终回复'], '整轮分享只保留实际发出的回复，省略思考、工具和自主执行过程');
 assert.equal(single.entries[0].author.name, '发送时的名字');
 const directRecord = await share.createChatShareSnapshot(source, [aiLast, userId]);
+assert.deepEqual(directRecord.entries.map((entry) => entry.text), ['我自己的话', '第一步回复', '最终回复']);
 assert.equal(directRecord.entries[0].author.kind, 'user');
 assert.equal(directRecord.entries[0].author.name, '枫渡');
 const groupUser = insert('source-group', '群聊里用户的话', { metadata: { groupChat: { actorName: '当时用户名称' } } });
 const groupA = insert('source-group', 'A 的发言', { senderType: 'assistant', agentId: 'agent-a', run: 'group-a' });
+insert('source-group', '查询已完成', { senderType: 'system', run: 'group-a', metadata: toolStatus });
 const groupB = insert('source-group', 'B 的发言', { senderType: 'assistant', agentId: 'agent-b', run: 'group-b' });
 const groupRecord = await share.createChatShareSnapshot({ sessionId: 'source-group', name: '来源群' }, [groupB, groupUser, groupA]);
 assert.equal(groupRecord.entries[0].author.name, '当时用户名称');
+assert.deepEqual(groupRecord.entries.map((entry) => entry.text), ['群聊里用户的话', 'A 的发言', 'B 的发言']);
+const oldRecord = { ...single, entries: [
+  single.entries[0],
+  { ...single.entries[0], kind: 'tool_status', text: '旧工具状态', modelText: '旧工具状态' },
+  single.entries[1],
+] };
+const oldRecordId = insert('source-direct', '', { metadata: { kind: 'shared_record', sharedRecord: oldRecord } });
+const forwardedRecord = await share.createChatShareSnapshot(source, [oldRecordId]);
+assert.deepEqual(forwardedRecord.entries, single.entries, '再次分享旧记录时移除历史工具状态，保留原作者与正文');
+assert.deepEqual(metadata.getMessageSharedRecord(await messages.getMessageById(oldRecordId)), oldRecord, '不修改已发送的原记录');
 for (const agentId of ['agent-a', 'agent-b']) {
   const text = sharedDomain.buildSharedChatRecordText(groupRecord, '', agentId);
   const lines = text.split('\n').slice(2, -1).map(JSON.parse);
@@ -207,8 +222,15 @@ assert.equal(adopted.entries[0].attachments[1].localUri, undefined, '旧 URI 在
 await messages.deleteMessagesWithMediaCandidates([mediaId]);
 assert.ok(db.prepare("SELECT count(*) AS n FROM messages, json_tree(messages.metadata_json) j WHERE json_valid(messages.metadata_json) AND j.key='mediaAssetId' AND j.value='image-asset'").get().n > 0, '来源删除后分享副本仍拥有媒体引用');
 const inputBuilder = load('src/features/chat/reply/application/BuildChatBatchAIInput.ts');
+assert.equal(adopted.entries[0].attachments[1].parsedText, undefined, '分享快照不再复制历史 parsedText 全文');
 const mediaInput = await inputBuilder.buildChatUserMessageModelInput(targetMediaMessage, 'ai-a', 'agent-a');
-assert.ok(Array.isArray(mediaInput.modelInput)); assert.match(mediaInput.displayText, /文件完整正文/);
+assert.ok(Array.isArray(mediaInput.modelInput)); assert.match(mediaInput.displayText, /note\.txt/);
+assert.doesNotMatch(mediaInput.displayText, /文件完整正文/, '转发模型输入只给文件名和截断预览，不展开全文');
+const hugeLegacyRecord = structuredClone(mediaRecord);
+hugeLegacyRecord.entries[0].attachments[1].parsedText = '全'.repeat(10_000);
+const hugeRecordText = sharedDomain.buildSharedChatRecordText(hugeLegacyRecord, '', 'agent-a');
+assert.ok(!hugeRecordText.includes('全'.repeat(1_000)), '转发历史记录不再无上限展开 parsedText');
+assert.ok(hugeRecordText.includes('note.txt') && hugeRecordText.includes('preview'));
 assert.match(imageInputs.at(-1).contextText, /枫渡（用户）/);
 db.prepare('INSERT INTO media_assets VALUES (?)').run('released-before-share');
 const lateMedia = insert('source-group', '', { metadata: { kind: 'image', attachments: [{ id: 'late', type: 'image', source: 'gallery', fileName: 'late.png', mediaAssetId: 'released-before-share' }] } });

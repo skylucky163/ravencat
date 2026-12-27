@@ -13,6 +13,7 @@ import {
   DEFAULT_PRIVATE_CONTEXT_PRIMARY_LIMIT,
   DEFAULT_PRIVATE_CONTEXT_SECONDARY_LIMIT,
 } from '@shared/prompt';
+import type { ThinkingMode, ThinkingPolicy } from '@platform/ai';
 
 export interface AIProfile {
   /** Assistant 实体主键，用于本地实体寻址、关系与配置归属。 */
@@ -27,6 +28,11 @@ export interface AIProfile {
   avatarMediaAssetId: string | null;
   /** AI 个人空间封面，主页与朋友圈共用；空值使用打包的默认星空图。 */
   profileCoverMediaAssetId: string | null;
+  /** 资料卡自由填写；空字符串表示未填写。 */
+  gender: string;
+  /** 非负整数；null 表示未填写。 */
+  age: number | null;
+  signature: string;
   model: string;
   serviceConfigId?: string | null;
   apiKey: string | null;
@@ -46,7 +52,11 @@ export interface AIProfile {
   /** 群聊上下文作为客体注入其他场景时的可见条数。 */
   groupContextSecondaryLimit: number;
   enableTools: boolean;
-  /** 默认沿用服务商行为；开启时请求模型关闭思考。 */
+  /** 思考偏好三态；新建角色默认 'on'，07B 起持久化于 ai_assistants.thinking_mode。 */
+  thinkingMode: ThinkingMode;
+  /** 仅投影当前连接与模型匹配的请求策略，独立于角色的思考偏好。 */
+  thinkingPolicy?: ThinkingPolicy;
+  /** 07B 过渡布尔投影（thinkingMode === 'off'），由仓储与双写保持一致；08 切换出站后移除，物理列 disable_thinking 在后续迁移删除。 */
   disableThinking: boolean;
   reasoningEffort: import('@platform/ai').ReasoningEffort;
   allowMultipleBubbles: boolean;
@@ -120,6 +130,8 @@ export function createAIProfile(
   if (!normalizedAgentId) {
     throw new Error(`Assistant ${normalizedId} 缺少不可变 agentId`);
   }
+  const thinkingMode: ThinkingMode = data.thinkingMode ?? (data.disableThinking ? 'off' : 'on');
+  const disableThinking = thinkingMode === 'off';
 
   return {
     id: normalizedId,
@@ -129,6 +141,9 @@ export function createAIProfile(
     avatar: data.avatar || null,
     avatarMediaAssetId: data.avatarMediaAssetId || null,
     profileCoverMediaAssetId: data.profileCoverMediaAssetId ?? null,
+    gender: data.gender ?? '',
+    age: data.age ?? null,
+    signature: data.signature ?? '',
     model: data.model || '',
     apiKey: data.apiKey || null,
     apiBaseUrl: data.apiBaseUrl || null,
@@ -147,7 +162,9 @@ export function createAIProfile(
     groupContextSecondaryLimit:
       data.groupContextSecondaryLimit ?? DEFAULT_GROUP_CONTEXT_SECONDARY_LIMIT,
     enableTools: data.enableTools ?? false,
-    disableThinking: data.disableThinking ?? false,
+    thinkingMode,
+    thinkingPolicy: data.thinkingPolicy,
+    disableThinking,
     reasoningEffort: data.reasoningEffort ?? 'auto',
     allowMultipleBubbles: data.allowMultipleBubbles ?? true,
     streamingReply: data.streamingReply ?? null,

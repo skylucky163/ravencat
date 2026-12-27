@@ -115,6 +115,7 @@ const declineContractUrl = transpileToModuleUrl(read('src/features/chat/reply/ap
 const promptBlocksUrl = transpileToModuleUrl(read('src/features/chat/reply/application/ReplyTaskPromptBlocks.ts')
   .replace("from './AutonomousReplyContract'", `from '${declineContractUrl}'`));
 source = source
+  .replace("from '@shared/theme/themeStorage'", `from '${transpileToModuleUrl('export const loadChatSegmentationSupport = async () => false;')}'`)
   .replace("from './ReplyTaskPromptBlocks'", `from '${promptBlocksUrl}'`)
   .replace("from '../../conversation/application/DirectChatBlocking'", `from '${transpileToModuleUrl('export const getDirectChatBlock = async () => ({ userAt: null, assistantAt: null });')}'`)
   .replace("from '../../conversation/domain/DirectChatBlock'", `from '${transpileToModuleUrl(read('src/features/chat/conversation/domain/DirectChatBlock.ts'))}'`)
@@ -158,6 +159,7 @@ assert.deepEqual(
 const processTrace = trace.find((entry) => entry.kind === 'process');
 assert.equal(processTrace.repository, repository);
 assert.equal(processTrace.userMessageId, 0);
+assert.equal(processTrace.runtimeContext.supportsMultipleBubbles, false, '主动私聊在请求前固定主题的单气泡限制');
 assert.equal(processTrace.runtimeContext.triggerSource, 'raven_cat_contact');
 assert.equal(processTrace.runtimeContext.triggerReason, 'task_reminder');
 assert.equal(processTrace.runtimeContext.forceAppendUserText, true, '操作输入必须保留历史末条用户消息');

@@ -1,14 +1,9 @@
 // 模型选择 + 测试连接区块
 
 import React from 'react';
-import {
-  View,
-  Text,
-  TouchableOpacity,
-  ActivityIndicator,
-} from 'react-native';
-import { useTheme, useThemedStyles } from '@shared/theme';
-import { Button } from '@shared/ui';
+import { View } from 'react-native';
+import { useThemedStyles } from '@shared/theme';
+import { Button, ModelPickerField } from '@shared/ui';
 import { createModelSettingsStyles } from './styles';
 
 interface ModelSectionProps {
@@ -17,6 +12,9 @@ interface ModelSectionProps {
   isLoadingModels: boolean;
   testResult: 'success' | 'error' | 'param_error' | null;
   isTesting: boolean;
+  error?: string;
+  onChangeText: (value: string) => void;
+  onBlur: () => void;
   onFetchModels: () => void;
   onShowPicker: () => void;
   onTestConnection: () => void;
@@ -28,11 +26,13 @@ export default function ModelSection({
   isLoadingModels,
   testResult,
   isTesting,
+  error,
+  onChangeText,
+  onBlur,
   onFetchModels,
   onShowPicker,
   onTestConnection,
 }: ModelSectionProps) {
-  const theme = useTheme();
   const styles = useThemedStyles(createModelSettingsStyles);
 
   const getButtonText = () => {
@@ -46,50 +46,11 @@ export default function ModelSection({
 
   return (
     <View style={styles.section}>
-      <View style={styles.modelSectionHeader}>
-        <Text style={styles.sectionLabel}>模型</Text>
-        <TouchableOpacity
-          style={[styles.miniBtn, styles.miniBtnPrimary]}
-          onPress={onFetchModels}
-          disabled={isLoadingModels}
-          activeOpacity={0.7}
-        >
-          {isLoadingModels ? (
-            <ActivityIndicator size="small" color={theme.colors.brand.primary} />
-          ) : (
-            <Text style={styles.miniBtnText}>
-              {hasAvailableModels ? '重新获取' : '获取模型列表'}
-            </Text>
-          )}
-        </TouchableOpacity>
-      </View>
+      <ModelPickerField label="模型名称" value={selectedModel} placeholder="模型 ID"
+        error={error} onChangeText={onChangeText} onBlur={onBlur} loading={isLoadingModels}
+        onPress={hasAvailableModels ? onShowPicker : onFetchModels} />
 
-      {selectedModel ? (
-        <View style={[styles.modelValueBox, styles.modelValueBoxHighlight]}>
-          <Text
-            style={[styles.modelValueText, styles.modelValueTextHighlight]}
-            numberOfLines={1}
-            ellipsizeMode="middle"
-          >
-            {selectedModel}
-          </Text>
-          {hasAvailableModels && (
-            <TouchableOpacity
-              style={[styles.miniBtn, { backgroundColor: theme.colors.surface.input, alignSelf: 'center' }]}
-              onPress={onShowPicker}
-              activeOpacity={0.7}
-            >
-              <Text style={styles.miniBtnText}>切换</Text>
-            </TouchableOpacity>
-          )}
-        </View>
-      ) : (
-        <View style={[styles.modelValueBox, styles.modelValueBoxMuted]}>
-          <Text style={[styles.modelValueText, styles.modelValueTextMuted]}>未选择模型</Text>
-        </View>
-      )}
-
-      {selectedModel && (
+      {selectedModel.trim() ? (
         <Button
           title={getButtonText()}
           onPress={onTestConnection}
@@ -97,7 +58,7 @@ export default function ModelSection({
           variant={testVariant}
           style={{ width: '100%' }}
         />
-      )}
+      ) : null}
     </View>
   );
 }

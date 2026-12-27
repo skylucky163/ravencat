@@ -88,13 +88,6 @@ const MINI_PROGRAMS: MiniProgramConfig[] = [
     category: 'AI 工具',
   },
   {
-    id: 'ravenCatCompanion',
-    name: '本地伴随',
-    icon: 'chatbubble-ellipses-outline',
-    iconColor: '#5856D6',
-    category: 'AI 陪伴',
-  },
-  {
     id: 'ravenCatFloating',
     name: '悬浮交互',
     icon: 'layers-outline',
@@ -113,6 +106,13 @@ const MINI_PROGRAMS: MiniProgramConfig[] = [
     name: '表情包系统',
     icon: 'happy-outline',
     iconColor: '#FF2D55',
+    category: 'AI 陪伴',
+  },
+  {
+    id: 'ravenCatCompanion',
+    name: '日程与主动联系',
+    icon: 'chatbubble-ellipses-outline',
+    iconColor: '#5856D6',
     category: 'AI 陪伴',
   },
   {

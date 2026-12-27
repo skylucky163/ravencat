@@ -30,10 +30,11 @@ const mocks = {
   '@react-navigation/native': { useFocusEffect: callback => React.useEffect(callback,[callback]) },
   'expo-router': { useFocusEffect: callback => React.useEffect(callback,[callback]) },
   '@expo/vector-icons': {Ionicons:'Ionicons'},
+  '@react-native-async-storage/async-storage': { getItem: async () => null, setItem: async () => {} },
   'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
-  'lucide-react-native': Object.fromEntries(['Plus','Settings','Pin','PinOff','Star','History','TextSelect','ChevronRight','ChevronDown','Layers3'].map(name=>[name,name])),
-  '@shared/theme': { ThemedSurface:'ThemedSurface', useTheme: () => ({ colors: { brand: { primary: 'blue' }, text: { tertiary: 'gray',secondary:'gray' }, feedback: { error: 'red' }, border:{strong:'gray'} } }), useThemedStyles: () => ({}) },
-  '@shared/ui': { AppTextInput: 'TextInput', KeyboardAvoidingContainer: 'KeyboardAvoidingContainer', NavigationHeader: 'NavigationHeader', Toggle: 'Toggle', ConfiguredModelPicker: 'ConfiguredModelPicker', useModelManagementNavigation: () => () => {}, useBusyBackHandler() {}, showAppDialog() {} },
+  'lucide-react-native': Object.fromEntries(['Plus','Settings','Pin','PinOff','Star','History','TextSelect','ChevronRight','ChevronDown','Layers3','Check','Square'].map(name=>[name,name])),
+  '@shared/theme': { ThemedSurface:'ThemedSurface', useTheme: () => ({ colors: { brand: { primary: 'blue' }, text: { tertiary: 'gray',secondary:'gray',primary:'black' }, feedback: { error: 'red' }, border:{strong:'gray'} } }), useThemedStyles: () => ({}) },
+  '@shared/ui': { Button:'Button', ModalSheet:'ModalSheet', AppTextInput: 'TextInput', KeyboardAvoidingContainer: 'KeyboardAvoidingContainer', NavigationHeader: 'NavigationHeader', Toggle: 'Toggle', ConfiguredModelPicker: 'ConfiguredModelPicker', useModelManagementNavigation: () => () => {}, useBusyBackHandler() {}, showAppDialog() {} },
   '@features/assistants': { getAuxiliaryModelSelection: async () => ({}), requireAuxiliaryModel: async () => {}, subscribeAuxiliaryModelsChanged: () => () => {} },
   '@shared/ui/AutoSaveErrors': {AutoSaveErrors:'AutoSaveErrors'},
   '@shared/prompt': { estimateTextTokens: text => text.length },
@@ -48,6 +49,9 @@ const mocks = {
   '../application/ChatSummaryRuntime': { subscribeChatSummaryChanged: listener => {summaryPageListener=listener;return()=>{};} },
   '../application/ChatSummary': {
     getChatInterruptedTurnContext: async () => [], getChatSummaryContext: async () => ({ settings, segments, tasks: summaryTasks }),
+    getChatSummaryRewriteAvailability: async () => ({ available: true, reason: null, legacyCallSource: false }),
+    rewriteChatSummary: async () => ({ content: 'AI 重写草稿', baseToken: 'token' }),
+    saveRewrittenChatSummary: async (...args) => { writes.push(['rewrite-save', ...args]); },
     updateChatSummarySettings: async (conversationId, patch) => { writes.push(['settings',conversationId,patch]); },
     retryChatSummaryTask: async (...args) => { writes.push(['retry',...args]); await new Promise(resolve=>{finishRetry=resolve;}); },
     editChatSummary: async (...args) => { writes.push(['edit', ...args]); },
@@ -75,6 +79,7 @@ function load(relative) {
   return module.exports;
 }
 mocks['@shared/ui/useAutoSaveDraft'] = load('src/shared/ui/useAutoSaveDraft.ts');
+mocks['@shared/errors/userFacingError'] = load('src/shared/errors/userFacingError.ts');
 mocks['./Toggle'] = { default: 'Toggle', __esModule: true };
 mocks['@shared/ui'].ToggleField = load('src/shared/ui/ToggleField.tsx').default;
 const Panel = load('src/features/chat/summary/presentation/ChatSummarySettingsPanel.tsx').default;

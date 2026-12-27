@@ -13,6 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRecyclingState } from '@shopify/flash-list';
 
 import type { ChatAttachment } from '@features/chat/messages/domain';
+import { getChatImageDraftSource } from '../../../messages/application/ChatAttachmentDraftFiles';
 import {
   resolveChatImageAttachmentUris,
   type ChatAttachmentMediaReference,
@@ -57,16 +58,26 @@ export default function ImageAttachmentCard({
     return { localUri, thumbnailUri };
   }, [mediaAssetId, thumbnailMediaAssetId, localUri, thumbnailUri, unavailable]);
   const mediaKey = JSON.stringify(mediaReference);
+  // 同一附件落库时只切换引用。正式地址解析期间保留已经绘制的草稿，列表回收时同步清空。
+  const [draftUri] = useRecyclingState(
+    () => localUri && getChatImageDraftSource(localUri)?.localUri,
+    [mediaCache, attachment.id],
+  );
   const [previewVisible, setPreviewVisible] = useRecyclingState(false, [attachment.id, mediaKey]);
   const [resolution, setResolution] = useRecyclingState<ImageResolutionState>(
     () => {
       if (unavailable) return { status: 'unavailable' };
+      if (draftUri && draftUri === localUri) {
+        return { status: 'ready', uris: { previewUri: draftUri, fullSizeUri: draftUri } };
+      }
       const uris = mediaCache?.get(mediaKey);
       return uris ? { status: 'ready', uris } : { status: 'loading' };
     },
-    [mediaCache, mediaKey],
+    [mediaCache, mediaKey, draftUri],
   );
   const resolvedUris = resolution.status === 'ready' ? resolution.uris : null;
+  const previewUri = resolution.status === 'loading' && mediaAssetId && !thumbnailMediaAssetId
+    ? draftUri : resolvedUris?.previewUri;
 
   useEffect(() => {
     if (resolution.status !== 'loading') return;
@@ -75,7 +86,8 @@ export default function ImageAttachmentCard({
     void resolveChatImageAttachmentUris(mediaReference).then((uris) => {
       if (uris) mediaCache?.set(mediaKey, uris);
       if (isMounted) {
-        setResolution(uris ? { status: 'ready', uris } : { status: 'unavailable' });
+        // 图片尺寸由附件元数据决定，切换地址和占位层不需要 FlashList 重新排版。
+        setResolution(uris ? { status: 'ready', uris } : { status: 'unavailable' }, true);
       }
     });
 
@@ -113,12 +125,13 @@ export default function ImageAttachmentCard({
         }}
       >
         <Image
-          source={resolvedUris ? { uri: resolvedUris.previewUri } : undefined}
+          source={previewUri ? { uri: previewUri } : undefined}
+          fadeDuration={draftUri ? 0 : undefined}
           style={imageStyle}
           resizeMode="cover"
           resizeMethod="resize"
         />
-        {resolution.status !== 'ready' ? (
+        {!previewUri ? (
           <View style={[StyleSheet.absoluteFill, styles.placeholder]} pointerEvents="none">
             {resolution.status === 'loading' ? (
               <ActivityIndicator color={theme.colors.icon.secondary} accessibilityLabel="图片加载中" />

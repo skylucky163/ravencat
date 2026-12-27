@@ -38,4 +38,5 @@ export function configureMomentsMediaRuntime(
 export type { MomentImageAnalysisExecutor } from './application/MomentMediaRuntime';
 export { momentRepository } from './infrastructure/SQLiteMomentRepository';
 export { purgeAssistantMomentsInTransaction } from './infrastructure/AssistantMomentLifecycle';
+export { respondToMention } from './application/RespondToMention';
 export { createMomentToolForRun } from './aiTools/AICreateMomentTool';

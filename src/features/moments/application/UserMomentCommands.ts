@@ -22,7 +22,8 @@ export async function commentMomentAsUser(
   momentId: string,
   content: string,
   parentCommentId: string | null = null,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  mentionAgentIds?: readonly string[],
 ): Promise<MomentComment> {
   const [moment, profile] = await Promise.all([
     repository.getMomentForUser(momentId),
@@ -36,6 +37,7 @@ export async function commentMomentAsUser(
     authorId: SELF_USER_PROFILE_ID,
     authorNameSnapshot: profile.name,
     parentCommentId,
+    mentionAgentIds,
     content: normalizeContent(content),
   };
   throwIfAbortSignalAborted(abortSignal);

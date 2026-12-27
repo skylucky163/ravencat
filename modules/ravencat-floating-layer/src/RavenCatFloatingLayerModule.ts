@@ -83,6 +83,7 @@ export type RavenCatAIScheduleDiagnostics = {
     batteryOptimizationExempt: boolean;
   };
   companionSchedulingEnabled: boolean;
+  nextLongingReviewAtEpochMs: number | null;
   events: {
     deliveryEventId: string;
     stage: string;
@@ -221,6 +222,7 @@ declare class RavenCatFloatingLayerModule extends NativeModule {
   getAIScheduleDiagnostics(): Promise<RavenCatAIScheduleDiagnostics>;
   clearNativeDataForFactoryReset(): Promise<void>;
   setCompanionSchedulingEnabled(enabled: boolean): Promise<void>;
+  scheduleLongingReview(aiId: string | null, reviewAtEpochMs: number): Promise<void>;
   scheduleAIScheduleTrigger(
     payload: RavenCatAIScheduleTriggerRequest,
   ): Promise<RavenCatAIScheduleTriggerProjection>;
@@ -361,6 +363,10 @@ export function clearRavenCatNativeDataForFactoryReset(): Promise<void> {
 
 
 
+
+export function scheduleLongingReview(aiId: string | null, reviewAtEpochMs: number): Promise<void> {
+  return RavenCatFloatingLayer.scheduleLongingReview(aiId, reviewAtEpochMs);
+}
 
 export function scheduleAIScheduleTrigger(
   payload: RavenCatAIScheduleTriggerRequest,

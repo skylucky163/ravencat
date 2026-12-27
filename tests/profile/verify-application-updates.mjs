@@ -298,6 +298,31 @@ let notificationAccess = false;
 let installAccess = false;
 let openedNotificationSettings = 0;
 let openedInstallSettings = 0;
+let assistantCanInstall = false;
+let assistantDownloads = 0;
+let reportAssistantProgress;
+let assistantDownloadError = null;
+let assistantInstalled = false;
+let selectedProvider = 'builtin';
+let assistantEnabled = false;
+let assistantConnected = false;
+let openedObserverSettings = 0;
+let uninstallRequests = 0;
+let onAccessChange;
+let delayedAccessRead;
+let compatible = true;
+const readAssistantState = async () => delayedAccessRead ?? ({
+  provider: selectedProvider,
+  builtin: { enabled: false, connected: false },
+  assistant: {
+    installed: assistantInstalled, signatureMatch: assistantInstalled,
+    versionName: assistantInstalled ? '1.0.0' : null, versionCode: assistantInstalled ? 1 : null,
+    expectedContractVersion: 2, contractVersion: assistantInstalled ? (compatible ? 2 : 1) : null, contractCompatible: assistantInstalled && compatible,
+    accessibilityEnabled: assistantEnabled, accessibilityConnected: assistantConnected,
+  },
+  companion: { canInstall: assistantCanInstall },
+});
+let assistantInstallRequests = 0;
 let onForeground;
 const nativeComponents = Object.fromEntries(['ActivityIndicator', 'ScrollView', 'Text', 'TouchableOpacity', 'View', 'RefreshControl'].map((name) => [name, name]));
 const { default: PermissionScreen } = load('src/features/companion/presentation/CompanionSystemAccessScreen.tsx', {
@@ -310,7 +335,7 @@ const { default: PermissionScreen } = load('src/features/companion/presentation/
     useThemedStyles: () => ({}),
   },
   '@shared/ui/NavigationHeader': () => null,
-  '@shared/ui': { ToggleField: 'ToggleField' },
+  '@shared/ui': { ToggleField: 'ToggleField', ModalSheet: 'ModalSheet' },
   'react-native': { ...nativeComponents, Platform: { Version: 33 }, Linking: { openSettings: async () => {} },
     AppState: { addEventListener: (_event, listener) => { onForeground = listener; return { remove() {} }; } } },
   'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
@@ -321,17 +346,28 @@ const { default: PermissionScreen } = load('src/features/companion/presentation/
     isOverlayPermissionGranted: async () => false, openBatteryOptimizationSettings: async () => {},
     openOverlayPermissionSettings: async () => {}, requestIgnoreBatteryOptimizations: async () => {} },
   '@features/deviceControl': {
-    getAccessibilityAssistantState: async () => ({
-      provider: 'builtin',
-      builtin: { enabled: false, connected: false },
-      assistant: {
-        installed: false, signatureMatch: false, versionName: null, versionCode: null,
-        expectedContractVersion: 1, contractVersion: null, contractCompatible: false,
-        accessibilityEnabled: false, accessibilityConnected: false,
-      },
-      companion: { packageName: 'com.skylucky.kimiphone.accessibility', version: '1.0.0', downloadUrl: '', downloadAvailable: false },
-    }),
-    openDeviceObserverSettings: async () => {},
+    addAccessibilityStateChangeListener: (listener) => {
+      onAccessChange = listener;
+      return { remove() { onAccessChange = null; } };
+    },
+    async setAccessibilityProvider(provider) {
+      selectedProvider = provider;
+      return readAssistantState();
+    },
+    getAccessibilityAssistantState: readAssistantState,
+    addAssistantDownloadProgressListener: (listener) => {
+      reportAssistantProgress = listener;
+      return { remove() { reportAssistantProgress = null; } };
+    },
+    downloadAssistantApk: async () => {
+      assistantDownloads++;
+      if (assistantDownloadError) throw assistantDownloadError;
+      await pendingDownload;
+    },
+    installDownloadedAssistantApk: async () => { assistantInstallRequests++; },
+    discardAssistantDownload: async () => {},
+    openDeviceObserverSettings: async () => { openedObserverSettings++; },
+    openAssistantUninstall: async () => { uninstallRequests++; },
     getNotificationListenerAccessState: async () => ({ status: notificationAccess ? 'granted' : 'not_granted' }),
     openNotificationListenerSettings: async () => { openedNotificationSettings++; return { status: 'settings_open_dispatched', reason: null }; } },
   './CompanionSettingsShared.styles': { createStyles: () => ({}) },
@@ -349,6 +385,18 @@ const status = (label) => row(label).findAllByType('Text').at(-1).children.join(
 assert.equal(status('通知提醒'), '已开启');
 assert.equal(status('通知使用权'), '去开启', '读取通知授权与发送通知授权分别展示');
 assert.equal(status('安装未知应用'), '去开启');
+const downloadLabel = '下载无障碍助手（可选）';
+let finishAssistantDownload;
+const pendingDownload = new Promise((resolve) => { finishAssistantDownload = resolve; });
+assert.equal(row(downloadLabel).props.disabled, false, '开发版也能发起直连下载');
+await renderer.act(async () => { row(downloadLabel).props.onPress(); });
+await renderer.act(async () => { reportAssistantProgress({ receivedBytes: 50, totalBytes: 100 }); });
+assert.equal(status(downloadLabel), '下载中 50%');
+assert.equal(row(downloadLabel).props.disabled, true);
+await renderer.act(async () => { finishAssistantDownload(); });
+assert.match(status(downloadLabel), /校验通过/);
+assert.equal(openedInstallSettings, 0, '开发版校验通过不请求安装权限');
+assert.equal(reportAssistantProgress, null);
 await renderer.act(async () => { row('通知使用权').props.onPress(); row('安装未知应用').props.onPress(); });
 assert.equal(openedNotificationSettings, 1);
 assert.equal(openedInstallSettings, 1);
@@ -357,6 +405,62 @@ installAccess = true;
 await renderer.act(async () => { onForeground('active'); });
 assert.equal(status('通知使用权'), '已开启');
 assert.equal(status('安装未知应用'), '已开启', '系统授权后返回应用刷新实际状态');
+await renderer.act(async () => { row(downloadLabel).props.onPress(); });
+assert.equal(assistantDownloads, 2, '开发版校验通过后可以再次下载');
+assert.equal(assistantInstallRequests, 0, '开发版即使已有安装权限也不安装正式助手');
+assistantCanInstall = true;
+await renderer.act(async () => { onForeground('active'); });
+assert.equal(row(downloadLabel).props.disabled, false);
+assistantDownloadError = new Error('助手安装包校验值不符');
+await renderer.act(async () => { row(downloadLabel).props.onPress(); });
+assert.equal(assistantInstallRequests, 0, '校验失败不能进入安装确认页');
+assert.equal(row(downloadLabel).props.disabled, false, '下载失败后可以重新下载');
+assistantDownloadError = null;
+await renderer.act(async () => { row(downloadLabel).props.onPress(); });
+assert.equal(assistantInstallRequests, 1, '已具备安装权限时打开助手安装确认页');
+await renderer.act(async () => { onForeground('active'); });
+assert.equal(status(downloadLabel), '继续安装', '取消安装后仍能使用已校验的下载');
+await renderer.act(async () => { row(downloadLabel).props.onPress(); });
+assistantInstalled = true;
+await renderer.act(async () => { onForeground('active'); });
+assert.equal(status('无障碍助手'), '去授权', '只在系统确认助手已安装后提示授权');
+const picker = () => mounted.root.findByProps({ accessibilityHint: '选择无障碍来源' });
+await renderer.act(async () => { picker().props.onPress(); });
+assert.equal(row('使用无障碍助手').props.disabled, false, '已验证的助手可在未授权时预选');
+compatible = false;
+await renderer.act(async () => { onAccessChange(); });
+assert.equal(row('使用无障碍助手').props.disabled, true, '协议不匹配仍不能切换');
+compatible = true;
+await renderer.act(async () => { onAccessChange(); });
+await renderer.act(async () => { row('使用无障碍助手').props.onPress(); });
+assert.equal(selectedProvider, 'assistant');
+assert.ok(row('当前来源：无障碍助手'));
+assert.equal(status('无障碍助手'), '去授权');
+assistantEnabled = true;
+await renderer.act(async () => { onAccessChange(); });
+assert.ok(row('当前来源：无障碍助手'), '开关开启后仍需等待实际连接');
+let finishOldRead;
+delayedAccessRead = new Promise((resolve) => { finishOldRead = resolve; });
+await renderer.act(async () => { onAccessChange(); });
+delayedAccessRead = null;
+assistantConnected = true;
+await renderer.act(async () => { onAccessChange(); });
+assert.ok(row('当前生效：无障碍助手'), '无需切后台即可感知连接');
+assert.equal(status('无障碍助手'), '已开启');
+await renderer.act(async () => { row('无障碍助手').props.onPress(); });
+assert.equal(openedObserverSettings, 1);
+assert.equal(uninstallRequests, 0, '自动恢复不能将权限入口变成卸载');
+await renderer.act(async () => { row('卸载').props.onPress(); });
+assert.equal(uninstallRequests, 1);
+await renderer.act(async () => { finishOldRead({
+  provider: 'builtin', builtin: { enabled: false, connected: false },
+  assistant: { installed: false }, companion: { canInstall: true },
+}); });
+assert.ok(row('当前生效：无障碍助手'), '旧读取不能覆盖新连接');
+assistantEnabled = false;
+await renderer.act(async () => { onAccessChange(); });
+assert.ok(row('当前来源：无障碍助手'), '系统关停后保留选择并撤下生效标记');
 await renderer.act(async () => { mounted.unmount(); });
+assert.equal(onAccessChange, null);
 
-console.log('应用更新验证通过：版本排序、预览筛选、跳过与重启、GitHub/Gitee 来源选择、ZIP 交付与失败清理、前台提醒、安装授权和权限页返回刷新。');
+console.log('应用更新验证通过，覆盖版本筛选、来源选择、ZIP 交付与清理、前台提醒、安装授权、助手下载与安装后刷新。');

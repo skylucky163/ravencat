@@ -9,6 +9,18 @@ import java.util.zip.ZipException
 import java.util.zip.ZipFile
 
 internal object ZipEntryReader {
+  /** 仅枚举文件名，限制跨桥数据量。实际读取仍按指定条目校验长度和 CRC。 */
+  fun listFiles(archive: File, limit: Int): List<String> = ZipFile(archive).use { zip ->
+    val names = linkedSetOf<String>()
+    for (entry in zip.entries()) {
+      if (entry.isDirectory) continue
+      if (names.size >= limit) throw ArchiveFailure("ERR_ARCHIVE_LIMIT", "压缩包内文件超过 ${limit} 个")
+      ZipArchiveWriter.validateEntryPath(entry.name)
+      if (!names.add(entry.name)) throw ArchiveFailure("ERR_ARCHIVE_DUPLICATE_PATH", "压缩包内存在重复路径")
+    }
+    names.toList()
+  }
+
   fun readText(archive: File, name: String, limit: Int): String? {
     val output = ByteArrayOutputStream()
     return if (copyEntry(archive, name, limit) { output } == null) null else output.toString(Charsets.UTF_8.name())

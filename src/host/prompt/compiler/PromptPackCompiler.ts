@@ -123,7 +123,6 @@ export class PromptPackCompiler {
     const dynamicSystemPrompt = renderSystemSegment(budgetResult.blocks, 'dynamic-suffix');
     const outputRequirement = renderSystemSegment(budgetResult.blocks, 'output-requirement');
     const currentContext = [dynamicSystemPrompt, outputRequirement].filter(Boolean).join('\n\n');
-    const omitHttpDiagnosticBodies = budgetResult.blocks.some(block => block.omitFromHttpDiagnostics && block.content.trim());
     const toolInstructionsSlot = compileToolInstructionsSlot(
       budgetResult.blocks, ['stable-prefix', 'conversation-summary'],
     );
@@ -146,7 +145,6 @@ export class PromptPackCompiler {
         }] : []),
         ...(params.currentInput ? [params.currentInput] : []),
       ],
-      ...(omitHttpDiagnosticBodies ? { omitHttpDiagnosticBodies: true } : {}),
       estimatedTokenCount: budgetResult.estimatedTokenCount,
       truncationLog: budgetResult.truncationLog,
     };

@@ -121,6 +121,9 @@ const { default: ModelRoute } = load('src/app/assistants/[aiId]/model-settings.t
 const { default: ChatRoute } = load('src/app/assistants/[aiId]/chat-settings.tsx', {
   'expo-router': expo, '@features/chat': { AssistantChatSettingsScreen: 'ChatSettingsScreen' },
 });
+const { default: MenuRoute } = load('src/app/chat/[aiId]/menu.tsx', {
+  'expo-router': expo, '@features/chat': { ChatMenuRouteScreen: 'MenuScreen' },
+});
 const { default: ModelHost } = load('src/host/navigation/AssistantModelSettingsRouteContent.tsx', {
   'expo-router': expo, '@features/assistants': { AssistantModelSettingsScreen: 'ModelScreen' },
   '@features/chat': { ChatImageModelPicker: 'ImageModelPicker' },
@@ -128,10 +131,17 @@ const { default: ModelHost } = load('src/host/navigation/AssistantModelSettingsR
 await act(async () => { renderer = create(React.createElement(ModelRoute)); });
 assert.equal(renderer.root.findByType('ModelHost').props.aiId, 'a/b');
 assert.deepEqual(navigations, []);
+await act(async () => { renderer.update(React.createElement(MenuRoute)); });
+const menuPage = renderer.root.findByType('MenuScreen');
+menuPage.props.onOpenCallSettings();
+assert.equal(navigations.pop(), '/assistants/a%2Fb/call-settings', '更多菜单通话设置进入独立通话设置地址');
+menuPage.props.onOpenConversationSettings();
+assert.equal(navigations.pop(), '/assistants/a%2Fb/chat-settings');
+menuPage.props.onOpenContextSettings();
+assert.equal(navigations.pop(), '/assistants/a%2Fb/context-settings', '更多菜单上下文设置进入独立上下文地址');
 await act(async () => { renderer.update(React.createElement(ChatRoute)); });
 const chatPage = renderer.root.findByType('ChatSettingsScreen');
-chatPage.props.onOpenContextSettings();
-assert.equal(navigations.pop(), '/assistants/a%2Fb/context-settings', '对话设置打开与主页相同的上下文地址');
+assert.equal(chatPage.props.onOpenContextSettings, undefined, '对话设置不再挂载上下文入口');
 chatPage.props.onBack();
 assert.equal(navigations.pop(), 'back', '普通返回保留来源，不固定去旧菜单');
 await act(async () => { renderer.update(React.createElement(ModelHost, { aiId: 'a' })); });
@@ -196,13 +206,10 @@ await act(async () => { renderer.unmount(); });
 assert.equal(listeners.size, 0);
 
 read = deferred(); read.resolve({ id: 'canonical-a' });
-let contextOpens = 0;
 await act(async () => { renderer = create(React.createElement(ReplySettingsScreen, {
-  aiId: 'a', onBack() {}, onOpenContextSettings: () => contextOpens++,
+  aiId: 'a', onBack() {},
 })); });
 assert.equal(renderer.root.findByType('ReplySettings').props.chatBackgroundKey, 'single:canonical-a');
-renderer.root.findByType('ReplySettings').props.onOpenContextSettings();
-assert.equal(contextOpens, 1);
 await act(async () => { renderer.unmount(); });
 
 // 真实上下文表单保留四项条数，固定起点仅禁用当前单聊，取消后原值仍在。

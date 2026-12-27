@@ -31,7 +31,7 @@ interface UpdateProtocolResult {
  */
 export const definition = {
   name: 'updateProtocol',
-  description: '修改当前 AI 协议空间的一条协议。',
+  description: '改写协议空间里的一条约定。',
   parameters: {
     type: 'object',
     properties: {

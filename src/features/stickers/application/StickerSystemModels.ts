@@ -1,6 +1,7 @@
 /** Sticker System 业务级模型选择的查询与命令。 */
 
 import type {
+  StickerCapability,
   StickerModelConfigRef,
   StickerModelRequirementKind,
   StickerModelSelection,
@@ -9,19 +10,23 @@ import type {
 import {
   evaluateStickerModelConfig,
   evaluateStickerModelSelection,
+  StickerCapabilityDisabledError,
 } from '../domain/StickerSystemConfig';
 import type { StickerEmbeddingModelContext } from '../domain/StickerRepository';
-import { emitStickerAnnotationPending, emitStickerAutomaticRecognitionChanged } from './StickerAnnotationPendingSignal';
+import { emitStickerAnnotationPending, emitStickerRecognitionChanged, subscribeStickerRecognitionChanged } from './StickerAnnotationPendingSignal';
 import { getStickersRuntimeDependencies } from './StickerRuntime';
 import { emitStickerProcessingChanged } from './StickerProcessingSignal';
 import { emitStickerAnnotationChanged } from './StickerAnnotationChangedSignal';
+import { emitStickerVectorizationChanged, subscribeStickerVectorizationChanged } from './StickerEmbeddingPendingSignal';
+import { throwIfAbortSignalAborted } from '@shared/runtime/abortSignal';
 
 export async function getStickerSystemConfig(): Promise<StickerSystemConfig> {
   const runtime = getStickersRuntimeDependencies();
   const stored = await runtime.repository.getStickerSystemConfig();
   return (
     stored ?? {
-      automaticRecognitionEnabled: false,
+      recognitionEnabled: false,
+      vectorizationEnabled: false,
       recognitionModelConfigId: null,
       embeddingModelConfigId: null,
       updatedAt: runtime.now(),
@@ -29,13 +34,54 @@ export async function getStickerSystemConfig(): Promise<StickerSystemConfig> {
   );
 }
 
-/** 开关与自动 claim 的撤销在同一事务提交；手动单张请求仍保留。 */
-export async function setStickerAutomaticRecognitionEnabled(enabled: boolean): Promise<void> {
+/** 开关与在途 claim 的撤销在同一事务提交；关闭后手动单张识别同样被拒绝。 */
+export async function setStickerRecognitionEnabled(enabled: boolean): Promise<void> {
   const runtime = getStickersRuntimeDependencies();
-  await runtime.repository.setAutomaticRecognitionEnabled(enabled, runtime.now());
-  emitStickerAutomaticRecognitionChanged(enabled);
+  await runtime.repository.setRecognitionEnabled(enabled, runtime.now());
+  emitStickerRecognitionChanged(enabled);
   emitStickerAnnotationChanged();
-  emitStickerAnnotationPending();
+}
+
+/** 向量化开关只改变是否发起请求，不触碰已有向量与索引发布状态。 */
+export async function setStickerVectorizationEnabled(enabled: boolean): Promise<void> {
+  const runtime = getStickersRuntimeDependencies();
+  await runtime.repository.setVectorizationEnabled(enabled, runtime.now());
+  emitStickerVectorizationChanged(enabled);
+  emitStickerProcessingChanged();
+}
+
+/** 显式发起识图 / 向量化前的能力门禁，关闭时把提示交回调用方。 */
+export async function requireStickerCapabilityEnabled(capability: StickerCapability): Promise<StickerSystemConfig> {
+  const config = await getStickerSystemConfig();
+  const enabled = capability === 'recognition' ? config.recognitionEnabled : config.vectorizationEnabled;
+  if (!enabled) throw new StickerCapabilityDisabledError(capability);
+  return config;
+}
+
+/** AI 收藏和搜索不经过前台队列，随调用方取消或对应能力关闭而中止。 */
+export async function withStickerModelRequest<T>(
+  capability: StickerCapability,
+  caller: AbortSignal | undefined,
+  run: (signal: AbortSignal, config: StickerSystemConfig) => Promise<T>,
+): Promise<T> {
+  throwIfAbortSignalAborted(caller);
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  const subscribe = capability === 'recognition' ? subscribeStickerRecognitionChanged : subscribeStickerVectorizationChanged;
+  const unsubscribe = subscribe(enabled => { if (!enabled) cancel(); });
+  caller?.addEventListener('abort', cancel, { once: true });
+  try {
+    const config = await requireStickerCapabilityEnabled(capability);
+    throwIfAbortSignalAborted(controller.signal);
+    return await run(controller.signal, config);
+  } catch (error) {
+    throwIfAbortSignalAborted(caller);
+    if (controller.signal.aborted) throw new StickerCapabilityDisabledError(capability);
+    throw error;
+  } finally {
+    unsubscribe();
+    caller?.removeEventListener('abort', cancel);
+  }
 }
 
 /** 选择边界复用资产的类型与连接完整性规则。 */
@@ -106,7 +152,8 @@ async function saveStickerSystemConfig(
   const runtime = getStickersRuntimeDependencies();
   const current = await getStickerSystemConfig();
   const next: StickerSystemConfig = {
-    automaticRecognitionEnabled: current.automaticRecognitionEnabled,
+    recognitionEnabled: current.recognitionEnabled,
+    vectorizationEnabled: current.vectorizationEnabled,
     recognitionModelConfigId: patch.recognitionModelConfigId === undefined
       ? current.recognitionModelConfigId
       : patch.recognitionModelConfigId,
@@ -186,8 +233,8 @@ export async function resolveStickerRecognitionModel(): Promise<StickerModelConf
 }
 
 /** embedding resolver：模型必须存在、连接完整且 capabilityKind 为 embedding。 */
-export async function resolveStickerEmbeddingModel(): Promise<StickerModelConfigRef | null> {
-  const config = await getStickerSystemConfig();
+export async function resolveStickerEmbeddingModel(snapshot?: StickerSystemConfig): Promise<StickerModelConfigRef | null> {
+  const config = snapshot ?? await getStickerSystemConfig();
   if (!config.embeddingModelConfigId) return null;
   const runtime = getStickersRuntimeDependencies();
   const model = await runtime.auxiliaryModels.getModelConfigById(config.embeddingModelConfigId);

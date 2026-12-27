@@ -16,7 +16,7 @@ export const SendImageTool = {
   name: 'send_image',
   definition: {
     name: 'send_image',
-    description: '将一张图片作为真实图片消息发送到当前单聊或群聊。一次调用发送一张，可连续调用发送多张。',
+    description: '把一张图片作为真实图片消息发到当前对话里。每次发一张，想连着发几张就多调用几次。',
     parameters: {
       type: 'object',
       properties: {

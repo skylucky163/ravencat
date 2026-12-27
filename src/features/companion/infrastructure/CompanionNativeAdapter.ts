@@ -12,6 +12,7 @@ import {
   recordCompanionRunnerCompletion,
   setCompanionSchedulingEnabled,
   scheduleAIScheduleTrigger,
+  scheduleLongingReview,
 } from '../../../../modules/ravencat-floating-layer';
 
 export const companionNativeAdapter: CompanionNativePort = {
@@ -25,4 +26,5 @@ export const companionNativeAdapter: CompanionNativePort = {
   recordRunnerCompletion: recordCompanionRunnerCompletion,
   setCompanionSchedulingEnabled,
   scheduleAIScheduleTrigger,
+  scheduleLongingReview,
 };

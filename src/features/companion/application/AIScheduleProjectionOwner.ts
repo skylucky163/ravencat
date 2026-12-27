@@ -9,6 +9,7 @@ import type { CompanionStateRepository } from '../domain/CompanionRepositories';
 import type { CompanionState } from '../domain/CompanionState';
 import type {
   AIScheduleApplicationErrorCode,
+  UpdateAIScheduleCommand,
 } from './AIScheduleApplication';
 import {
   cancelAIScheduleCommand,
@@ -65,15 +66,7 @@ export interface CreateAIScheduleInput {
   sourceMessageIds?: string[];
 }
 
-export interface UpdateAIScheduleInput {
-  scheduleId: string;
-  ownerAIId: string;
-  remindAt?: string;
-  summary?: string;
-  details?: string;
-  systemCalendar?: boolean;
-  recurrence?: AIScheduleRecurrence | null;
-}
+export type UpdateAIScheduleInput = UpdateAIScheduleCommand;
 
 export type CreateAIScheduleWithProjectionOutcome =
   | { status: 'created'; schedule: AISchedule; projection: AIScheduleProjectionOutcome; calendar: AIScheduleCalendarOutcome }
@@ -104,8 +97,8 @@ export interface AIScheduleProjectionOwnerDependencies {
     CompanionNativePort,
     'scheduleAIScheduleTrigger' | 'cancelAIScheduleTrigger' | 'listAIScheduleTriggerProjections' | 'setCompanionSchedulingEnabled'
   >;
-  /** 主理身份与主动伴随开关共同决定日程能否取得执行机会。 */
-  getCurrentHostAIId(): Promise<string | null>;
+  /** 只有仍在有效身份池中的 owner 才能保留未来执行投影。 */
+  listActiveAIIds(): Promise<string[]>;
   now(): Date;
 }
 
@@ -120,10 +113,10 @@ export class AIScheduleProjectionOwner {
     });
   }
 
-  activateCompanion(ownerAIId: string): Promise<CompanionState> {
+  activateCompanion(): Promise<CompanionState> {
     return this.enqueueOperation(async () => {
       const state = await this.dependencies.companionState.update({
-        desiredEnabled: true, activationStatus: 'enabled', hostAIId: ownerAIId,
+        desiredEnabled: true, activationStatus: 'enabled',
         lastFailureCode: null, lastFailureAt: null,
       });
       await this.reconcileCurrentTruth();
@@ -133,14 +126,11 @@ export class AIScheduleProjectionOwner {
 
   /** 暂停只撤销原生投影，保留 SQLite 计划；迟到回调由 Repository 开关边界拒绝。 */
   disableCompanion(input: {
-    expectedOwnerAIId?: string; clearHostAI: boolean; failureCode: string | null;
+    failureCode: string | null;
   }): Promise<CompanionState> {
     return this.enqueueOperation(async () => {
-      const current = await this.dependencies.companionState.ensureDefault();
-      if (input.expectedOwnerAIId && current.hostAIId !== input.expectedOwnerAIId) return current;
       const state = await this.dependencies.companionState.update({
         desiredEnabled: false, activationStatus: 'disabled',
-        hostAIId: input.clearHostAI ? null : current.hostAIId,
         lastFailureCode: input.failureCode,
         lastFailureAt: input.failureCode ? this.dependencies.now().toISOString() : null,
       });
@@ -162,6 +152,13 @@ export class AIScheduleProjectionOwner {
     ownerAIId: string;
   }): Promise<CancelAIScheduleWithProjectionOutcome> {
     return this.enqueueOperation(() => this.commitAndProjectCancel(input));
+  }
+
+  /** 回复事务已将这些续轮置为终态。排在进行中的登记之后，避免复用提交前的对账快照。 */
+  cancelFollowUpProjections(scheduleIds: readonly string[]): Promise<void> {
+    return this.enqueueOperation(async () => {
+      for (const id of scheduleIds) this.reportProjectionFailure(await this.cancelProjection(id));
+    });
   }
 
   removeCalendarEvents(input: RemoveAIScheduleCalendarInput): Promise<RemoveAIScheduleCalendarEventsOutcome> {
@@ -204,6 +201,8 @@ export class AIScheduleProjectionOwner {
     completionDisposition: AIScheduleCompletionDisposition;
     failureCode?: string;
     firstVisibleAt?: string | null;
+    hadAction?: boolean;
+    countsAsSilence?: boolean;
   }): Promise<ConsumeAIScheduleWithProjectionOutcome> {
     return this.enqueueOperation(() => this.commitAndProjectConsume(input));
   }
@@ -278,6 +277,8 @@ export class AIScheduleProjectionOwner {
     completionDisposition: AIScheduleCompletionDisposition;
     failureCode?: string;
     firstVisibleAt?: string | null;
+    hadAction?: boolean;
+    countsAsSilence?: boolean;
   }): Promise<ConsumeAIScheduleWithProjectionOutcome> {
     const outcome = await consumeAIScheduleCommand(input);
     if (outcome.status === 'error') return { status: 'error', code: outcome.code, projection: null };
@@ -296,13 +297,13 @@ export class AIScheduleProjectionOwner {
   }
 
   private async reconcileCurrentTruth(): Promise<AIScheduleProjectionReconcileOutcome> {
-    let state: CompanionState;
+    let availability: Awaited<ReturnType<AIScheduleRepository['getAvailability']>>;
     let scheduled: AISchedule[];
     try {
-      state = await this.dependencies.companionState.ensureDefault();
       await this.dependencies.schedules.expireScheduled(this.dependencies.now().toISOString());
-      // 原生开关是执行镜像；同一 lane 内先同步它，再处理每条日程投影。
-      await this.dependencies.native.setCompanionSchedulingEnabled(state.desiredEnabled);
+      availability = await this.dependencies.schedules.getAvailability();
+      // 原生开关控制共用调度通道；每种日程仍按各自的业务资格投影。
+      await this.dependencies.native.setCompanionSchedulingEnabled(availability.scheduled || availability.unanswered);
       scheduled = await this.dependencies.schedules.listAllScheduled();
     } catch (error) {
       return this.finishReconcile({
@@ -313,9 +314,9 @@ export class AIScheduleProjectionOwner {
         failures: [{ scheduleId: null, operation: 'read', error }],
       });
     }
-    let currentHost: string | null;
+    let activeAIIds: Set<string>;
     try {
-      currentHost = await this.dependencies.getCurrentHostAIId();
+      activeAIIds = new Set(await this.dependencies.listActiveAIIds());
     } catch (error) {
       return this.finishReconcile({
         scheduledCount: scheduled.length,
@@ -364,9 +365,9 @@ export class AIScheduleProjectionOwner {
         });
       }
       if (!schedule || schedule.status !== 'scheduled') continue;
-      handled.add(schedule.scheduleId);
-      // authority invalidation：owner 已不再是当前主理 AI。
-      if (currentHost === null || schedule.ownerAIId !== currentHost) {
+      // 只有回收或删除导致的身份失效才终结未来安排；主理换届不影响日程。
+      if (!activeAIIds.has(schedule.ownerAIId)) {
+        handled.add(schedule.scheduleId);
         const terminalized = await this.dependencies.schedules
           .terminalizeScheduledForOwnerInvalidation({
             scheduleId: schedule.scheduleId,
@@ -383,7 +384,8 @@ export class AIScheduleProjectionOwner {
         continue;
       }
 
-      if (!state.desiredEnabled) continue;
+      if (!availability[schedule.triggerKind]) continue;
+      handled.add(schedule.scheduleId);
 
       const existing = nativeById.get(schedule.scheduleId);
       if (existing && matchesProjection(existing, schedule)) {
@@ -438,12 +440,12 @@ export class AIScheduleProjectionOwner {
     });
   }
 
-  /** Host replace / revoke 后终结旧 owner 的 scheduled schedules，保留 owner identity。 */
-  invalidateSchedulesForRevokedOwner(ownerAIId: string): Promise<void> {
-    return this.enqueueOperation(() => this.invalidateSchedulesForRevokedOwnerInLane(ownerAIId));
+  /** AI 回收或删除后终结其未来日程，保留 owner identity 与历史。 */
+  invalidateSchedulesForUnavailableOwner(ownerAIId: string): Promise<void> {
+    return this.enqueueOperation(() => this.invalidateSchedulesForUnavailableOwnerInLane(ownerAIId));
   }
 
-  private async invalidateSchedulesForRevokedOwnerInLane(ownerAIId: string): Promise<void> {
+  private async invalidateSchedulesForUnavailableOwnerInLane(ownerAIId: string): Promise<void> {
     const scheduled = await this.dependencies.schedules.listAllScheduled();
     for (const listedSchedule of scheduled) {
       const schedule = await this.dependencies.schedules.getByScheduleId(listedSchedule.scheduleId);
@@ -469,14 +471,14 @@ export class AIScheduleProjectionOwner {
       return { status: 'projection_failed', operation: 'read', error };
     }
     if (!schedule || schedule.status !== 'scheduled') return this.cancelProjection(scheduleId);
-    let state: CompanionState;
+    let availability: Awaited<ReturnType<AIScheduleRepository['getAvailability']>>;
     try {
-      state = await this.dependencies.companionState.ensureDefault();
-      await this.dependencies.native.setCompanionSchedulingEnabled(state.desiredEnabled);
+      availability = await this.dependencies.schedules.getAvailability();
+      await this.dependencies.native.setCompanionSchedulingEnabled(availability.scheduled || availability.unanswered);
     } catch (error) {
       return { status: 'projection_failed', operation: 'schedule', error };
     }
-    if (!state.desiredEnabled) return this.cancelProjection(scheduleId);
+    if (!availability[schedule.triggerKind]) return this.cancelProjection(scheduleId);
     return this.projectSchedule(schedule);
   }
 
@@ -616,13 +618,13 @@ const aiScheduleProjectionOwner = new AIScheduleProjectionOwner({
   get native() {
     return getCompanionRuntimeDependencies().native.companion;
   },
-  getCurrentHostAIId: async () => (
-    (await getCompanionRuntimeDependencies().repositories.assistants.getHostSummary())?.id ?? null
-  ),
+  listActiveAIIds: () => getCompanionRuntimeDependencies().repositories.assistants.listIds(),
   now: () => new Date(),
 });
 
-export const activateCompanionScheduling = (ownerAIId: string) => aiScheduleProjectionOwner.activateCompanion(ownerAIId);
+export const activateCompanionScheduling = () => aiScheduleProjectionOwner.activateCompanion();
+export const cancelFollowUpProjections = (scheduleIds: readonly string[]) =>
+  aiScheduleProjectionOwner.cancelFollowUpProjections(scheduleIds);
 export const disableCompanionScheduling = (input: Parameters<AIScheduleProjectionOwner['disableCompanion']>[0]) =>
   aiScheduleProjectionOwner.disableCompanion(input);
 
@@ -656,6 +658,8 @@ export function consumeAIScheduleWithProjection(input: {
   completionDisposition: AIScheduleCompletionDisposition;
   failureCode?: string;
   firstVisibleAt?: string | null;
+  hadAction?: boolean;
+  countsAsSilence?: boolean;
 }): Promise<ConsumeAIScheduleWithProjectionOutcome> {
   return aiScheduleProjectionOwner.consume(input);
 }
@@ -684,6 +688,6 @@ export function drainAndCancelAIScheduleProjectionRepair(): Promise<void> {
   return aiScheduleProjectionOwner.drainAndCancelProjectionRepair();
 }
 
-export function invalidateAISchedulesForRevokedOwner(ownerAIId: string): Promise<void> {
-  return aiScheduleProjectionOwner.invalidateSchedulesForRevokedOwner(ownerAIId);
+export function invalidateAISchedulesForUnavailableOwner(ownerAIId: string): Promise<void> {
+  return aiScheduleProjectionOwner.invalidateSchedulesForUnavailableOwner(ownerAIId);
 }

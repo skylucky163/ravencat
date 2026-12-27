@@ -1,4 +1,4 @@
-/** 使用 SQLite 持久化本地伴随唯一事实状态和迁移标记。 */
+/** 使用 SQLite 持久化全体 AI 日程的唯一开关状态。 */
 
 import { databaseCoordinator } from '@platform/persistence';
 import type {
@@ -12,6 +12,7 @@ import {
   type CompanionStateRow,
   type UpdateCompanionStateInput,
 } from '../domain/CompanionState';
+import { readScheduleAvailability, stopAllFollowUps } from './AIScheduleTimingPersistence';
 
 export class SQLiteCompanionStateRepository
   implements CompanionStateRepository {
@@ -47,29 +48,31 @@ export class SQLiteCompanionStateRepository
   async update(
     updates: UpdateCompanionStateInput
   ): Promise<CompanionState> {
-    const existing = await this.ensureDefault();
-    const next = createCompanionState({
-      ...existing,
-      ...updates,
-      updatedAt: new Date().toISOString(),
-    });
+    await this.ensureDefault();
     const db = databaseCoordinator.openTaskExecutor({ name: 'companion.state.update', feature: 'companion', priority: 'surface' });
-    await db.runAsync(
-      `UPDATE raven_cat_companion_state SET
-         desired_enabled = ?, activation_status = ?,
-         host_ai_id = ?, last_failure_code = ?, last_failure_at = ?,
-         updated_at = ? WHERE id = ?`,
-      [
-        next.desiredEnabled ? 1 : 0,
-        next.activationStatus,
-        next.hostAIId,
-        next.lastFailureCode,
-        next.lastFailureAt,
-        next.updatedAt,
-        next.id,
-      ]
-    );
-    return next;
+    return db.withExclusiveTransactionAsync(async tx => {
+      const row = await tx.getFirstAsync<CompanionStateRow>('SELECT * FROM raven_cat_companion_state WHERE id=?', [COMPANION_STATE_ID]);
+      const existing = createCompanionStateFromRow(row)!;
+      const next = createCompanionState({ ...existing, ...updates, updatedAt: new Date().toISOString() });
+      await tx.runAsync(
+        `UPDATE raven_cat_companion_state SET
+           desired_enabled = ?, activation_status = ?,
+           last_failure_code = ?, last_failure_at = ?,
+           updated_at = ? WHERE id = ?`,
+        [
+          next.desiredEnabled ? 1 : 0,
+          next.activationStatus,
+          next.lastFailureCode,
+          next.lastFailureAt,
+          next.updatedAt,
+          next.id,
+        ],
+      );
+      if (existing.desiredEnabled && !next.desiredEnabled && !(await readScheduleAvailability(tx)).longing) {
+        await stopAllFollowUps(tx, next.updatedAt);
+      }
+      return next;
+    });
   }
 
 }
@@ -79,7 +82,7 @@ function toStateValues(state: CompanionState): (string | number | null)[] {
     state.id,
     state.desiredEnabled ? 1 : 0,
     state.activationStatus,
-    state.hostAIId,
+    null,
     state.lastFailureCode,
     state.lastFailureAt,
     state.createdAt,

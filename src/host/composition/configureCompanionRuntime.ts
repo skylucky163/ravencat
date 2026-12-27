@@ -1,7 +1,9 @@
 /** 组装 Companion 的仓储、聊天投递与 Android 原生运行时能力。 */
 
-import { aiAssistantRepository } from '@features/assistants';
-import { momentRepository } from '@features/moments';
+import { subscribeMailChanged } from '@features/mail';
+import { momentRepository, subscribeUserMomentPublished } from '@features/moments';
+import { longingSignals } from './longingSignals';
+import { aiAssistantRepository, subscribeAssistantLifecycleChanged, subscribeAIAssistantUpdated } from '@features/assistants';
 import { protocolRepository } from '@features/protocol/composition';
 import { userProfileRepository } from '@features/profile';
 import { ledgerRepository } from '@features/wallet';
@@ -15,6 +17,8 @@ import {
   companionStateRepository,
   aiScheduleRepository,
   proactiveLifeReadRepository,
+  longingRepository,
+  requestLongingReview,
   companionNativeAdapter,
 } from '@features/companion/composition';
 import {
@@ -25,6 +29,8 @@ import {
   runChatVisibleAgent,
   listChatAgentActivityEvidence,
   listChatTurnStates,
+  isChatReplyRunCurrentInTransaction,
+  subscribeDirectChatBlockChanged,
 } from '@features/chat';
 import {
   deletePersistedChatAttachment,
@@ -32,7 +38,6 @@ import {
   persistChatImageAttachment,
   sendUserMessageInternal,
 } from '@features/chat/composition';
-import { initDatabase } from '@platform/persistence';
 import {
   getNotificationDiagnostics,
   requestNotificationPermission,
@@ -48,7 +53,7 @@ import {
   resolveAllowedToolNames,
   resolveMcpExposure,
 } from './agent';
-import { completePendingBackupRestore } from './completePendingBackupRestore';
+import { ensureHostDatabaseReady } from './ensureHostDatabaseReady';
 import { prepareHostModelRun } from '../runtime/HostModelRunPreparation';
 import { getConversationTurnCoordinator } from '../runtime/ConversationTurnCoordinator';
 
@@ -61,10 +66,13 @@ export function configureCompanionRuntime(): void {
   configured = true;
 
   configureCompanionRuntimeDependencies({
+    longing: longingSignals,
     chat: {
+      isRunCurrentInTransaction: isChatReplyRunCurrentInTransaction,
       runInConversation: (sessionId, runId, priority, execute, signal) =>
         getConversationTurnCoordinator().runAutonomousFromHost(sessionId, runId, priority, execute, signal),
       listTurnStates: listChatTurnStates,
+      listActivityActions: ids => messageRepository.listActivityActions(ids),
       listAgentActivityEvidence: listChatAgentActivityEvidence,
       getCanonicalConversation: getCanonicalChatConversation,
       resolveCanonicalConversation,
@@ -131,6 +139,7 @@ export function configureCompanionRuntime(): void {
       companionState: companionStateRepository,
       aiSchedules: aiScheduleRepository,
       proactiveLife: proactiveLifeReadRepository,
+      longing: longingRepository,
     },
     chatDelivery: {
       persistImageAttachment: persistChatImageAttachment,
@@ -154,11 +163,14 @@ export function configureCompanionRuntime(): void {
     },
     generateAIScheduleId: () => `ai-schedule-${createRandomUUID()}`,
     generateAutonomousRunId: () => `raven-cat-run-${createRandomUUID()}`,
-    initializeDatabase: async () => {
-      await completePendingBackupRestore();
-      await initDatabase();
-    },
+    initializeDatabase: ensureHostDatabaseReady,
   });
+
+  subscribeUserMomentPublished(requestLongingReview);
+  subscribeMailChanged(requestLongingReview);
+  subscribeAssistantLifecycleChanged(requestLongingReview);
+  subscribeAIAssistantUpdated(requestLongingReview);
+  subscribeDirectChatBlockChanged(requestLongingReview);
 
   // execution host 超时收口时请求取消当前 autonomous run：
   // 没有这条链路，宿主释放后 Headless JS 仍可能继续无 owner 裸跑。

@@ -1,5 +1,6 @@
 /** 常驻应用宿主分发与请求资源归还；不检查源码形状或内部 helper。 */
 import assert from 'node:assert/strict';
+import { mock } from 'node:test';
 import { loadTypeScriptModule } from '../helpers/load-typescript-module.mjs';
 
 const completed = [];
@@ -21,29 +22,37 @@ const owner = loadTypeScriptModule('src/host/runtime/ApplicationExecutionHost.ts
   },
   '@features/companion': { runCompanionWake: invoke('companion') },
   '@features/companion/composition': { executeFloatingMessage: invoke('floating') },
+  '@features/media/composition': { executeUserImageGeneration: (jobId, signal) => handler('image_generation', jobId, { signal }) },
   './ExecuteConversationTurns': { executeConversationTurns: invoke('conversation') },
   './ExecuteHostRelationshipReply': { executeHostRelationshipReply: invoke('relationship') },
+  './ExecuteDirectBlockReaction': { executeDirectBlockReaction: invoke('direct_block') },
+  './ExecuteMomentMention': { executeMomentMentionFromHost: invoke('moment_mention') },
   './ExecuteMailReply': { executeMailReplyFromHost: invoke('mail') },
   './ExecuteTogetherListeningDecline': { executeTogetherListeningDecline: invoke('together_decline') },
   './ExecuteCall': { executeCall: invoke('call') },
   '../notifications/CallNotificationAction': { executeCallNotificationAction: invoke('call_action') },
   '../notifications/TogetherListeningNotificationAction': { executeTogetherListeningNotificationAction: invoke('together_action') },
 });
-const kinds = ['conversation', 'relationship', 'companion', 'floating', 'call', 'call_action', 'together_action', 'together_decline', 'mail'];
+const kinds = ['conversation', 'relationship', 'companion', 'floating', 'call', 'call_action', 'together_action', 'together_decline', 'direct_block', 'mail', 'moment_mention'];
 for (const kind of kinds) {
   await owner.executeApplicationRequest({ id: kind, kind, data: { identity: kind }, remainingMs: 60_000 });
   assert.equal(received.at(-1).kind, kind);
   assert.deepEqual(received.at(-1).data, { identity: kind });
 }
 assert.equal(completed.length, kinds.length);
+const longing = { triggerKind: 'longing', ownerAIId: 'ai-1', source: 'work-manager' };
+await owner.executeApplicationRequest({ id: 'longing', kind: 'companion', data: longing, remainingMs: 60_000 });
+assert.equal(received.at(-1).kind, 'companion');
+assert.deepEqual(received.at(-1).data, longing);
+assert.equal(completed.at(-1), 'longing');
 let release;
 handler = async (_kind, _data, execution) => {
   assert.equal(execution.signal.aborted, false);
   await new Promise(resolve => { release = resolve; });
 };
-const running = owner.executeApplicationRequest({ id: 'waiting', kind: 'mail', data: {}, remainingMs: 60_000 });
+const running = owner.executeApplicationRequest({ id: 'waiting', kind: 'image_generation', data: { jobId: 'image' }, remainingMs: 60_000 });
 await Promise.resolve();
-assert.equal(completed.includes('waiting'), false, '模型尚未结束时请求仍由常驻宿主持有');
+assert.equal(completed.includes('waiting'), false, '图片处理尚未结束时请求仍由常驻宿主持有');
 release(); await running;
 assert.equal(completed.at(-1), 'waiting');
 handler = async (_kind, _data, execution) => {
@@ -58,7 +67,7 @@ handler = async (_kind, _data, execution) => {
   await new Promise(resolve => execution.signal.addEventListener('abort', resolve, { once: true }));
   assert.equal(execution.signal.aborted, true, '剩余预算耗尽必须传递业务取消');
 };
-await owner.executeApplicationRequest({ id: 'deadline', kind: 'conversation', data: {}, remainingMs: 10 });
+await owner.executeApplicationRequest({ id: 'deadline', kind: 'image_generation', data: { jobId: 'image' }, remainingMs: 10 });
 assert.equal(completed.at(-1), 'deadline');
 handler = async (kind, data, context) => { received.push({ kind, data, context }); };
 owner.configureApplicationExecutionHost();
@@ -70,6 +79,41 @@ let currentHost = activity.hostAiId;
 let group = false;
 const dispatched = [];
 const sharedTurns = [];
+{
+  const calls = [];
+  const { executeDirectBlockReaction } = loadTypeScriptModule('src/host/runtime/ExecuteDirectBlockReaction.ts', {
+    '@features/assistants': { getAIAssistantById: async id => ({ id, systemPrompt: '原单聊人设' }) },
+    '@features/chat': { getCanonicalChatConversation: async () => ({ id: 'original' }) },
+    '@features/chat/composition': {
+      ...loadTypeScriptModule('src/features/chat/reply/domain/ConversationTurn.ts'),
+      executeOptionalApplicationChatTurn: async input => calls.push(input),
+    },
+    '../composition/ensureHostDatabaseReady': { ensureHostDatabaseReady: async () => {} },
+    './ConversationTurnCoordinator': {
+      toHostChatReplyConfig: async assistant => assistant,
+      getConversationTurnCoordinator: () => ({ runAutonomousFromHost: (sessionId, runId, _priority, run, signal) =>
+        run({ run: { sessionId, runId }, signal }) }),
+    },
+  });
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const abort = new AbortController();
+  const request = () => executeDirectBlockReaction({ assistantId: 'ai', messageId: 18 },
+    { signal: abort.signal, executionDeadlineAt: performance.now() + 60_000 });
+  const work = request();
+  mock.timers.tick(1999);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 0);
+  mock.timers.tick(1);
+  await work;
+  assert.equal(calls[0].run.sessionId, 'original');
+  assert.equal(calls[0].aiConfig.systemPrompt, '原单聊人设');
+  assert.equal(calls[0].entityId, '18');
+  const expired = request();
+  abort.abort();
+  await expired;
+  assert.equal(calls.length, 1);
+  mock.timers.reset();
+}
 let appointmentListener;
 const authSnapshot = {};
 let authorizedAtCommit = true;

@@ -82,7 +82,7 @@ const AI_SCHEDULE_TIMING_COLUMNS = [
   "trigger_kind TEXT NOT NULL DEFAULT 'scheduled' CHECK (trigger_kind IN ('scheduled','unanswered'))",
   'conversation_id TEXT',
   'reply_revision INTEGER',
-  'next_follow_up_minutes INTEGER CHECK (next_follow_up_minutes IS NULL OR next_follow_up_minutes BETWEEN 2 AND 43200)',
+  'longing_follow_up INTEGER NOT NULL DEFAULT 0 CHECK (longing_follow_up IN (0,1))',
 ];
 
 /** 等待事实只保存回复代次和消息依据；实际唤醒仍是唯一日程表中的一行。 */
@@ -90,7 +90,8 @@ export const RAVEN_CAT_AI_SCHEDULE_WAIT_SCHEMA = `
   CREATE TABLE IF NOT EXISTS raven_cat_ai_schedule_wait (
     conversation_id TEXT PRIMARY KEY,
     revision INTEGER NOT NULL DEFAULT 0,
-    active_run_id TEXT
+    active_run_id TEXT,
+    silent_streak INTEGER NOT NULL DEFAULT 0 CHECK (silent_streak >= 0)
   );
   CREATE TABLE IF NOT EXISTS raven_cat_ai_schedule_unanswered (
     schedule_id TEXT PRIMARY KEY REFERENCES raven_cat_ai_schedules(schedule_id) ON DELETE CASCADE,
@@ -108,6 +109,42 @@ export async function migrateAIScheduleTiming(db: RavenCatCompanionMigrationExec
   }
   await addColumnIfMissing(db, 'raven_cat_contact_settings', 'follow_up_enabled', 'INTEGER NOT NULL DEFAULT 0 CHECK (follow_up_enabled IN (0,1))');
   await addColumnIfMissing(db, 'raven_cat_contact_settings', 'follow_up_interval_minutes', 'INTEGER NOT NULL DEFAULT 10 CHECK (follow_up_interval_minutes BETWEEN 2 AND 43200)');
+}
+
+/** 197：思念改为自由自然积满时间，续轮增加连续沉默上限与持久计数。 */
+export async function migrateCompanionNaturalTimeAndSilence(db: RavenCatCompanionMigrationExecutor): Promise<void> {
+  const columns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info('raven_cat_longing_settings')`);
+  const names = new Set(columns.map((column) => column.name));
+  if (!names.has('natural_minutes')) {
+    const tempoExpression = names.has('tempo')
+      ? `CASE tempo WHEN 'fast' THEN 720 WHEN 'normal' THEN 1440 WHEN 'slow' THEN 1440 ELSE 1440 END`
+      : '1440';
+    await db.execAsync(`
+      DROP TABLE IF EXISTS raven_cat_longing_settings_new;
+      CREATE TABLE raven_cat_longing_settings_new (
+        id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0,
+        natural_minutes INTEGER NOT NULL DEFAULT 1440 CHECK(natural_minutes BETWEEN 5 AND 1440)
+      );
+      INSERT OR IGNORE INTO raven_cat_longing_settings_new(id,enabled,natural_minutes)
+        SELECT id, enabled, ${tempoExpression} FROM raven_cat_longing_settings;
+      DROP TABLE raven_cat_longing_settings;
+      ALTER TABLE raven_cat_longing_settings_new RENAME TO raven_cat_longing_settings;
+      INSERT OR IGNORE INTO raven_cat_longing_settings(id,enabled,natural_minutes) VALUES(1,0,1440);
+    `);
+  }
+  // 旧个人档位迁入 preferences.naturalMinutes；null 表示继续跟随全局默认，其余偏好与历史原样保留。
+  await db.execAsync(`
+    UPDATE raven_cat_longing_profiles
+    SET preferences = json_set(json_remove(preferences,'$.tempo'),'$.naturalMinutes',
+      CASE json_extract(preferences,'$.tempo')
+        WHEN 'fast' THEN 720 WHEN 'normal' THEN 1440 WHEN 'slow' THEN 1440 ELSE NULL END)
+    WHERE json_valid(preferences)
+      AND json_type(preferences,'$.tempo') IS NOT NULL
+      AND json_type(preferences,'$.naturalMinutes') IS NULL;
+  `);
+  await addColumnIfMissing(db, 'raven_cat_longing_profiles', 'last_action_at', 'INTEGER NOT NULL DEFAULT 0');
+  await addColumnIfMissing(db, 'raven_cat_contact_settings', 'follow_up_max_silent_count', 'INTEGER NOT NULL DEFAULT 3 CHECK (follow_up_max_silent_count BETWEEN 1 AND 20)');
+  await addColumnIfMissing(db, 'raven_cat_ai_schedule_wait', 'silent_streak', 'INTEGER NOT NULL DEFAULT 0 CHECK (silent_streak >= 0)');
 }
 
 export const RAVEN_CAT_AI_SCHEDULES_SCHEMA = buildRavenCatAISchedulesSchema(
@@ -264,7 +301,7 @@ export async function migrateRavenCatAISchedulesCompletionDisposition(
 }
 
 /**
- * 退役 CompanionState 的旧 wake 单值列。旧值没有稳定 identity，禁止迁入 Self Wake。
+ * 旧版单值唤醒时间缺少稳定的日程标识，移除旧列时不据此创建 AI 日程。
  */
 export async function migrateRavenCatCompanionStateWakeColumns(
   db: RavenCatCompanionMigrationExecutor,

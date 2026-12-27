@@ -1,7 +1,7 @@
 /** 提示词详情使用真实 Stack 页面；Feature 只传业务页面和标识。 */
 import { useEffect, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
-import { Redirect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { listPromptAssistantOptions, PromptCenterScreen, type PromptAssistantOption, type PromptCenterPage } from '@features/prompting';
 import useRetainedRouteRefreshRevision from './useRetainedRouteRefreshRevision';
 
@@ -31,8 +31,8 @@ export default function PromptCenterRouteContent({ page }: { page: PromptCenterP
       case 'otherRules': router.push({ pathname: '/prompt-center/other-rules', params }); break;
       case 'other': router.push({ pathname: '/prompt-center/other', params }); break;
       case 'registry': router.push('/prompt-center/registry' as Href); break;
+      case 'social': router.push({ pathname: '/prompt-center/social', params }); break;
       case 'editor': router.push({ pathname: '/prompt-center/rules/[definitionId]', params: { ...params, definitionId: target.definitionId } }); break;
-      case 'persona': router.push({ pathname: '/prompt-center/persona', params }); break;
       case 'custom': router.push({ pathname: '/prompt-center/custom', params }); break;
       case 'userEditor':
         if (target.promptId) router.push({ pathname: '/prompt-center/custom/[promptId]', params: { ...params, promptId: target.promptId } });
@@ -43,7 +43,6 @@ export default function PromptCenterRouteContent({ page }: { page: PromptCenterP
     }
   };
 
-  if (page.kind === 'persona' && !assistantId) return <Redirect href="/prompt-center" />;
   if (page.kind === 'overview' && !loadError && (!assistants || (!assistantId && defaultAssistant))) return <ActivityIndicator />;
 
   const pageId = page.kind === 'editor' ? page.definitionId : page.kind === 'userEditor' ? page.promptId : page.kind === 'package' ? page.id : page.kind;
@@ -55,5 +54,6 @@ export default function PromptCenterRouteContent({ page }: { page: PromptCenterP
     onOpenMcp={() => router.push('/mcp-tools')}
     onOpenWebSearch={() => router.push('/web-search' as Href)}
     onOpenUserProfile={() => router.push('/profile')}
+    onOpenAssistantProfile={() => { if (assistantId) router.push(`/assistants/${encodeURIComponent(assistantId)}/edit` as Href); }}
     onOpenProtocols={(aiId) => router.push({ pathname: '/chat/[aiId]/protocol', params: { aiId } })} />;
 }

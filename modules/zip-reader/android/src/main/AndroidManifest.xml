@@ -1,1 +1,14 @@
-<manifest />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- 分享暂存只经 FileProvider 以本次只读授权交给系统选择器目标，不暴露给其他应用 -->
+    <provider
+      android:name="expo.modules.zipreader.ArchiveShareProvider"
+      android:authorities="${applicationId}.archivetransfer"
+      android:exported="false"
+      android:grantUriPermissions="true">
+      <meta-data
+        android:name="android.support.FILE_PROVIDER_PATHS"
+        android:resource="@xml/zip_reader_share_paths" />
+    </provider>
+  </application>
+</manifest>

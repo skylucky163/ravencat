@@ -53,6 +53,13 @@ export async function replaceRegeneratedReplyInTransaction(
     await transaction.runAsync('DELETE FROM chat_timeline_run_anchors WHERE session_id = ? AND turn_run_id = ?',
       [sessionId, sourceRunId]);
   }
+  // 新替换版本已经生效，同一原输入上更早失败/取消尝试留下的未绑定过程不再过期展示。
+  await transaction.runAsync(`DELETE FROM chat_turn_display_items WHERE message_id IS NULL AND run_id IN (
+    SELECT prior.run_id FROM conversation_turn_runs prior
+    JOIN conversation_turn_runs current ON current.run_id = ? AND current.session_id = prior.session_id
+      AND current.input_high_watermark = prior.input_high_watermark
+    WHERE prior.kind = 'regenerate' AND prior.run_id <> ? AND prior.status IN ('failed', 'cancelled', 'superseded'))`,
+  [runId, runId]);
   return { setId, mediaAssetCandidates, timelineAnchor: timelineAnchor ?? undefined };
 }
 
@@ -82,6 +89,7 @@ export async function finalizeInterruptedTurnMessagesInTransaction(
        AND EXISTS (SELECT 1 FROM chat_turn_display_items i WHERE i.run_id = p.run_id
          AND (json_extract(i.shown_json, '$.kind') = 'assistant'
            OR json_extract(json_extract(i.shown_json, '$.metadataJson'), '$.blockedScheduleMessage') = 1)
+         AND json_extract(json_extract(i.shown_json, '$.metadataJson'), '$.kind') IS NOT 'voice'
          AND length(trim(json_extract(i.shown_json, '$.text'))) > 0)
        AND EXISTS (SELECT 1 FROM chat_turn_display_items i WHERE i.run_id = p.run_id AND i.shown_json IS NOT NULL
          AND (i.message_id IS NULL OR json_extract(i.shown_json, '$.text') <> json_extract(i.snapshot_json, '$.text')))

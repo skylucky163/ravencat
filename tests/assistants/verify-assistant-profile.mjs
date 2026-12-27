@@ -1,4 +1,4 @@
-/** 个人主页真实展示、编辑、资料事件与路由离开行为。 */
+/** 个人主页、资料列表与逐字段编辑、自动保存、人设生成与路由行为。 */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import React from 'react';
@@ -23,26 +23,111 @@ const editor = load('src/shared/ui/AutoSaveDraftEditor.ts');
 const react = { ...React, default: React };
 const native = { ActivityIndicator: 'ActivityIndicator', Image: 'Image', ImageBackground: 'ImageBackground', Pressable: 'Pressable', ScrollView: 'ScrollView', Text: 'Text', View: 'View',
   TouchableOpacity: 'TouchableOpacity', StyleSheet: { create: styles => styles, absoluteFillObject: {} },
-  Keyboard: { dismiss() {} }, AppState: { addEventListener: () => ({ remove() {} }) } };
+  Keyboard: { dismiss() {} }, AppState: { addEventListener: () => ({ remove() {} }) }, BackHandler: { addEventListener: () => ({ remove() {} }) } };
 const autoSave = load('src/shared/ui/useAutoSaveDraft.ts', {
   react, 'react-native': native, 'expo-router': {}, './AutoSaveDraftEditor': editor,
 });
 const draft = load('src/features/assistants/presentation/profile/assistantProfileDraft.ts');
-assert.deepEqual(draft.parseAssistantProfileDraft({ nickname: '  老公  ' }, ['nickname']).patch, { nickname: '老公' });
-assert.deepEqual(draft.parseAssistantProfileDraft({ nickname: '   ' }, ['nickname']).patch, { nickname: null });
-assert.ok(draft.parseAssistantProfileDraft({ nickname: 'a\nb' }, ['nickname']).errors.nickname);
-assert.ok(draft.parseAssistantProfileDraft({ nickname: '长'.repeat(21) }, ['nickname']).errors.nickname);
-assert.deepEqual(draft.parseAssistantProfileDraft({ nickname: '🐈'.repeat(20) }, ['nickname']).patch, { nickname: '🐈'.repeat(20) });
-const listeners = new Set();
-let profile = { id: 'ai', agentId: 'agent-ai', name: '公开名称', nickname: '我的昵称', avatar: null, profileCoverMediaAssetId: null, systemPrompt: '原始人设\n保留排版' };
+const parse = (field, value) => draft.parseAssistantProfileFieldDraft(field, { value }, ['value']);
+assert.deepEqual(parse('name', '  新名称  ').patch, { name: '新名称' });
+assert.ok(parse('name', '   ').errors.value);
+assert.ok(parse('name', '名'.repeat(21)).errors.value);
+assert.ok(parse('name', '行\n第二行').errors.value);
+assert.deepEqual(parse('name', '🐈'.repeat(20)).patch, { name: '🐈'.repeat(20) });
+assert.deepEqual(parse('nickname', '  老公  ').patch, { nickname: '老公' });
+assert.deepEqual(parse('nickname', '   ').patch, { nickname: null });
+assert.ok(parse('nickname', 'a\nb').errors.value);
+assert.ok(parse('nickname', '长'.repeat(21)).errors.value);
+assert.deepEqual(parse('gender', ' 霸王龙 ').patch, { gender: '霸王龙' });
+assert.deepEqual(parse('age', '0').patch, { age: 0 });
+assert.deepEqual(parse('age', '3000').patch, { age: 3000 });
+assert.deepEqual(parse('age', '   ').patch, { age: null });
+for (const value of ['外星人', '-1', '18.5', '18岁', '1e2', '9007199254740992']) {
+  assert.ok(parse('age', value).errors.value, `拒绝无效年龄：${value}`);
+}
+const longOther = '\n第一段完整正文。\n' + '保留换行与正文。'.repeat(2000) + '\n最后一行不能丢。\n';
+assert.deepEqual(parse('other', longOther).patch, { systemPrompt: longOther });
+assert.equal(parse('other', longOther).accepted.length, 1);
+assert.deepEqual(parse('other', '   ').patch, { systemPrompt: '   ' });
+assert.deepEqual(parse('signature', '  保持好奇  ').patch, { signature: '保持好奇' });
+assert.deepEqual(parse('signature', '   ').patch, { signature: '' });
+assert.deepEqual(draft.parseAssistantProfileFieldDraft('gender', { value: '女' }, []), { patch: {}, accepted: [], errors: {} });
+assert.ok(draft.isAssistantProfileField('age'));
+assert.ok(!draft.isAssistantProfileField('avatar'));
+assert.deepEqual(draft.ASSISTANT_PROFILE_FIELDS, ['name', 'nickname', 'gender', 'age', 'other', 'signature']);
+
+// 人设生成：只拼接已填写字段，空项整行省略，不发送本机头像 URI，也不截断“其他”。
+const { formatAssistantPersona } = load('src/shared/prompt/assistantPersona.ts');
+const persona = formatAssistantPersona({
+  name: '公开名称', gender: '女', age: 0, signature: '保持好奇', systemPrompt: longOther, avatar: 'file:///local/avatar.jpg',
+});
+for (const expected of ['- 名称：公开名称', '- 性别：女', '- 年龄：0', '- 签名：保持好奇', '- 其他：\n' + longOther]) {
+  assert.ok(persona.includes(expected), `人设包含完整已填写资料：${expected.slice(0, 20)}`);
+}
+assert.ok(!persona.includes('file:///local/avatar.jpg'), '本机头像 URI 不进入模型人设');
+const emptyPersona = formatAssistantPersona({ name: '公开名称', gender: '  ', age: null, signature: ' \n ', systemPrompt: '  \n ' });
+assert.equal(emptyPersona, '【AI 资料】\n- 名称：公开名称');
+for (const label of ['性别：', '年龄：', '签名：', '其他：']) assert.ok(!emptyPersona.includes(label), `空项整行省略：${label}`);
+
+const promptBuiltIn = load('src/host/prompt/PromptBuiltInContent.ts');
+const factoryModule = load('src/host/prompt/PromptPackBlockFactory.ts', {
+  '@shared': { DEFAULT_SELF_NAME: '用户' },
+  '@features/memory': { recallPassiveMemory: async () => [] },
+  '@features/assistants': {
+    agentRegistryService: { getSummary: async () => ({ entries: [], text: '' }) },
+    getAssistantNicknamePromptContext: async () => ({ content: '' }),
+    getHostAICooldownStatus: async () => ({ appointment: { isInCooldown: false } }),
+  },
+  '@features/moments': { loadSocialInboxSummary: async () => ({ totalUnreadCount: 0, summary: '' }), formatSocialInboxSummary: () => '' },
+  '@shared/prompt': { formatAssistantPersona },
+  './PromptBuiltInContent': promptBuiltIn,
+});
+const factory = new factoryModule.PromptPackBlockFactory();
+const personaBlock = factory.createPersonaBlock({
+  id: 'ai', name: '公开名称', gender: '女', age: 0, signature: '保持好奇', systemPrompt: longOther,
+});
+assert.equal(personaBlock.status, 'ready');
+assert.equal(personaBlock.truncatable, false, '长人设不做应用侧截断');
+assert.ok(personaBlock.content.includes(longOther));
+const omittedPersonaBlock = factory.createPersonaBlock({
+  id: 'ai', name: '公开名称', gender: '  ', age: null, signature: '', systemPrompt: '   \n',
+});
+for (const label of ['性别：', '年龄：', '签名：', '其他：']) assert.ok(!omittedPersonaBlock.content.includes(label));
+
+// 真实 Prompt Pack：空项不出现在编译后的稳定前缀。
+const tokenEstimator = { ...load('src/shared/prompt/estimateTextTokens.ts'), ...load('src/shared/prompt/messageTimestamp.ts') };
+const tokenBudget = load('src/host/prompt/tokenBudget.ts', { '@shared/prompt': tokenEstimator });
+const blockMetadata = load('src/host/prompt/compiler/promptBlockMetadata.ts');
+const { PromptPackCompiler } = load('src/host/prompt/compiler/PromptPackCompiler.ts', {
+  '@shared/prompt': { CHAT_PROMPT_READING_FLOW: load('src/shared/prompt/readingFlow.ts').CHAT_PROMPT_READING_FLOW, ...tokenEstimator },
+  '../tokenBudget': tokenBudget, './promptBlockMetadata': blockMetadata,
+});
+const { getSystemPromptPreset } = load('src/host/prompt/compiler/systemPromptPresets.ts');
+const basePreset = getSystemPromptPreset('chat.private_reply');
+const personaOnlyPreset = { ...basePreset, items: [{ definitionId: 'persona.assistant', slot: 'persona', sortOrder: 30, enabled: true, required: false, protection: 'editable' }] };
+const compiledEmpty = new PromptPackCompiler().compile({
+  scenario: 'chat.private_reply', blocks: [omittedPersonaBlock], recentMessages: [], currentInput: null, preset: personaOnlyPreset,
+});
+assert.equal(compiledEmpty.systemPrompt, omittedPersonaBlock.content, '真实 Prompt Pack 只包含名称，空资料逐行省略');
+assert.ok(!/性别：|年龄：|签名：|其他：/.test(compiledEmpty.systemPrompt));
+const compiledFull = new PromptPackCompiler().compile({
+  scenario: 'chat.private_reply', blocks: [personaBlock], recentMessages: [], currentInput: null, preset: personaOnlyPreset,
+});
+assert.ok(compiledFull.systemPrompt.includes('性别：女') && compiledFull.systemPrompt.includes('年龄：0') && compiledFull.systemPrompt.includes('签名：保持好奇'));
+assert.ok(compiledFull.systemPrompt.includes('保留换行与正文。'.repeat(2000)), '长正文完整进入真实 Prompt Pack');
+
+let profile = { id: 'ai', agentId: 'agent-ai', name: '公开名称', nickname: '我的昵称', avatar: null, avatarMediaAssetId: null,
+  profileCoverMediaAssetId: null, gender: '女', age: 0, signature: '保持好奇', systemPrompt: '原始人设\n保留排版' };
 const writes = [];
 let failSave = false;
 let failRead = false;
-let resolveRead;
+let holdRead = false;
+let resolveReadCallback = null;
+const listeners = new Set();
 const commands = {
   getAIAssistantById: async () => {
     if (failRead) throw new Error('读取失败');
-    return resolveRead ? new Promise(resolve => { resolveRead = resolve; }) : profile;
+    return holdRead ? new Promise(resolve => { resolveReadCallback = resolve; }) : profile;
   },
   subscribeAIAssistantUpdated: listener => { listeners.add(listener); return () => listeners.delete(listener); },
   subscribeAssistantLifecycleChanged: () => () => {},
@@ -54,21 +139,43 @@ const commands = {
     for (const listener of listeners) listener(profile);
     return true;
   },
+  updateAIAssistantAvatarFromDraft: async () => profile,
 };
-const { default: useProfile } = load('src/features/assistants/presentation/profile/useAssistantProfile.ts', {
-  react, '@shared/ui': {}, '@shared/ui/useAutoSaveDraft': autoSave, './assistantProfileDraft': draft,
-  '../../AIAssistantManagement': commands,
-  '@platform/device/DeviceMediaService': { PERSISTENT_IMAGE_CATEGORY: { aiAvatar: 'avatar' },
-    usePersistentAvatarDraft: ({ committedUri }) => ({ avatarUri: committedUri, isPickingAvatar: false, isCommittingAvatar: false }) },
-});
 const { useAIAssistantProfile } = load('src/features/assistants/presentation/profile/useAIAssistantProfile.ts', {
   react, '../../AIAssistantManagement': commands,
 });
+let avatarUri = null;
+let avatarDraft = null;
+const { default: useAvatar } = load('src/features/assistants/presentation/profile/useAssistantProfileAvatar.ts', {
+  react, '@shared/ui': { showAppDialog: () => {} },
+  '@platform/device/DeviceMediaService': {
+    PERSISTENT_IMAGE_CATEGORY: { aiAvatar: 'avatar' },
+    usePersistentAvatarDraft: ({ committedUri: committed }) => ({
+      avatarUri, isPickingAvatar: false, isCommittingAvatar: false,
+      pickAvatar: async () => { avatarUri = 'new.jpg'; avatarDraft = { uri: 'new.jpg' }; return { status: 'selected', uri: avatarUri }; },
+      resetAvatar: async () => { avatarUri = null; avatarDraft = null; return true; },
+      discardAvatarDraft: async () => { avatarUri = committed; avatarDraft = null; },
+      commitAvatar: async (save, project) => { const saved = await save(avatarUri, avatarDraft); avatarUri = project(saved); avatarDraft = null; return saved; },
+    }),
+  },
+  '../../AIAssistantManagement': commands,
+});
 const sharedUI = Object.fromEntries(['AIAvatar', 'AIInfoCard', 'Button', 'EmptyState', 'InputField', 'KeyboardAvoidingContainer', 'ImageViewerModal'].map(name => [name, name]));
 sharedUI.showAppDialog = () => {};
-const theme = { colors: { brand: { primary: '#123', onPrimary: '#fff' }, text: { secondary: '#666', tertiary: '#999' },
-  icon: { primary: '#123', secondary: '#999' }, background: { app: '#fff', screen: '#fff' }, surface: { default: '#fff' } },
-  effects: { glass: { enabled: false } }, spacing: { sm: 4, lg: 16 }, radius: { sm: 4 }, shadow: { md: {} } };
+const theme = { colors: { brand: { primary: '#123', onPrimary: '#fff' }, text: { primary: '#111', secondary: '#666', tertiary: '#999' },
+  icon: { primary: '#123', secondary: '#999' }, background: { app: '#fff', screen: '#f5f5f7' }, surface: { default: '#fff' },
+  border: { light: '#ddd' }, feedback: { error: '#f00' } },
+  effects: { glass: { enabled: false } }, spacing: { sm: 4, md: 8, lg: 16, xl: 24, xxl: 32 }, radius: { sm: 4, md: 8, lg: 16 }, shadow: { md: {} } };
+const profileLayout = load('src/shared/ui/ProfileDetailsLayout.tsx', {
+  react, 'react-native': native,
+  '@shared/theme': { ThemedSurface: 'ThemedSurface', useThemedStyles: factory => factory(theme) },
+  './AutoSaveErrors': { AutoSaveErrors: 'AutoSaveErrors' },
+  './InputField': { default: 'InputField' },
+  './KeyboardAvoidingContainer': { default: 'KeyboardAvoidingContainer' },
+  './NavigationHeader': { default: 'NavigationHeader' },
+});
+sharedUI.ProfileDetailsList = profileLayout.ProfileDetailsList;
+sharedUI.ProfileFieldEditor = profileLayout.ProfileFieldEditor;
 const commonDependencies = {
   react, 'react-native': native, 'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
   '@shared/theme': { ThemedSurface: 'ThemedSurface', useThemedStyles: () => ({}), useTheme: () => theme },
@@ -77,52 +184,71 @@ const commonDependencies = {
   '../../../../../assets/stars.jpg': 7,
   '@shared/ui': sharedUI,
   '@shared/ui/NavigationHeader': { default: 'NavigationHeader' },
+  '@shared/ui/AutoSaveErrors': { AutoSaveErrors: 'AutoSaveErrors' },
+  '@shared/ui/useAutoSaveDraft': autoSave,
   './AssistantProfile.styles': { createAssistantProfileStyles: () => ({}) },
+  './AssistantProfileEntries.styles': { createAssistantProfileEntriesStyles: () => ({}) },
 };
 const { default: Page } = load('src/features/assistants/presentation/profile/AssistantProfilePage.tsx', {
   ...commonDependencies, './useAIAssistantProfile': { useAIAssistantProfile },
 });
 const { default: SpaceCover } = load('src/features/assistants/presentation/profile/AssistantSpaceCover.tsx', commonDependencies);
+const { default: Entries } = load('src/features/assistants/presentation/profile/AssistantProfileEntries.tsx', {
+  react, 'react-native': native, '@shared/theme': { ...commonDependencies['@shared/theme'], useThemedStyles: () => ({}) },
+  './AssistantProfileEntries.styles': { createAssistantProfileEntriesStyles: () => ({}) },
+});
 const { default: Screen } = load('src/features/assistants/presentation/profile/AssistantProfileScreen.tsx', {
-  ...commonDependencies, './AssistantProfilePage': { default: Page },
-  './AssistantSettingsEntries': { default: 'AssistantSettingsEntries' },
+  ...commonDependencies, './AssistantProfilePage': { default: Page }, './AssistantProfileEntries': { default: Entries },
   './AssistantSpaceCover': { default: SpaceCover },
+  '../../AssistantNickname': { getAssistantDisplayName: value => value.nickname ?? value.name },
   'lucide-react-native': { ChevronRight: 'ChevronRight', Images: 'Images', SquarePen: 'SquarePen' },
 });
 const { default: EditScreen } = load('src/features/assistants/presentation/profile/AssistantProfileEditScreen.tsx', {
-  ...commonDependencies, './AssistantProfilePage': { default: Page },
-  '@shared/ui/AutoSaveErrors': { AutoSaveErrors: 'AutoSaveErrors' },
-  './useAssistantProfile': { default: useProfile },
+  ...commonDependencies, './AssistantProfilePage': { default: Page }, './useAssistantProfileAvatar': { default: useAvatar },
+  './assistantProfileDraft': draft,
+});
+const { default: FieldScreen } = load('src/features/assistants/presentation/profile/AssistantProfileFieldScreen.tsx', {
+  ...commonDependencies, './AssistantProfilePage': { default: Page }, './assistantProfileDraft': draft,
+  '../../AIAssistantManagement': commands,
+});
+const { default: HostContent } = load('src/host/navigation/AssistantProfileRouteContent.tsx', {
+  react, 'expo-router': { useRouter: () => router, useNavigation: () => routeNavigation },
+  '@react-navigation/native': { usePreventRemove: (enabled, callback) => { removal = { enabled, callback }; } },
+  '@features/assistants': { AssistantProfileEditScreen: EditScreen, AssistantProfileFieldScreen: FieldScreen },
 });
 
 let params = { aiId: 'ai' };
 let removal;
+let routeNavigation;
 const dispatched = [];
 const pushed = [];
 const dismissed = [];
 let backCount = 0;
 const router = { back: () => backCount++, push: target => pushed.push(target), dismissTo: target => dismissed.push(target) };
-const expo = { useLocalSearchParams: () => params, useNavigation: () => ({ dispatch: action => dispatched.push(action) }),
+routeNavigation = { dispatch: action => dispatched.push(action) };
+const expo = { useLocalSearchParams: () => params, useNavigation: () => routeNavigation,
   useRouter: () => router, Redirect: 'Redirect', useFocusEffect() {} };
 const { default: Route } = load('src/app/assistants/[aiId].tsx', {
   react, 'expo-router': expo, '@features/assistants': { AssistantProfileScreen: Screen },
-  '@react-navigation/native': { usePreventRemove: (enabled, callback) => { removal = { enabled, callback }; } },
 });
 const { default: EditRoute } = load('src/app/assistants/[aiId]/edit.tsx', {
-  react, 'expo-router': expo, '@features/assistants': { AssistantProfileEditScreen: EditScreen },
-  '@react-navigation/native': { usePreventRemove: (enabled, callback) => { removal = { enabled, callback }; } },
+  react, 'expo-router': expo, '@host/navigation/AssistantProfileRouteContent': { default: HostContent },
+});
+const { default: FieldRoute } = load('src/app/assistants/[aiId]/edit/[field].tsx', {
+  react, 'expo-router': expo, '@host/navigation/AssistantProfileRouteContent': { default: HostContent },
+  '@features/assistants': { isAssistantProfileField: draft.isAssistantProfileField },
 });
 
 let renderer;
 const fields = () => renderer.root.findAllByType('InputField');
-const field = label => fields().find(item => item.props.label === label);
 const rerender = async () => { await act(async () => { renderer.update(React.createElement(Route)); }); };
-const enterEdit = async () => {
-  await act(async () => { renderer.root.findAllByType('Pressable').find(node => node.props.accessibilityLabel === '编辑资料').props.onPress(); });
-  assert.equal(pushed.at(-1), '/assistants/ai/edit', '编辑跳转独立页面');
-  await act(async () => { renderer.update(React.createElement(EditRoute)); });
-};
 const readText = node => typeof node === 'string' ? node : node.children?.map(readText).join('') ?? '';
+const findRow = label => renderer.root.findAllByType('TouchableOpacity').find(node => node.props.accessibilityLabel === label);
+const renderField = async (field, aiId = 'ai') => {
+  params = { aiId: ['ai'], field: [field] };
+  if (aiId !== 'ai') params = { aiId, field };
+  await act(async () => { renderer.update(React.createElement(FieldRoute)); });
+};
 try {
   await act(async () => { renderer = create(React.createElement(Route)); });
   assert.equal(fields().length, 0, '默认主页只读，不挂载编辑输入');
@@ -132,88 +258,179 @@ try {
   await act(async () => { profile = { ...profile, profileCoverMediaAssetId: 'own-cover' }; for (const listener of listeners) listener(profile); });
   assert.equal(renderer.root.findByType('MediaAssetImage').props.mediaAssetId, 'own-cover', '工具提交事实刷新已挂载的主页封面');
   assert.equal(renderer.root.findAllByType('Image').length, 0);
-  assert.ok(renderer.root.findAllByType('Text').some(node => readText(node) === '公开名称（我的昵称）'));
+  assert.ok(renderer.root.findAllByType('Text').some(node => readText(node) === '我的昵称'), '有专属昵称时头像下方只显示昵称');
+  assert.ok(renderer.root.findAllByType('Text').some(node => readText(node) === '保持好奇'), '主页头像下方展示已填写的签名');
+  assert.ok(!renderer.root.findAllByType('Text').some(node => readText(node).includes('公开名称（我的昵称）')), '昵称显示不拼接公开名称括号说明');
   await act(async () => { renderer.root.findAllByType('Button').find(node => node.props.title === '发消息').props.onPress(); });
   assert.equal(dismissed.at(-1), '/chat/ai', '发消息回到当前 AI 的聊天页');
-  assert.ok(renderer.root.findAllByType('Text').some(node => readText(node) === '时刻'), '主页入口文案为「时刻」');
-  await act(async () => { renderer.root.findAllByType('Pressable').find(node => node.props.accessibilityLabel === '查看时刻').props.onPress(); });
+  const entryTitles = ['个人', '时刻', '作品库', '最近活动', '思念引擎', '日程安排'];
+  const visibleEntryTitles = renderer.root.findAllByType('Text').map(readText).filter(title => entryTitles.includes(title));
+  assert.deepEqual(visibleEntryTitles, entryTitles, '主页入口从上到下为个人、时刻、作品库、最近活动、思念引擎、日程安排');
+  const pressEntry = async title => {
+    await act(async () => { renderer.root.findAllByType('Pressable').find(node => node.props.accessibilityLabel === title).props.onPress(); });
+  };
+  await pressEntry('个人');
+  assert.equal(pushed.at(-1), '/assistants/ai/edit', '个人入口复用既有资料编辑页');
+  await pressEntry('时刻');
   assert.equal(pushed.at(-1), '/assistants/ai/moments', '朋友圈打开当前 AI');
-  await act(async () => { renderer.root.findByProps({ accessibilityLabel: '打开作品库' }).props.onPress(); });
+  await pressEntry('作品库');
   assert.equal(pushed.at(-1), '/assistants/ai/works', '主页打开当前 AI 的作品库');
-  await act(async () => { renderer.root.findByType('AssistantSettingsEntries').props.onOpenModelSettings(); });
-  assert.equal(pushed.at(-1), '/assistants/ai/model-settings');
-  await act(async () => { renderer.root.findByType('AssistantSettingsEntries').props.onOpenContextSettings(); });
-  assert.equal(pushed.at(-1), '/assistants/ai/context-settings');
-  await act(async () => { renderer.root.findByType('AssistantSettingsEntries').props.onOpenSummary(); });
-  assert.equal(pushed.at(-1), '/chat/ai/summary');
-  assert.equal(renderer.root.findByType('NavigationHeader').props.title, '公开名称的主页');
+  await pressEntry('最近活动');
+  assert.equal(pushed.at(-1), '/raven-cat/recent?aiId=ai', '最近活动打开当前 AI');
+  await pressEntry('思念引擎');
+  assert.equal(pushed.at(-1), '/raven-cat/longing?aiId=ai', '思念引擎打开当前 AI');
+  await pressEntry('日程安排');
+  assert.equal(pushed.at(-1), '/raven-cat/proactive-life?aiId=ai', '日程安排打开当前 AI 的日历');
+  assert.equal(renderer.root.findByType('NavigationHeader').props.title, '我的昵称的主页');
   assert.equal(renderer.root.findByType('NavigationHeader').props.rightButton, undefined);
-  const originalPrompt = profile.systemPrompt;
-  await act(async () => { profile = { ...profile, systemPrompt: '🐈'.repeat(301) }; for (const listener of listeners) listener(profile); });
-  const personaPreview = renderer.root.findAllByType('Text').find(node => readText(node) === '🐈'.repeat(301));
-  assert.equal(personaPreview?.props.numberOfLines, 2, '人设保留完整 Unicode 内容，并由两行布局省略');
-  await act(async () => { profile = { ...profile, systemPrompt: originalPrompt }; for (const listener of listeners) listener(profile); });
-  await enterEdit();
-  assert.deepEqual(fields().map(item => item.props.label), ['AI 名称', '专属昵称', 'AI 人设']);
-  assert.equal(typeof renderer.root.findByType('AIInfoCard').props.onAvatarPress, 'function');
-  await act(async () => { field('AI 人设').props.onChangeText('新的人设\n排版不变'); });
+  await act(async () => { profile = { ...profile, nickname: null }; for (const listener of listeners) listener(profile); });
+  assert.equal(renderer.root.findByType('NavigationHeader').props.title, '公开名称的主页', '清空昵称后导航栏显示公开名称');
+  assert.ok(renderer.root.findAllByType('Text').some(node => readText(node) === '公开名称'), '清空昵称后头像下方显示公开名称');
+  await act(async () => { profile = { ...profile, nickname: '我的昵称', signature: '   ' }; for (const listener of listeners) listener(profile); });
+  assert.ok(!renderer.root.findAllByType('Text').some(node => readText(node) === '保持好奇'), '空签名省略，不保留占位');
+  await act(async () => { profile = { ...profile, signature: '保持好奇' }; for (const listener of listeners) listener(profile); });
+  await pressEntry('个人');
+  assert.equal(pushed.at(-1), '/assistants/ai/edit', '个人入口跳转同一 AI 的个人页');
+
+  // 个人页：头像、用户名、专属昵称、性别、年龄、其他、签名逐项编辑。
+  await act(async () => { renderer.update(React.createElement(EditRoute)); });
+  assert.equal(renderer.root.findByType('NavigationHeader').props.title, '个人');
+  const rowLabels = ['修改头像', '修改用户名', '修改专属昵称', '修改性别', '修改年龄', '修改其他', '修改签名'];
+  assert.deepEqual(renderer.root.findAllByType('TouchableOpacity').map(node => node.props.accessibilityLabel), rowLabels, '个人页字段顺序为头像、用户名、专属昵称、性别、年龄、其他、签名');
+  assert.equal(fields().length, 0, '资料列表只读，编辑在独立字段页');
+  assert.equal(findRow('修改年龄').findAllByType('Text')[1].props.children, '0', '年龄 0 显示为已填写');
+  await act(async () => { findRow('修改性别').props.onPress(); });
+  assert.equal(pushed.at(-1), '/assistants/ai/edit/gender', '点击字段进入该 AI 的字段编辑页');
+
+  params = { aiId: ['ai'], field: ['gender'] };
+  await act(async () => { renderer.update(React.createElement(FieldRoute)); });
+  assert.equal(renderer.root.findByType('NavigationHeader').props.title, '性别');
+  assert.equal(renderer.root.findAllByType('ThemedSurface').length, 0, '单字段编辑页与用户资料页一致，不额外套卡片容器');
+  assert.equal(fields()[0].props.value, '女');
+  await act(async () => { fields()[0].props.onChangeText('霸王龙'); });
   assert.equal(writes.length, 0, '输入等待失焦或返回');
-  assert.equal(removal.enabled, true, '编辑草稿使系统返回进入保存边界');
-  assert.equal(renderer.root.findByType('NavigationHeader').props.rightButton, undefined, '编辑页只保留返回，不提供完成按钮');
-  await act(async () => { field('AI 人设').props.onBlur(); });
-  assert.deepEqual(writes, [{ systemPrompt: '新的人设\n排版不变' }]);
-  await act(async () => { renderer.root.findByType('NavigationHeader').props.onGoBack(); });
-  assert.equal(backCount, 1, '返回箭头离开编辑页');
+  assert.equal(removal.enabled, true, '字段草稿使返回进入保存边界');
+  await act(async () => { fields()[0].props.onBlur(); });
+  assert.deepEqual(writes.at(-1), { gender: '霸王龙' }, '性别自由填写并独立提交');
   await act(async () => { removal.callback({ data: { action: { type: 'POP' } } }); });
-  assert.deepEqual(dispatched, [{ type: 'POP' }], '返回边界保存后重放导航动作');
-  await rerender();
-  assert.equal(fields().length, 0);
-  assert.ok(renderer.root.findAllByType('Text').some(item => readText(item) === profile.systemPrompt));
+  assert.deepEqual(dispatched.at(-1), { type: 'POP' }, '保存后重放原生返回动作');
 
-  await enterEdit();
-  await act(async () => { field('AI 名称').props.onChangeText(''); });
+  profile = { ...profile, age: null };
+  await renderField('age');
+  assert.equal(fields()[0].props.value, '');
+  assert.equal(fields()[0].props.keyboardType, 'number-pad');
+  await act(async () => { fields()[0].props.onChangeText('0'); fields()[0].props.onBlur(); });
+  assert.deepEqual(writes.at(-1), { age: 0 }, '年龄 0 有效并原样保存');
+  assert.equal(profile.age, 0);
+  const popCount = dispatched.length;
+  await act(async () => { fields()[0].props.onChangeText('18.5'); });
   await act(async () => { removal.callback({ data: { action: { type: 'POP' } } }); });
-  assert.equal(dispatched.length, 1, '无效名称阻止退出编辑并保留草稿');
-  assert.ok(field('AI 名称').props.error);
-  await act(async () => { field('AI 名称').props.onChangeText('新名称'); });
+  assert.equal(dispatched.length, popCount, '无效年龄阻止返回并保留草稿');
+  assert.equal(fields()[0].props.value, '18.5');
+  assert.ok(fields()[0].props.error);
+  await act(async () => { fields()[0].props.onChangeText(''); });
+  await act(async () => { fields()[0].props.onBlur(); });
+  assert.deepEqual(writes.at(-1), { age: null }, '清空年龄保存为未填写');
+  assert.equal(profile.age, null);
+
+  await renderField('name');
+  assert.equal(fields()[0].props.value, '公开名称');
+  await act(async () => { fields()[0].props.onChangeText('   '); fields()[0].props.onBlur(); });
+  assert.ok(fields()[0].props.error, '用户名为空显示校验错误');
+  assert.equal(profile.name, '公开名称', '无效用户名不写库');
+  await act(async () => { fields()[0].props.onChangeText(' 新名称 '); fields()[0].props.onBlur(); });
+  assert.deepEqual(writes.at(-1), { name: '新名称' }, '用户名对应公开名称');
+
+  await renderField('nickname');
+  assert.equal(fields()[0].props.value, '我的昵称');
+  await act(async () => { fields()[0].props.onChangeText('   '); fields()[0].props.onBlur(); });
+  assert.deepEqual(writes.at(-1), { nickname: null }, '清空专属昵称保存为 null');
+  await act(async () => { fields()[0].props.onChangeText(' 新昵称 '); fields()[0].props.onBlur(); });
+  assert.deepEqual(writes.at(-1), { nickname: '新昵称' });
+
+  await renderField('signature');
+  assert.equal(fields()[0].props.value, '保持好奇');
+  assert.equal(fields()[0].props.autoGrow, true);
+  await act(async () => { fields()[0].props.onChangeText('  保持好奇  '); fields()[0].props.onBlur(); });
+  assert.deepEqual(writes.at(-1), { signature: '保持好奇' });
+  await act(async () => { fields()[0].props.onChangeText(''); fields()[0].props.onBlur(); });
+  assert.deepEqual(writes.at(-1), { signature: '' }, '清空签名');
+
+  profile = { ...profile, systemPrompt: longOther };
+  await renderField('other');
+  assert.equal(fields()[0].props.value, longOther, '旧 AI 的长人设原样可见');
+  assert.equal(fields()[0].props.maxLength, undefined, '其他不限字数');
+  assert.equal(fields()[0].props.autoGrow, true);
+  const editedOther = '\n新的长人设\n' + '逐行保留。'.repeat(5000) + '\n结束。\n';
+  await act(async () => { fields()[0].props.onChangeText(editedOther); });
+  await act(async () => { removal.callback({ data: { action: { type: 'POP' } } }); });
+  assert.deepEqual(writes.at(-1), { systemPrompt: editedOther }, '其他保留正文与换行且返回前提交');
+  assert.equal(profile.systemPrompt, editedOther, '旧 AI 人设继续编辑生效');
+
+  // 保存失败保留草稿，重试成功后提交；无效输入恢复已保存值。
+  profile = { ...profile, gender: '女' };
+  params = { aiId: ['ai'], field: ['gender'] };
+  await act(async () => { renderer.unmount(); });
+  await act(async () => { renderer = create(React.createElement(FieldRoute)); });
   failSave = true;
-  await act(async () => { removal.callback({ data: { action: { type: 'POP' } } }); });
-  assert.equal(dispatched.length, 1, '系统返回保存失败时留在原页');
-  assert.equal(field('AI 名称').props.value, '新名称');
-  assert.ok(renderer.root.findAllByType('AutoSaveErrors').some(item => item.props.error));
+  await act(async () => { fields()[0].props.onChangeText('失败草稿'); fields()[0].props.onBlur(); });
+  assert.equal(fields()[0].props.value, '失败草稿');
+  const errorNode = renderer.root.findAllByType('AutoSaveErrors').find(node => node.props.error);
+  assert.ok(errorNode && errorNode.props.error, '写入失败显示错误');
   failSave = false;
-  await act(async () => { removal.callback({ data: { action: { type: 'POP' } } }); });
-  assert.deepEqual(dispatched.at(-1), { type: 'POP' }, '保存后重放原生导航动作');
-  assert.equal(profile.name, '新名称');
-  await act(async () => { renderer.unmount(); });
-  assert.equal(listeners.size, 0);
+  await act(async () => { errorNode.props.retry(); });
+  assert.deepEqual(writes.at(-1), { gender: '失败草稿' }, '重试提交失败草稿');
+  assert.equal(profile.gender, '失败草稿');
 
-  // 读取开始后的资料事件胜过较早的查询快照。
-  resolveRead = true;
-  await act(async () => { renderer = create(React.createElement(Route)); });
-  const old = { ...profile, name: '旧快照' };
-  await act(async () => {
-    profile = { ...profile, name: '事件中的新名称' };
-    for (const listener of listeners) listener(profile);
-    resolveRead(old);
-  });
-  assert.ok(renderer.root.findAllByType('Text').some(item => readText(item) === '事件中的新名称（我的昵称）'));
+  profile = { ...profile, gender: '女' };
   await act(async () => { renderer.unmount(); });
-  resolveRead = null;
-  failRead = true;
-  await act(async () => { renderer = create(React.createElement(Route)); });
+  await act(async () => { renderer = create(React.createElement(FieldRoute)); });
+  failSave = true;
+  await act(async () => { fields()[0].props.onChangeText('待放弃'); fields()[0].props.onBlur(); });
+  assert.equal(fields()[0].props.value, '待放弃');
+  const restoreNode = renderer.root.findAllByType('AutoSaveErrors').find(node => node.props.error);
+  failSave = false;
+  await act(async () => { restoreNode.props.restore(); });
+  assert.equal(fields()[0].props.value, '女', '恢复使用最后保存值');
+  await act(async () => { renderer.unmount(); });
+
+  // 路由参数缺失与非法字段。
+  params = { field: 'gender' };
+  await act(async () => { renderer = create(React.createElement(FieldRoute)); });
+  assert.equal(renderer.root.findByType('Redirect').props.href, '/conversations');
+  params = { aiId: 'ai', field: 'avatar' };
+  await act(async () => { renderer.update(React.createElement(FieldRoute)); });
+  assert.equal(renderer.root.findByType('Redirect').props.href, '/assistants/ai/edit');
+
+  // 资料读取与不存在状态。
+  params = {}; await rerender();
+  assert.equal(renderer.root.findByType('Redirect').props.href, '/conversations');
+  params = { aiId: 'ai' }; failRead = true;
+  await act(async () => { renderer.update(React.createElement(Route)); });
   assert.equal(renderer.root.findByType('Button').props.title, '重试');
   failRead = false;
   await act(async () => { renderer.root.findByType('Button').props.onPress(); });
   assert.equal(fields().length, 0);
-  params = { aiId: ['ai'] }; await rerender();
-  assert.equal(renderer.root.findByType('NavigationHeader').props.title, `${profile.name}的主页`);
-  params = {}; await rerender();
-  assert.equal(renderer.root.findByType('Redirect').props.href, '/conversations');
+  await act(async () => { renderer.unmount(); });
+  holdRead = true;
+  await act(async () => { renderer = create(React.createElement(Route)); });
+  const old = { ...profile, name: '旧快照' };
+  const resolveRead = resolveReadCallback;
+  assert.equal(typeof resolveRead, 'function');
+  await act(async () => {
+    holdRead = false;
+    profile = { ...profile, name: '事件中的新名称' };
+    for (const listener of listeners) listener(profile);
+    resolveRead(old);
+  });
+  assert.ok(renderer.root.findAllByType('Text').some(item => readText(item) === '新昵称'), '读取事件优先于旧快照');
   profile = null;
-  params = { aiId: 'deleted' }; await rerender();
+  params = { aiId: 'deleted' };
+  await act(async () => { renderer.update(React.createElement(Route)); });
   assert.equal(renderer.root.findByType('EmptyState').props.title, '找不到这个 AI');
   assert.equal(fields().length, 0, '无效助手不能进入资料编辑');
+  profile = { id: 'ai', agentId: 'agent-ai', name: '公开名称', nickname: '我的昵称', avatar: null, avatarMediaAssetId: null,
+    profileCoverMediaAssetId: null, gender: '女', age: 0, signature: '保持好奇', systemPrompt: '原始人设\n保留排版' };
 } finally { if (renderer) await act(async () => { renderer.unmount(); }); }
 
 const { default: MomentsHeader } = load('src/features/moments/presentation/MomentsHeader.tsx', {
@@ -231,7 +448,7 @@ const { default: MomentsRoute } = load('src/app/assistants/[aiId]/moments.tsx', 
   react, 'expo-router': expo, '@features/moments': { AssistantMomentsScreen: MomentsScreen },
   '@host': { useRetainedRouteRefreshRevision: () => 2 },
 });
-profile = { id: 'ai', agentId: 'stable-agent', name: '名称', nickname: '昵称', avatar: 'file:///ai.jpg', profileCoverMediaAssetId: null };
+profile = { id: 'ai', agentId: 'stable-agent', name: '名称', nickname: '昵称', avatar: 'file:///ai.jpg', profileCoverMediaAssetId: null, gender: '', age: null, signature: '', systemPrompt: '' };
 params = { aiId: 'ai' };
 await act(async () => { renderer = create(React.createElement(MomentsRoute)); });
 assert.deepEqual(renderer.root.findByType('MomentsTab').props.assistant, {
@@ -278,6 +495,8 @@ renderer.root.findByType('ChatMenuRouteScreen').props.onOpenModelSettings();
 assert.equal(pushed.at(-1), '/assistants/primary/model-settings', '旧快捷入口直接进入正式设置地址');
 renderer.root.findByType('ChatMenuRouteScreen').props.onOpenConversationSettings();
 assert.equal(pushed.at(-1), '/assistants/primary/chat-settings');
+renderer.root.findByType('ChatMenuRouteScreen').props.onOpenContextSettings();
+assert.equal(pushed.at(-1), '/assistants/primary/context-settings');
 renderer.root.findByType('ChatMenuRouteScreen').props.onOpenSummary();
 assert.equal(pushed.at(-1), '/chat/primary/summary', '更多与主页使用相同摘要地址');
 renderer.root.findByType('ChatMenuRouteScreen').props.onOpenCodeLibrary();

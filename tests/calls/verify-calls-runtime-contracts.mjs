@@ -80,6 +80,20 @@ exports.ToolContext = class ToolContext {
 
 writeRuntimeModule('node_modules/@shared/prompt/index.js', `
 exports.DEFAULT_PRIVATE_CONTEXT_PRIMARY_LIMIT = 30;
+exports.formatAssistantPersona = (fields) => {
+  const nl = String.fromCharCode(10);
+  const lines = [];
+  const name = String(fields.name || '').trim();
+  if (name) lines.push('- 名称：' + name);
+  const gender = String(fields.gender || '').trim();
+  if (gender) lines.push('- 性别：' + gender);
+  if (typeof fields.age === 'number' && Number.isFinite(fields.age)) lines.push('- 年龄：' + fields.age);
+  const signature = String(fields.signature || '').trim();
+  if (signature) lines.push('- 签名：' + signature);
+  const other = fields.systemPrompt || '';
+  if (other.trim()) lines.push('- 其他：' + nl + other);
+  return lines.length ? ['【AI 资料】', ...lines].join(nl) : '';
+};
 `);
 
 compileProductionModule('src/features/speech/application/SpeechText.ts');

@@ -4,11 +4,10 @@ import React, { useCallback, useMemo, type ReactNode } from 'react';
 import { View, ScrollView } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { AIProfile } from '../../../domain/AIProfile';
-import { isThinkingAlwaysOn } from '@platform/ai';
 
 import { ThemedSurface, useTheme } from '@shared/theme';
 import NavigationHeader from '@shared/ui/NavigationHeader';
-import { KeyboardAvoidingContainer, ModelPickerModal, Button, InputField, ToggleField, AIInfoCard, SliderField, showAppDialog, type AppDialogButton, type AppDialogTone } from '@shared/ui';
+import { KeyboardAvoidingContainer, ModelPickerModal, Button, InputField, ToggleField, AIInfoCard, NumberField, showAppDialog, type AppDialogButton, type AppDialogTone } from '@shared/ui';
 import useModelSettings from './useModelSettings';
 import { useAutoSaveNavigation } from '@shared/ui/useAutoSaveDraft';
 import { useAutoSaveFeedback } from '@shared/ui/useAutoSaveFeedback';
@@ -17,7 +16,7 @@ import { AutoSaveErrors } from '@shared/ui/AutoSaveErrors';
 import ModelSection from './ModelSection';
 import { AssistantVoiceModelPicker } from '../AssistantVoiceModelPicker';
 import MaxTokensSection, { MaxTokensFieldPicker } from './MaxTokensSection';
-import ReasoningEffortSection from './ReasoningEffortSection';
+import ThinkingModeSection from './ThinkingModeSection';
 
 import { createModelSettingsStyles } from './styles';
 import { createCommonStyles } from '@shared/ui/commonStyles';
@@ -26,6 +25,7 @@ import ServiceConnectionPicker from '../../auxiliaryModels/ServiceConnectionPick
 interface AIModelSettingsProps {
   aiAssistant: AIProfile;
   onBack: () => void;
+  onConfigureDirectTools: () => void;
   onUpdated?: (updatedAI: Partial<AIProfile>) => void;
   auxiliaryModelSettings: ReactNode;
 }
@@ -33,6 +33,7 @@ interface AIModelSettingsProps {
 export default function AIModelSettings({
   aiAssistant,
   onBack,
+  onConfigureDirectTools,
   onUpdated,
   auxiliaryModelSettings,
 }: AIModelSettingsProps) {
@@ -45,8 +46,6 @@ export default function AIModelSettings({
 
   const {
     // 状态
-    temperature,
-    topP,
     maxTokens,
     maxTokensField,
     tempInput,
@@ -61,7 +60,10 @@ export default function AIModelSettings({
     apiKey,
     serviceConfigId,
     enableTools,
-    disableThinking,
+    thinkingMode,
+    thinkingPolicy,
+    policyBusy,
+    policyReady,
     reasoningEffort,
     isHostAI,
     isCheckingHost,
@@ -71,8 +73,10 @@ export default function AIModelSettings({
     setShowModelPicker,
     setApiBaseUrl,
     setApiKey,
+    setSelectedModel,
     setEnableTools,
-    setDisableThinking,
+    setThinkingMode,
+    setThinkingFormat,
     setReasoningEffort,
     setMaxTokensField,
 
@@ -89,10 +93,8 @@ export default function AIModelSettings({
     handleReset,
   } = useModelSettings({ aiAssistant, onUpdated, onShowAlert: showAlert });
 
-  const thinkingAlwaysOn = isThinkingAlwaysOn(apiBaseUrl, selectedModel);
-  const thinkingDisabled = disableThinking && !thinkingAlwaysOn;
   const feedback = useAutoSaveFeedback(errors);
-  const { back } = useAutoSaveNavigation(flush, onBack, () => feedback.revealErrors(getSnapshot().errors));
+  const { back, leave } = useAutoSaveNavigation(flush, onBack, () => feedback.revealErrors(getSnapshot().errors));
   const blur = () => { void commit(); };
   const restoreDraft = () => { void restore().then(() => feedback.setBlocked(false)); };
 
@@ -160,64 +162,39 @@ export default function AIModelSettings({
           </View>
 
           {/* 模型选择 + 测试连接 */}
-          <ModelSection
+          <View onLayout={feedback.fieldLayout(['selectedModel'])}><ModelSection
             selectedModel={selectedModel}
+            error={errors.selectedModel}
+            onChangeText={value => setSelectedModel(value, false)}
+            onBlur={blur}
             hasAvailableModels={availableModels.length > 0}
             isLoadingModels={isLoadingModels}
             testResult={testResult}
-            isTesting={isTesting}
+            isTesting={isTesting || policyBusy}
             onFetchModels={handleFetchModels}
             onShowPicker={() => setShowModelPicker(true)}
             onTestConnection={handleTestConnection}
+          /></View>
+
+          <ThinkingModeSection key={`${apiBaseUrl}:${selectedModel}:${thinkingMode}`}
+            baseURL={apiBaseUrl.trim()} model={selectedModel.trim()} thinkingMode={thinkingMode}
+            thinkingPolicy={thinkingPolicy} policyReady={policyReady} policyBusy={policyBusy}
+            sharedConnection={!!aiAssistant.serviceConfigId} onFormatChange={setThinkingFormat}
+            reasoningEffort={reasoningEffort} onModeChange={setThinkingMode} onEffortChange={setReasoningEffort}
           />
 
-          <View style={[styles.section, styles.sectionLightBorder]}>
-            <ToggleField
-              label="启用思维链"
-              hint={thinkingAlwaysOn ? '当前模型始终开启思考，可以单独调节强度。'
-                : '开启后允许模型思考，并请求支持的接口返回思考文字。强度设为自动时沿用服务商默认策略。关闭时请求直接回答。'}
-              value={!thinkingDisabled}
-              disabled={thinkingAlwaysOn}
-              onValueChange={(enabled) => setDisableThinking(!enabled)}
-            />
-          </View>
-
-          <ReasoningEffortSection key={`${apiBaseUrl}:${selectedModel}:${thinkingDisabled}`}
-            baseURL={apiBaseUrl} model={selectedModel} value={reasoningEffort}
-            disabled={thinkingDisabled} onChange={setReasoningEffort} />
-
           {/* Temperature 控制 */}
-          <View onLayout={feedback.fieldLayout(['tempInput'])}><SliderField
-            onBlur={blur}
-            error={errors.tempInput}
-            label="Temperature"
-            description="留空使用服务商默认值。"
-            value={temperature}
-            inputValue={tempInput}
-            onInputChange={handleTempChange}
-            min={0}
-            max={2}
-            step={0.1}
-            onSetValue={(val) => {
-              handleTempChange(String(val), true);
-            }}
+          <View onLayout={feedback.fieldLayout(['tempInput'])}><NumberField
+            style={[styles.section, styles.sectionLightBorder]} label="Temperature" hint="0–2，留空使用服务商默认值"
+            placeholder="默认" decimal value={tempInput} onChangeText={handleTempChange}
+            onBlur={blur} error={errors.tempInput} maxLength={5}
           /></View>
 
           {/* Top P 控制 */}
-          <View onLayout={feedback.fieldLayout(['topPInput'])}><SliderField
-            onBlur={blur}
-            error={errors.topPInput}
-            label="Top P"
-            description="留空使用服务商默认值。"
-            value={topP}
-            inputValue={topPInput}
-            onInputChange={handleTopPChange}
-            min={0}
-            max={1}
-            step={0.1}
-            onSetValue={(val) => {
-              handleTopPChange(String(val), true);
-            }}
+          <View onLayout={feedback.fieldLayout(['topPInput'])}><NumberField
+            style={[styles.section, styles.sectionLightBorder]} label="Top P" hint="0–1，留空使用服务商默认值"
+            placeholder="默认" decimal value={topPInput} onChangeText={handleTopPChange}
+            onBlur={blur} error={errors.topPInput} maxLength={5}
           /></View>
 
           {/* Max Tokens 控制 */}
@@ -252,10 +229,13 @@ export default function AIModelSettings({
           <View style={[styles.section, styles.sectionLightBorder]}>
             <ToggleField
               label="允许工具调用"
-              hint="开启后，AI 可调用时刻等工具获取上下文。"
+              hint="星标工具可直接使用，其他已授权工具按需展开。"
               value={enableTools}
               onValueChange={setEnableTools}
             />
+            {enableTools && (
+              <Button title="配置特批工具" variant="secondary" onPress={() => { void leave(onConfigureDirectTools); }} />
+            )}
           </View>
 
           <View style={[styles.section, styles.sectionLightBorder]}>
@@ -273,6 +253,7 @@ export default function AIModelSettings({
         models={availableModels}
         selectedModel={selectedModel}
         onSelect={handleSelectModel}
+        onRefresh={handleFetchModels}
         onClose={() => setShowModelPicker(false)}
       />
     </SafeAreaView>

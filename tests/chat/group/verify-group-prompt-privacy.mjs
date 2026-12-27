@@ -403,6 +403,7 @@ const baseAIClientGatewayModule = loadTypeScriptModule(
 const { ChatAgentModelGateway } = loadTypeScriptModule(
   'src/features/chat/reply/agent/ChatAgentModelGateway.ts',
   {
+    '@platform/ai': { aiHttpDiagnostics: { attachProtocolRejection: async () => {} } },
     '@platform/agentRuntime': { ...baseAIClientGatewayModule, ...loadTypeScriptModule('src/platform/agentRuntime/AgentRunState.ts') },
     '../application/AutonomousReplyContract': loadTypeScriptModule('src/features/chat/reply/application/AutonomousReplyContract.ts'),
   },

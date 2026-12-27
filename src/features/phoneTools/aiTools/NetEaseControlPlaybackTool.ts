@@ -18,14 +18,14 @@ export interface NetEaseControlPlaybackArgs {
 
 export const netEaseControlPlaybackDefinition = {
   name: 'netease_control_playback',
-  description: '控制网易云当前播放会话的播放命令。返回派发状态；新状态需重新读取播放状态。',
+  description: '暂停、继续或切歌。发出指令后想知道结果，再用 netease_get_playback_state 看一眼。',
   parameters: {
     type: 'object',
     properties: {
       command: {
         type: 'string',
         enum: ['pause', 'resume', 'next', 'previous'],
-        description: '要派发给当前网易云播放会话的控制命令',
+        description: '想做的操作',
       },
     },
     required: ['command'],

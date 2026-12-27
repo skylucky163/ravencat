@@ -28,7 +28,7 @@ const PROVIDERS: Record<string, PromptBlockProvider<HostPromptProviderContext, P
       key: 'mail_social_inbox', title: 'AI 未读来信',
       content: summary.total > 0 ? `【未读邮件】\n${JSON.stringify(summary)}` : '',
       status: summary.total > 0 ? 'ready' : 'omitted', required: false, placement: 'system',
-      source: 'mail.listAssistantUnreadMail', scenario, omitFromHttpDiagnostics: true,
+      source: 'mail.listAssistantUnreadMail', scenario,
     };
   },
   'assistants.nickname': ({ params }) => promptPackBlockFactory.createAssistantNicknameBlock(params.aiConfig.id),

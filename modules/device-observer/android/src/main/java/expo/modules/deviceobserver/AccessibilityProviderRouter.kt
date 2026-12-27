@@ -1,6 +1,10 @@
 package expo.modules.deviceobserver
 
 import android.content.Context
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import com.skylucky.kimiphone.accessibility.contract.AssistantContract
 import com.skylucky.kimiphone.accessibility.core.service.RavenCatAccessibilityCoreService
 import com.skylucky.kimiphone.accessibility.core.window.DeviceWindowState as CoreWindowState
@@ -90,8 +94,9 @@ object AccessibilityProviderRouter {
     val client = AccessibilityAssistantClient.get(context)
     if (provider == AccessibilityProvider.ASSISTANT) {
       val state = client.probe()
-      check(state?.contractVersion == AssistantContract.VERSION && client.isAssistantAuthorized()) {
-        "请先安装并授权兼容的无障碍助手"
+      // 选择只依赖已验证的助手握手。系统可以随时关闭服务，实际操作仍按当时的授权和连接准入。
+      check(state?.contractVersion == AssistantContract.VERSION) {
+        "请先安装签名和版本匹配的无障碍助手并确认可以连接"
       }
     }
     val oldObservations = synchronized(lock) {
@@ -146,26 +151,51 @@ object AccessibilityProviderRouter {
     if (current(context) == AccessibilityProvider.BUILTIN) XiaohongshuNoteAutomation.begin() else null
   }
 
-  /** 当前 Provider 的无障碍服务是否已被系统连接。 */
-  fun isSelectedServiceConnected(context: Context): Boolean {
-    if (switching) return false
-    return when (current(context)) {
-      AccessibilityProvider.BUILTIN -> RavenCatAccessibilityCoreService.isConnected()
-      AccessibilityProvider.ASSISTANT ->
-        AccessibilityAssistantClient.get(context).isAssistantConnected()
+  data class ServiceState(val provider: AccessibilityProvider, val enabled: Boolean, val connected: Boolean)
+
+  fun selectedServiceState(context: Context): ServiceState {
+    val provider = current(context)
+    val client = AccessibilityAssistantClient.get(context)
+    val enabled = when (provider) {
+      AccessibilityProvider.BUILTIN -> client.isBuiltinAuthorized()
+      AccessibilityProvider.ASSISTANT -> client.isAssistantAuthorized()
+    }
+    return ServiceState(provider, enabled, !switching && isConnected(context, provider))
+  }
+
+  /** 系统开关和服务连接分两步变化。只通知界面重读事实，避免把任一事件当作可用凭据。 */
+  fun observeServiceChanges(context: Context, onChanged: () -> Unit): DeviceWindowObservationSubscription {
+    val resolver = context.applicationContext.contentResolver
+    val main = Handler(Looper.getMainLooper())
+    val observer = object : ContentObserver(main) {
+      @Volatile var active = true
+      override fun onChange(selfChange: Boolean) {
+        if (active) onChanged()
+      }
+    }
+    resolver.registerContentObserver(
+      Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES), false, observer,
+    )
+    val connection = DeviceWindowObservationSource.subscribeConnection { main.post { observer.onChange(false) } }
+    return DeviceWindowObservationSubscription {
+      observer.active = false
+      connection.cancel()
+      resolver.unregisterContentObserver(observer)
     }
   }
 
-  private fun publishConnectionFactLocked(context: Context, provider: AccessibilityProvider) {
-    val connected = when (provider) {
+  private fun isConnected(context: Context, provider: AccessibilityProvider): Boolean =
+    when (provider) {
       AccessibilityProvider.BUILTIN -> RavenCatAccessibilityCoreService.isConnected()
       AccessibilityProvider.ASSISTANT ->
         AccessibilityAssistantClient.get(context).isAssistantConnected()
     }
+
+  private fun publishConnectionFactLocked(context: Context, provider: AccessibilityProvider) {
     DeviceWindowObservationSource.publishConnectionState(
       provider.factOrigin,
       DeviceObserverConnectionState(
-        connected = connected,
+        connected = isConnected(context, provider),
         changedAtEpochMs = System.currentTimeMillis(),
       ),
     )

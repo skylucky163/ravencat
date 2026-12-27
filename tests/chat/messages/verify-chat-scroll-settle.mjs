@@ -135,6 +135,86 @@ for (const horizontal of [false, true]) {
 // 使用 Android 的 ScrollAnchor 相对修正路径，不用其他平台的绝对 scrollTo 替代。
 load(file('native/config/PlatformHelper.js')).PlatformConfig.supportsOffsetCorrection = true;
 const { useRecyclerViewController } = load(file('recyclerview/hooks/useRecyclerViewController.js'));
+
+// Android 在内容缩短时先把原生位置截到新底部，再执行 ScrollAnchor 的相对位移。
+// 首屏测量可以晚于初始定位结束，不能假设之后还有手势或 onScroll 帮列表纠偏。
+function verifyBottomEntry(heights, initialScrollIndex) {
+  let rows = heights.map((height, id) => ({ id, height }));
+  const list = new RecyclerViewManager({
+    data: rows, keyExtractor: item => String(item.id),
+    maintainVisibleContentPosition: { startRenderingFromBottom: true }, initialScrollIndex,
+  });
+  const viewport = 664;
+  const padding = 16;
+  list.updateLayoutParams({ width: 352, height: viewport }, padding);
+  const bottom = () => Math.max(0, list.getChildContainerDimensions().height + padding * 2 - viewport);
+  let offset = 0, entry, screen;
+  const move = y => { offset = Math.max(0, Math.min(bottom(), y)); };
+  const scrollRef = { current: { scrollTo: ({ y }) => move(y) } };
+  const anchorRef = { current: { scrollBy: delta => move(offset + delta) } };
+  function Entry() {
+    entry = useRecyclerViewController(list, null, scrollRef, anchorRef);
+    return null;
+  }
+  act(() => { screen = create(React.createElement(Entry)); });
+  function layout() {
+    for (let pass = 0; pass < 40; pass++) {
+      const cells = Array.from(list.getRenderStack().values(), ({ index }) => ({
+        index, dimensions: { width: 352, height: rows[index].height },
+      }));
+      const changed = list.modifyChildrenLayout(cells, rows.length);
+      move(offset);
+      if (!changed) return;
+    }
+    assert.fail('首屏布局未收敛');
+  }
+  function commit() {
+    act(() => {
+      entry.applyOffsetCorrection();
+      entry.applyInitialScrollIndex();
+      for (const [id, callback] of [...timers]) { timers.delete(id); callback(); }
+    });
+  }
+  layout();
+  commit();
+  list.updateScrollOffset(offset);
+  entry.computeFirstVisibleIndexForOffsetCorrection();
+  list.isFirstPaintOnUiComplete = true;
+  layout();
+  act(() => entry.applyOffsetCorrection());
+  const expected = initialScrollIndex == null ? bottom() : list.getLayout(initialScrollIndex).y + padding;
+  assert.equal(offset, expected, '未滑动时原生视口应停在指定位置，默认露出最后一条回复的末尾');
+  const mounted = new Set(Array.from(list.getRenderStack().values(), cell => cell.index));
+  for (let index = 0; index < rows.length; index++) {
+    const { y, height } = list.getLayout(index);
+    if (y + padding < offset + viewport && y + padding + height > offset) {
+      assert.ok(mounted.has(index), '实际视口内不能有未渲染的消息');
+    }
+  }
+  if (offset > 0) {
+    // 上翻后重新进入，会话缓存中的旧过程行会在展示历史刷新时退出首屏。
+    const reading = initialScrollIndex == null ? null : rows[initialScrollIndex];
+    rows = rows.slice(1);
+    list.updateProps({ ...list.props, data: rows });
+    list.processDataUpdate();
+    move(offset);
+    layout();
+    commit();
+    if (reading) {
+      assert.equal(offset, list.getLayout(rows.indexOf(reading)).y + padding, '历史定位后删行仍保留原阅读位置');
+    } else {
+      assert.equal(offset, bottom(), '刷新移除顶部历史行时，原本贴底的视口仍能看到完整末条回复');
+    }
+  }
+  act(() => screen.unmount());
+  list.dispose();
+}
+const bubbles = [200, 74, 200, 74, 45, 45, 52, 66, 66, 87, 108, 118, 96, 66, 108, 66, 66, 45, 139];
+verifyBottomEntry(bubbles);
+verifyBottomEntry([...bubbles, 1200]);
+verifyBottomEntry([45, 66]);
+verifyBottomEntry(Array(30).fill(100), 4);
+
 const anchorData = Array.from({ length: 80 }, (_, id) => ({ id: `old-${id}`, height: 100 }));
 const anchorManager = new RecyclerViewManager({ data: anchorData, keyExtractor: item => item.id });
 anchorManager.updateLayoutParams({ width: 400, height: 600 }, 0);

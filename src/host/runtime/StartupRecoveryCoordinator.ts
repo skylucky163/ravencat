@@ -23,7 +23,7 @@ interface StartupRecoveryDeps {
   restoreRavenCatSurface(): Promise<void>;
   /** 等待会话列表首屏加载完成。 */
   waitForConversationListReady(): Promise<void>;
-  /** 从 Companion SQLite 真相恢复 Self Wake 原生投影。 */
+  /** 根据已保存的 AI 日程恢复原生调度。 */
   reconcileCompanionScheduleProjection(): Promise<void>;
   /** 恢复 RavenCat / Agent Runtime 必要运行态。 */
   recoverRequiredRuntimeState(): Promise<void>;
@@ -102,7 +102,7 @@ export function runStartupRecovery(
           try {
             await deps.reconcileCompanionScheduleProjection();
           } catch (error) {
-            console.warn('[StartupRecovery] Self Wake 投影恢复失败，将在下次启动重试：', error);
+            console.warn('[StartupRecovery] AI 日程投影恢复失败，将在下次启动重试：', error);
           }
           await deps.recoverRequiredRuntimeState();
         },

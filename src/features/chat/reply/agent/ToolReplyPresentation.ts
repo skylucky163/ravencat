@@ -2,6 +2,7 @@
 import type { ModelToolCall } from '@platform/ai';
 import type { AgentToolOutcome } from '@platform/agentRuntime';
 import type { ChatMessage } from '../../messages/domain/ChatMessage';
+import { joinToolDisplayNames, toolStatusHeading } from '../../messages/domain/chatMessageMetadata';
 import type { IMessageRepository } from '../../messages/domain/MessageRepository';
 import { buildChatToolStatusMessageMetadata } from '../application/ChatReplyMetadata';
 import { emitChatMessagesPatched } from '../../messages/events/ChatEvents';
@@ -112,6 +113,8 @@ export function resolveToolDisplayName(toolName: string): string {
     getMomentDetail: '时刻详情',
     searchMoments: '时刻',
     getLedgerContext: '账本',
+    manage_longing: '管理牵挂',
+    stop_follow_up: '停止跟进',
     schedule_self_wake: '安排自主醒来',
     addProtocol: '协议空间',
     deleteProtocol: '协议空间',
@@ -121,7 +124,6 @@ export function resolveToolDisplayName(toolName: string): string {
     mcp_list_tools: 'MCP 工具清单',
     mcp_call_tool: 'MCP 工具',
     open_tool_package: '拆开工具包',
-    close_tool_package: '收起工具包',
   };
 
   return displayNameByTool[toolName] || toolName;
@@ -130,7 +132,7 @@ export function resolveToolDisplayName(toolName: string): string {
 export function resolveToolCallDisplayName(
   toolCall: ModelToolCall,
 ): string {
-  if (toolCall.name === 'open_tool_package' || toolCall.name === 'close_tool_package') {
+  if (toolCall.name === 'open_tool_package') {
     const id = displayArgument(parseMetaToolInput(toolCall.arguments)?.package_id);
     const label = resolveToolDisplayName(toolCall.name);
     return id ? `${label}（${id}）` : label;
@@ -208,34 +210,21 @@ function displayArgument(value: unknown): string | null {
   return normalized.length > 80 ? `${normalized.slice(0, 79)}…` : normalized;
 }
 
-export function joinToolDisplayNames(toolDisplayNames: string[]): string {
-  const counts = new Map<string, number>();
-  for (const name of toolDisplayNames.filter(Boolean)) {
-    counts.set(name, (counts.get(name) ?? 0) + 1);
-  }
-  const names = [...counts].map(([name, count]) => count > 1 ? `${name} ×${count}` : name);
-  return names.length > 0 ? names.join('、') : '工具';
-}
+export { joinToolDisplayNames };
 
 export function buildToolStatusText(
   joinedToolDisplayNames: string,
   status: 'running' | 'completed' | 'failed',
   outcomes: Iterable<AgentToolOutcome> = [],
 ): string {
-  if (status === 'running') {
-    return `正在调用：${joinedToolDisplayNames}`;
-  }
-
+  const text = toolStatusHeading(status, joinedToolDisplayNames);
   if (status === 'failed') {
-    const text = `调用失败：${joinedToolDisplayNames}`;
     // 用本地错误码投影用户可操作的提示，模型收到的服务商原文不直接展示。
     for (const outcome of outcomes) {
       if (outcome.status === 'error' && outcome.code === 'VOICE_TTS_NOT_CONFIGURED') {
         return `${text}\n当前角色没有可用的语音模型，请在角色的「模型设置」中选择。`;
       }
     }
-    return text;
   }
-
-  return `调用完成：${joinedToolDisplayNames}`;
+  return text;
 }

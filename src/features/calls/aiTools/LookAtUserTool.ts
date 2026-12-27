@@ -8,7 +8,7 @@ import { throwIfAbortSignalAborted } from '@shared/runtime/abortSignal';
 
 export const definition = {
   name: 'lookAtUser',
-  description: '在当前视频通话中，用户打开摄像头后，你可以主动看一眼对方此刻的画面。',
+  description: '视频通话里想看看对方此刻的样子时，看一眼对方的画面；需要对方开着摄像头。',
   parameters: {
     type: 'object' as const,
     properties: {},

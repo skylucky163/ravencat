@@ -20,6 +20,8 @@ import type {
   MomentSettings,
   MomentDetailSnapshot,
   MomentSocialDelivery,
+  MomentMention,
+  UserMomentNotice,
   MomentSocialDeliveryEventType,
   MomentPageRequest,
   MomentPageCursor,
@@ -35,6 +37,7 @@ import type {
   InsertMomentLikeInput,
 } from '../domain/MomentRepository';
 import { MomentDomainError } from '../domain/MomentErrors';
+import { MENTION_TIMEOUT_MS } from '../domain/MomentRepository';
 
 interface MomentRow {
   id: string;
@@ -272,10 +275,25 @@ function createMomentCursorWhere(
   };
 }
 
+function restoreDomainError(error: unknown): never {
+  if (error instanceof CoordinatedDatabaseError && error.cause instanceof MomentDomainError) throw error.cause;
+  throw error;
+}
+
+const listeners = new Set<(kind: 'timeline' | 'inbox' | 'mention') => void>();
+export function subscribeMomentChanges(listener: (kind: 'timeline' | 'inbox' | 'mention') => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+function changed(kind: 'timeline' | 'inbox' | 'mention') {
+  for (const listener of listeners) listener(kind);
+}
+
 async function insertSocialDelivery(
   transaction: DatabaseWriteExecutor,
   input: {
-    recipientAgentId: string;
+    recipientAgentId: string | null;
+    mentioned?: boolean;
     eventType: MomentSocialDeliveryEventType;
     sourceMomentId: string;
     sourceCommentId: string | null;
@@ -290,12 +308,13 @@ async function insertSocialDelivery(
     `INSERT INTO moment_social_inbox_deliveries (
        delivery_id, recipient_agent_id, event_type, source_moment_id,
        source_comment_id, target_comment_id, actor_type, actor_id,
-       actor_name_snapshot, created_at, read_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+       actor_name_snapshot, created_at, mention_state, mention_expires_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       createDeliveryId(), input.recipientAgentId, input.eventType, input.sourceMomentId,
       input.sourceCommentId, input.targetCommentId, input.actorType, input.actorId,
-      input.actorNameSnapshot, input.createdAt,
+      input.actorNameSnapshot, input.createdAt, input.mentioned ? 'pending' : null,
+      input.mentioned ? Date.now() + MENTION_TIMEOUT_MS : null,
     ]
   );
 }
@@ -502,7 +521,7 @@ export class SQLiteMomentRepository implements IMomentRepository {
       const cutoff = await transaction.getFirstAsync<{ cutoff_seq: number | null }>(
         `SELECT MAX(delivery_seq) AS cutoff_seq
          FROM moment_social_inbox_deliveries
-         WHERE recipient_agent_id = ? AND source_moment_id = ? AND read_at IS NULL
+         WHERE recipient_agent_id = ? AND source_moment_id = ? AND read_at IS NULL AND mention_state IS NULL
            AND (? IS NULL OR actor_type <> 'user')`,
         [viewerAgentId, momentId, contactBlock]
       );
@@ -540,9 +559,10 @@ export class SQLiteMomentRepository implements IMomentRepository {
   async createMoment(input: CreateMomentInput): Promise<Moment> {
     const database = this.#executor('moments.createMoment', 'runtime');
     // Moment、allow/deny list 与发布投递共享唯一 commit boundary。
-    return database.withExclusiveTransactionAsync((transaction) =>
-      this.createMomentInTransaction(transaction, input)
-    );
+    const moment = await database.withExclusiveTransactionAsync(transaction => this.createMomentInTransaction(transaction, input))
+      .catch(restoreDomainError);
+    if (input.authorType === 'ai') changed('timeline');
+    return moment;
   }
 
   async createMomentInTransaction(
@@ -571,9 +591,13 @@ export class SQLiteMomentRepository implements IMomentRepository {
         [media.id, input.id, media.mediaAssetId, media.sortOrder, createdAt, createdAt]
       );
     }
-    for (const recipientAgentId of input.deliveryRecipientAgentIds) {
+    const recipients: (string | null)[] = [...input.deliveryRecipientAgentIds];
+    if (input.authorType === 'ai') recipients.push(null);
+    for (const recipientAgentId of recipients) {
+      const mentioned = recipientAgentId !== null && input.mentionAgentIds?.includes(recipientAgentId);
+      if (mentioned) await assertContactBetweenActors(transaction, 'user', input.authorId, 'ai', recipientAgentId);
       await insertSocialDelivery(transaction, {
-        recipientAgentId,
+        recipientAgentId, mentioned,
         eventType: 'moment_published',
         sourceMomentId: input.id,
         sourceCommentId: null,
@@ -602,6 +626,7 @@ export class SQLiteMomentRepository implements IMomentRepository {
   async deleteMoment(momentId: string): Promise<boolean> {
     const database = this.#executor('moments.deleteMoment', 'runtime');
     const result = await database.runAsync('DELETE FROM moments WHERE id = ?', [momentId]);
+    if (result.changes) changed('timeline');
     return result.changes > 0;
   }
 
@@ -624,10 +649,7 @@ export class SQLiteMomentRepository implements IMomentRepository {
   }
 
   async editMoment(input: EditMomentInput): Promise<EditMomentResult> {
-    return this.#executor('moments.editMoment', 'runtime').withExclusiveTransactionAsync(transaction => this.editMomentInTransaction(transaction, input)).catch((error: unknown) => {
-      if (error instanceof CoordinatedDatabaseError && error.cause instanceof MomentDomainError) throw error.cause;
-      throw error;
-    });
+    return this.#executor('moments.editMoment', 'runtime').withExclusiveTransactionAsync(transaction => this.editMomentInTransaction(transaction, input)).catch(restoreDomainError);
   }
 
   async editMomentInTransaction(transaction: DatabaseTransactionExecutor, input: EditMomentInput): Promise<EditMomentResult> {
@@ -697,7 +719,7 @@ export class SQLiteMomentRepository implements IMomentRepository {
       [content, locationLabel, audienceMode, editedAt, moment.id]);
     // 编辑不制造新发布事件；已有未读仍需遵守最新 ACL，撤回权限不能留下事件侧漏。
     if (audienceChanged) {
-      await transaction.runAsync(`DELETE FROM moment_social_inbox_deliveries AS d WHERE source_moment_id = ?
+      await transaction.runAsync(`DELETE FROM moment_social_inbox_deliveries AS d WHERE source_moment_id = ? AND recipient_agent_id IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM moments m WHERE m.id = d.source_moment_id
           AND ${AGENT_VISIBILITY_PREDICATE.replaceAll('?', 'd.recipient_agent_id')})`, [moment.id]);
     }
@@ -863,6 +885,18 @@ export class SQLiteMomentRepository implements IMomentRepository {
         ));
         const owner = owners.get(input.momentId);
         if (owner) await assertContactBetweenActors(transaction, input.authorType, input.authorId, owner.author_type, owner.author_id);
+        if (input.responseTo) {
+          // 资格、可见性和回复同事务提交。删除、收窄范围、重新领取都会使迟到的执行失效。
+          const result = await transaction.runAsync(`UPDATE moment_social_inbox_deliveries SET
+            mention_state = NULL, mention_expires_at = NULL, read_at = ?
+            WHERE delivery_id = ? AND mention_attempt = ? AND mention_state = 'running' AND mention_expires_at > ?
+              AND recipient_agent_id = ? AND source_moment_id = ? AND source_comment_id IS ?
+              AND EXISTS (SELECT 1 FROM moments m JOIN ai_assistants a ON a.agent_id = ? AND a.deleted_at IS NULL
+                WHERE m.id = source_moment_id AND ${AGENT_VISIBILITY_PREDICATE})`,
+          [createdAt, input.responseTo.deliveryId, input.responseTo.attempt, Date.now(), input.authorId, input.momentId,
+            input.parentCommentId, input.authorId, input.authorId, input.authorId, input.authorId]);
+          if (!result.changes) throw new MomentDomainError('moment_not_visible', '点名已经失效');
+        }
         if (input.parentCommentId) {
           // 回复完整性：parent comment 必须存在且属于同一条 Moment，禁止跨 Moment 挂载。
           let parent = verifiedParents.get(input.parentCommentId);
@@ -915,47 +949,41 @@ export class SQLiteMomentRepository implements IMomentRepository {
           ]
         );
 
-        if (input.parentCommentId) {
-          const parent = verifiedParents.get(input.parentCommentId)!;
-          if (parent.authorType === 'ai'
-            && !(input.authorType === 'ai' && input.authorId === parent.authorId)) {
-            await insertSocialDelivery(transaction, {
-              recipientAgentId: parent.authorId,
-              eventType: 'reply_to_your_comment',
-              sourceMomentId: input.momentId,
-              sourceCommentId: input.id,
-              targetCommentId: input.parentCommentId,
-              actorType: input.authorType,
-              actorId: input.authorId,
-              actorNameSnapshot: input.authorNameSnapshot,
-              createdAt,
-            });
+        const parent = input.parentCommentId ? verifiedParents.get(input.parentCommentId)! : null;
+        const owner = owners.get(input.momentId)!;
+        const targetType = parent ? parent.authorType : owner.author_type;
+        const targetId = parent ? parent.authorId : owner.author_id;
+        const common = {
+          sourceMomentId: input.momentId, sourceCommentId: input.id, targetCommentId: input.parentCommentId,
+          actorType: input.authorType, actorId: input.authorId, actorNameSnapshot: input.authorNameSnapshot, createdAt,
+        };
+        const mentions = new Set(input.mentionAgentIds);
+        for (const recipientAgentId of mentions) {
+          const visible = await transaction.getFirstAsync(`SELECT 1 FROM moments m
+            JOIN ai_assistants a ON a.agent_id = ? AND a.deleted_at IS NULL
+            WHERE m.id = ? AND ${AGENT_VISIBILITY_PREDICATE}`,
+          [recipientAgentId, input.momentId, recipientAgentId, recipientAgentId, recipientAgentId]);
+          if (!visible) throw new MomentDomainError('moment_not_visible', '被 @ 的 AI 无法查看这条时刻。');
+          if (targetType === 'ai' && targetId === recipientAgentId) continue;
+          if (owner.author_type !== 'ai' || owner.author_id !== recipientAgentId) {
+            await assertContactBetweenActors(transaction, 'user', input.authorId, 'ai', recipientAgentId);
           }
-          continue;
-        }
-
-        const momentOwner = owners.get(input.momentId);
-        if (momentOwner?.author_type === 'ai'
-          && !(input.authorType === 'ai' && input.authorId === momentOwner.author_id)) {
           await insertSocialDelivery(transaction, {
-            recipientAgentId: momentOwner.author_id,
-            eventType: 'comment_on_your_moment',
-            sourceMomentId: input.momentId,
-            sourceCommentId: input.id,
-            targetCommentId: null,
-            actorType: input.authorType,
-            actorId: input.authorId,
-            actorNameSnapshot: input.authorNameSnapshot,
-            createdAt,
+            ...common, recipientAgentId, eventType: 'mentioned_in_comment', mentioned: true,
+          });
+        }
+        // 直接收件人已经有评论或回复投递，点名只改变这份投递的处理方式。
+        if (targetType !== input.authorType || targetId !== input.authorId) {
+          await insertSocialDelivery(transaction, {
+            ...common, recipientAgentId: targetType === 'ai' ? targetId : null,
+            eventType: parent ? 'reply_to_your_comment' : 'comment_on_your_moment',
+            mentioned: targetType === 'ai' && mentions.has(targetId),
           });
         }
       }
-    }).catch((error: unknown) => {
-      // 回复完整性由本事务裁决，出口恢复领域拒绝，存储故障保留原诊断。
-      if (error instanceof CoordinatedDatabaseError && error.cause instanceof MomentDomainError) throw error.cause;
-      throw error;
-    });
+    }).catch(restoreDomainError);
 
+    if (inputs.some(input => input.authorType === 'ai')) changed('timeline');
     return inputs.map((input) => ({
       id: input.id,
       momentId: input.momentId,
@@ -974,6 +1002,7 @@ export class SQLiteMomentRepository implements IMomentRepository {
       'DELETE FROM moment_comments WHERE id = ?',
       [commentId]
     );
+    if (result.changes) changed('timeline');
     return result.changes > 0;
   }
 
@@ -1006,10 +1035,9 @@ export class SQLiteMomentRepository implements IMomentRepository {
       );
       if (result.changes === 0) return false;
 
-      if (owner?.author_type === 'ai'
-        && !(input.actorType === 'ai' && input.actorId === owner.author_id)) {
+      if (owner && (owner.author_type !== input.actorType || input.actorId !== owner.author_id)) {
         await insertSocialDelivery(transaction, {
-          recipientAgentId: owner.author_id,
+          recipientAgentId: owner.author_type === 'ai' ? owner.author_id : null,
           eventType: 'like_on_your_moment',
           sourceMomentId: input.momentId,
           sourceCommentId: null,
@@ -1026,6 +1054,7 @@ export class SQLiteMomentRepository implements IMomentRepository {
     if (!inserted) {
       return null;
     }
+    if (input.actorType === 'ai') changed('timeline');
     return {
       momentId: input.momentId,
       actorType: input.actorType,
@@ -1041,7 +1070,7 @@ export class SQLiteMomentRepository implements IMomentRepository {
     actorId: string
   ): Promise<boolean> {
     const database = this.#executor('moments.removeLike', 'runtime');
-    return database.withExclusiveTransactionAsync(async (transaction) => {
+    const removed = await database.withExclusiveTransactionAsync(async (transaction) => {
       const result = await transaction.runAsync(
         'DELETE FROM moment_likes WHERE moment_id = ? AND actor_type = ? AND actor_id = ?',
         [momentId, actorType, actorId]
@@ -1055,9 +1084,90 @@ export class SQLiteMomentRepository implements IMomentRepository {
       );
       return true;
     });
+    if (removed && actorType === 'ai') changed('timeline');
+    return removed;
   }
 
   // ==================== Social Inbox ====================
+
+  async previewUserInbox() {
+    return this.#executor('moments.previewUserInbox', 'surface').getAllAsync<{
+      actorId: string; nameSnapshot: string; total: number; posts: number;
+    }>(`WITH notices AS (
+      SELECT d.actor_id AS actorId, d.actor_name_snapshot AS nameSnapshot, d.delivery_seq,
+        COUNT(*) OVER () AS total, SUM(d.event_type = 'moment_published') OVER () AS posts,
+        ROW_NUMBER() OVER (PARTITION BY d.actor_id ORDER BY d.delivery_seq DESC) AS recent
+      FROM moment_social_inbox_deliveries d JOIN moments m ON m.id = d.source_moment_id
+      WHERE d.recipient_agent_id IS NULL AND ${AUTHOR_VISIBLE_PREDICATE}
+    ) SELECT actorId, nameSnapshot, total, posts FROM notices WHERE recent = 1 ORDER BY delivery_seq DESC LIMIT 3`);
+  }
+
+  async listUserInbox() {
+    return this.#executor('moments.listUserInbox', 'surface').getAllAsync<UserMomentNotice>(`
+      SELECT d.delivery_seq AS seq, d.actor_id AS actorId, d.actor_name_snapshot AS nameSnapshot,
+        d.event_type AS eventType, d.created_at AS createdAt, m.id AS momentId,
+        c.id AS commentId, c.content, substr(COALESCE(p.content, m.content), 1, 60) AS quote
+      FROM moment_social_inbox_deliveries d JOIN moments m ON m.id = d.source_moment_id
+      LEFT JOIN moment_comments c ON c.id = d.source_comment_id
+      LEFT JOIN moment_comments p ON p.id = d.target_comment_id
+      WHERE d.recipient_agent_id IS NULL AND ${AUTHOR_VISIBLE_PREDICATE} ORDER BY d.delivery_seq DESC`);
+  }
+
+  async consumeUserInbox(sequences: number[]) {
+    // 精确到实际展示的行，回收站暂时隐藏的旧消息和读取期间的新消息都不能误清。
+    await this.#executor('moments.consumeUserInbox', 'surface').runAsync(`
+      DELETE FROM moment_social_inbox_deliveries WHERE recipient_agent_id IS NULL
+        AND delivery_seq IN (SELECT value FROM json_each(?))`, [JSON.stringify(sequences)]);
+    changed('inbox');
+  }
+
+  async listMentionCandidates(momentId?: string) {
+    return this.#executor('moments.mentionCandidates', 'surface').getAllAsync<{ agentId: string }>(`
+      SELECT ai.agent_id AS agentId FROM ai_assistants ai
+      WHERE ai.deleted_at IS NULL AND (${AGENT_CONTACT_BLOCK} ai.agent_id) IS NULL
+      ${momentId ? `AND EXISTS (SELECT 1 FROM moments m WHERE m.id = ? AND ${AGENT_VISIBILITY_PREDICATE.replaceAll('?', 'ai.agent_id')})` : ''}`,
+    momentId ? [momentId] : []);
+  }
+
+  async pendingMentions(momentId: string, commentId: string | null) {
+    return this.#executor('moments.pendingMentions', 'runtime').getAllAsync<{ deliveryId: string; attempt: number }>(
+      `SELECT delivery_id AS deliveryId, mention_attempt AS attempt FROM moment_social_inbox_deliveries
+       WHERE source_moment_id = ? AND source_comment_id IS ? AND mention_state = 'pending'`, [momentId, commentId]);
+  }
+
+  async failedMentions(momentId: string) {
+    return this.#executor('moments.failedMentions', 'surface').getAllAsync<{ deliveryId: string; name: string }>(
+      `SELECT delivery_id AS deliveryId, COALESCE(NULLIF(a.nickname, ''), a.name) AS name
+       FROM moment_social_inbox_deliveries d JOIN ai_assistants a ON a.agent_id = d.recipient_agent_id
+       WHERE source_moment_id = ? AND a.deleted_at IS NULL AND (mention_state = 'failed' OR mention_expires_at <= ?)`,
+    [momentId, Date.now()]);
+  }
+
+  async retryMention(deliveryId: string) {
+    const now = Date.now();
+    const row = await this.#executor('moments.retryMention', 'runtime').withExclusiveTransactionAsync(tx =>
+      tx.getFirstAsync<{ deliveryId: string; attempt: number }>(`UPDATE moment_social_inbox_deliveries
+        SET mention_state = 'pending', mention_attempt = mention_attempt + 1, mention_expires_at = ?
+        WHERE delivery_id = ? AND (mention_state = 'failed' OR mention_expires_at <= ?)
+        RETURNING delivery_id AS deliveryId, mention_attempt AS attempt`, [now + MENTION_TIMEOUT_MS, deliveryId, now]));
+    if (row) changed('mention');
+    return row;
+  }
+
+  async claimMention(deliveryId: string, attempt: number) {
+    return this.#executor('moments.claimMention', 'runtime').withExclusiveTransactionAsync(tx =>
+      tx.getFirstAsync<MomentMention>(`UPDATE moment_social_inbox_deliveries SET mention_state = 'running'
+        WHERE delivery_id = ? AND mention_attempt = ? AND mention_state = 'pending' AND mention_expires_at > ?
+        RETURNING delivery_id AS deliveryId, mention_attempt AS attempt, recipient_agent_id AS agentId,
+          source_moment_id AS momentId, source_comment_id AS commentId`, [deliveryId, attempt, Date.now()]));
+  }
+
+  async failMention(deliveryId: string, attempt: number) {
+    const result = await this.#executor('moments.failMention', 'runtime').runAsync(`
+      UPDATE moment_social_inbox_deliveries SET mention_state = 'failed', mention_expires_at = NULL
+      WHERE delivery_id = ? AND mention_attempt = ? AND mention_state IN ('pending', 'running')`, [deliveryId, attempt]);
+    if (result.changes) changed('mention');
+  }
 
   async listUnreadSocialDeliveries(
     recipientAgentId: string,
@@ -1066,7 +1176,7 @@ export class SQLiteMomentRepository implements IMomentRepository {
     const database = this.#executor('moments.listUnreadSocialDeliveries', 'runtime');
     const rows = await database.getAllAsync<MomentSocialDeliveryRow>(
       `SELECT ${SOCIAL_DELIVERY_COLUMNS} FROM moment_social_inbox_deliveries
-       WHERE recipient_agent_id = ? AND read_at IS NULL
+       WHERE recipient_agent_id = ? AND read_at IS NULL AND mention_state IS NULL
          AND EXISTS (SELECT 1 FROM moments m WHERE m.id = source_moment_id AND ${AUTHOR_VISIBLE_PREDICATE}
            AND ((actor_type <> 'user' AND m.author_type <> 'user') OR (${AGENT_CONTACT_BLOCK} recipient_agent_id) IS NULL))
        ORDER BY delivery_seq ASC LIMIT ?`,
@@ -1085,7 +1195,7 @@ export class SQLiteMomentRepository implements IMomentRepository {
     await database.runAsync(
       `UPDATE moment_social_inbox_deliveries SET read_at = ?
        WHERE recipient_agent_id = ? AND source_moment_id = ?
-         AND read_at IS NULL AND delivery_seq <= ? AND (? OR actor_type <> 'user')`,
+         AND read_at IS NULL AND mention_state IS NULL AND delivery_seq <= ? AND (? OR actor_type <> 'user')`,
       [new Date().toISOString(), recipientAgentId, momentId, cutoffSeq, Number(includeUserSocialDeliveries)]
     );
   }

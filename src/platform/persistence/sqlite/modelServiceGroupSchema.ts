@@ -14,6 +14,7 @@ export const MODEL_SERVICE_SCHEMA = `${GROUP_SCHEMA}
 CREATE TABLE IF NOT EXISTS model_service_configs (
   id TEXT PRIMARY KEY, group_id TEXT REFERENCES model_service_groups(id),
   name TEXT NOT NULL, ordinal INTEGER NOT NULL DEFAULT 1, api_key TEXT NOT NULL,
+  thinking_policies_json TEXT,
   credentials_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 ${KEY_INDEX}

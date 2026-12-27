@@ -6,7 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 
 import NavigationHeader from '@shared/ui/NavigationHeader';
-import { KeyboardAvoidingContainer, Button, InputField, AIAvatar, GroupAvatar, ModelPickerModal, showAppDialog } from '@shared/ui';
+import { KeyboardAvoidingContainer, Button, InputField, AIAvatar, GroupAvatar, ModelPickerField, ModelPickerModal, showAppDialog } from '@shared/ui';
 import { createCommonStyles } from '@shared/ui/commonStyles';
 import { ThemedSurface, useTheme, useThemedStyles } from '@shared/theme';
 import { createStyles } from './CreateGroup.styles';
@@ -15,10 +15,7 @@ import { createGroupChat } from '../../group/application';
 import { getAssistantDisplayName,
   fetchModelsWithConfig,
   runConnectionTestByConfig,
-  FetchModelsButton,
   ServiceConnectionPicker,
-  ModelSelectHint,
-  SelectedModel,
   TestConnectionButton,
   type AIProfile,
 } from '@features/assistants';
@@ -50,6 +47,7 @@ export default function CreateGroup({ aiList, onBack, onCreated }: CreateGroupPr
   const [testResult, setTestResult] = useState<'success' | 'error' | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [isSaving, setIsSaving] = useState(false);
+  const requests = useRef({ models: 0, test: 0 });
   const avatarDraftIdRef = useRef(
     `new_group_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
   );
@@ -67,7 +65,10 @@ export default function CreateGroup({ aiList, onBack, onCreated }: CreateGroupPr
   });
 
   React.useEffect(() => {
+    const revisions = requests.current;
     return () => {
+      revisions.models++;
+      revisions.test++;
       Keyboard.dismiss();
     };
   }, []);
@@ -90,9 +91,11 @@ export default function CreateGroup({ aiList, onBack, onCreated }: CreateGroupPr
   }, [onBack]);
 
   const resetModelFlow = useCallback(() => {
-    setAdminModel('');
+    requests.current.models++;
+    requests.current.test++;
     setAvailableModels([]);
     setShowModelPicker(false);
+    setIsLoadingModels(false);
     setTestResult(null);
   }, []);
 
@@ -114,14 +117,15 @@ export default function CreateGroup({ aiList, onBack, onCreated }: CreateGroupPr
       return;
     }
 
+    const request = ++requests.current.models;
     setIsLoadingModels(true);
-    setTestResult(null);
     try {
       const { models, errorInfo } = await fetchModelsWithConfig({
         apiBaseUrl,
         apiKey,
       });
 
+      if (request !== requests.current.models) return;
       if (errorInfo) {
         showAppDialog({ title: errorInfo.title, message: errorInfo.message, tone: 'error' });
         return;
@@ -133,27 +137,28 @@ export default function CreateGroup({ aiList, onBack, onCreated }: CreateGroupPr
         return;
       }
 
-      showAppDialog({ title: '未获取到模型', message: '当前接口没有返回可用模型，请检查账号权限或接口配置。', tone: 'warning' });
+      showAppDialog({ title: '未获取到模型', message: '可以手动填写管理员模型 ID，再测试连接。', tone: 'warning' });
     } finally {
-      setIsLoadingModels(false);
+      if (request === requests.current.models) setIsLoadingModels(false);
     }
   }, [adminApiKey, adminUrl]);
 
-  const handleSelectModel = useCallback((modelId: string) => {
+  const handleModelChange = (modelId: string) => {
+    requests.current.test++;
     setAdminModel(modelId);
-    setShowModelPicker(false);
     setTestResult(null);
-  }, []);
+  };
 
   const handleTestConnection = useCallback(async () => {
     const apiBaseUrl = adminUrl.trim();
     const apiKey = adminApiKey.trim();
     const selectedModel = adminModel.trim();
     if (!apiBaseUrl || !apiKey || !selectedModel) {
-      showAppDialog({ title: '无法测试连接', message: '请先填写管理员 API 地址、API Key，并选择模型。' });
+      showAppDialog({ title: '无法测试连接', message: '请先填写管理员 API 地址、API Key 和模型 ID。' });
       return;
     }
 
+    const request = ++requests.current.test;
     setIsTesting(true);
     setTestResult(null);
     try {
@@ -164,6 +169,7 @@ export default function CreateGroup({ aiList, onBack, onCreated }: CreateGroupPr
         requestOptions: { skipParams: true },
       });
 
+      if (request !== requests.current.test) return;
       if (result.success) {
         setTestResult('success');
         showAppDialog({ title: '连接成功', message: `管理员模型「${selectedModel}」连接正常，可以保存。`, tone: 'success' });
@@ -174,6 +180,7 @@ export default function CreateGroup({ aiList, onBack, onCreated }: CreateGroupPr
       const errorInfo = result.errorInfo;
       showAppDialog({ title: errorInfo?.title || '连接失败', message: errorInfo?.message || '管理员模型连接失败。', tone: 'error' });
     } catch (error) {
+      if (request !== requests.current.test) return;
       setTestResult('error');
       showAppDialog({ title: '连接错误', message: error instanceof Error ? error.message : '测试连接时发生错误。', tone: 'error' });
     } finally {
@@ -327,20 +334,12 @@ export default function CreateGroup({ aiList, onBack, onCreated }: CreateGroupPr
               style={{ marginBottom: 0 }}
             />
           </View>
-          <FetchModelsButton
-            onPress={handleFetchModels}
-            isLoading={isLoadingModels}
-            hasModels={availableModels.length > 0}
-          />
-          {adminModel ? (
-            <SelectedModel
-              modelId={adminModel}
-              onChangePress={() => setShowModelPicker(true)}
-            />
-          ) : availableModels.length > 0 ? (
-            <ModelSelectHint />
-          ) : null}
-          {adminModel ? (
+          <View style={styles.section}>
+            <ModelPickerField label="模型名称" value={adminModel} placeholder="模型 ID"
+              onChangeText={handleModelChange} loading={isLoadingModels}
+              onPress={availableModels.length ? () => setShowModelPicker(true) : handleFetchModels} />
+          </View>
+          {adminModel.trim() ? (
             <TestConnectionButton
               onPress={handleTestConnection}
               isTesting={isTesting}
@@ -390,7 +389,8 @@ export default function CreateGroup({ aiList, onBack, onCreated }: CreateGroupPr
         visible={showModelPicker}
         models={availableModels}
         selectedModel={adminModel}
-        onSelect={handleSelectModel}
+        onSelect={value => { handleModelChange(value); setShowModelPicker(false); }}
+        onRefresh={handleFetchModels}
         onClose={() => setShowModelPicker(false)}
       />
     </SafeAreaView>

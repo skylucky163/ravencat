@@ -1,16 +1,15 @@
 import { showAppDialog } from '@shared/ui';
-import React, { useCallback, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { pickCroppedImage } from '@platform/device/DeviceMediaService';
 import { Ionicons } from '@expo/vector-icons';
 import { MessageCircle } from 'lucide-react-native';
-import { isPaperNoteTheme, supportsChatBubbleSkins, useThemeContext, useThemedStyles, useWallpaper } from '@shared/theme';
+import { getThemeById, isPaperNoteTheme, supportsChatBubbleSkins, useThemeContext, useThemedStyles, useWallpaper } from '@shared/theme';
 import type {
   ChatColorToken,
   PresentationTheme,
-  PresentationThemeId,
   PresentationThemeMode,
 } from '@shared/theme';
 import type { WallpaperSelection, WallpaperSlot } from '@shared/theme/wallpaper';
@@ -29,6 +28,16 @@ interface ThemePickerViewProps {
   onOpenBubbleSkins(): void;
   onBack: () => void;
 }
+
+const COLOR_LABELS: Record<ChatColorToken, string> = {
+  bubbleUser: '用户默认气泡底色',
+  bubbleAI: 'AI 默认气泡底色',
+  userText: '用户文字',
+  aiText: 'AI 文字',
+};
+
+const BUBBLE_COLOR_TOKENS = ['bubbleUser', 'bubbleAI'] as const;
+const TEXT_COLOR_TOKENS = ['userText', 'aiText'] as const;
 
 function modeLabel(mode: PresentationThemeMode): string {
   return mode === 'dark' ? '深色' : '浅色';
@@ -171,6 +180,9 @@ export default function ThemePickerView({ onBack, onOpenBubbleSkins }: ThemePick
     themeId,
     setThemeId,
     availableThemes,
+    chatColorOverrides,
+    setChatColorOverride,
+    resetChatColorOverride,
   } = useThemeContext();
   const {
     appWallpaper,
@@ -183,22 +195,31 @@ export default function ThemePickerView({ onBack, onOpenBubbleSkins }: ThemePick
   const styles = useThemedStyles(createStyles);
   const [pickingWallpaperSlot, setPickingWallpaperSlot] = useState<WallpaperSlot | null>(null);
   const [chatWallpaperScope, setChatWallpaperScope] = useState<ChatWallpaperApplyScope>('all');
-  const [colorPickerToken, setColorPickerToken] = useState<ChatColorToken | null>(null);
+  const [colorPicker, setColorPicker] = useState<{ token: ChatColorToken; visible: boolean }>({ token: 'userText', visible: false });
   const supportsAppWallpaper = theme.effects.glass.enabled;
+  const supportsBubbleCustomization = supportsChatBubbleSkins(theme);
 
   const textColors = useChatBubbleTextColors();
-  const defaultUserText = textColors.userText.defaultColor;
-  const defaultAiText = textColors.aiText.defaultColor;
-  const currentUserText = textColors.userText.color;
-  const currentAiText = textColors.aiText.color;
+  const defaultChatColors = getThemeById(themeId).colors.chat;
+  const { token: colorPickerToken } = colorPicker;
+  const isTextColor = colorPickerToken === 'userText' || colorPickerToken === 'aiText';
+  const selectedColor = isTextColor ? textColors[colorPickerToken] : null;
 
-  const handleSelect = useCallback(
-    async (id: PresentationThemeId) => {
-      if (id !== themeId) {
-        await setThemeId(id);
-      }
-    },
-    [themeId, setThemeId]
+  const renderColorRow = (token: ChatColorToken, color: string, description: string, isLast: boolean) => (
+    <TouchableOpacity
+      key={token}
+      style={[styles.item, isLast && styles.itemLast]}
+      accessibilityRole="button"
+      activeOpacity={0.7}
+      onPress={() => setColorPicker({ token, visible: true })}
+    >
+      <View style={[styles.colorSwatch, { backgroundColor: color }]} />
+      <View style={styles.textContainer}>
+        <Text style={styles.name}>{COLOR_LABELS[token]}</Text>
+        <Text style={styles.mode}>{description}</Text>
+      </View>
+      <Text style={styles.colorHexLabel}>{color}</Text>
+    </TouchableOpacity>
   );
 
   const handlePickWallpaper = useCallback(async (slot: WallpaperSlot) => {
@@ -352,7 +373,7 @@ export default function ThemePickerView({ onBack, onOpenBubbleSkins }: ThemePick
                 accessibilityRole="button"
                 accessibilityState={{ disabled: Boolean(t.disabledReason), selected: isSelected }}
                 activeOpacity={0.7}
-                onPress={() => handleSelect(t.id)}
+                onPress={() => void setThemeId(t.id)}
               >
                 <View style={styles.textContainer}>
                   <Text style={[styles.name, t.disabledReason && { color: theme.colors.text.tertiary }]}>{t.name}</Text>
@@ -380,12 +401,12 @@ export default function ThemePickerView({ onBack, onOpenBubbleSkins }: ThemePick
           </>
         )}
 
-        {supportsChatBubbleSkins(theme) && (
+        {supportsBubbleCustomization && (
           <>
             <Text style={styles.sectionTitle}>气泡</Text>
             <View style={styles.card}>
               <TouchableOpacity
-                style={[styles.item, styles.itemLast]}
+                style={styles.item}
                 accessibilityRole="button"
                 activeOpacity={0.7}
                 onPress={onOpenBubbleSkins}
@@ -396,49 +417,26 @@ export default function ThemePickerView({ onBack, onOpenBubbleSkins }: ThemePick
                   <Text style={styles.mode}>自定义用户与 AI 的消息气泡</Text>
                 </View>
               </TouchableOpacity>
+              {BUBBLE_COLOR_TOKENS.map((token, index) => renderColorRow(
+                token,
+                theme.colors.chat[token],
+                chatColorOverrides[token] ? '自定义' : '主题默认',
+                index === BUBBLE_COLOR_TOKENS.length - 1,
+              ))}
             </View>
             <View style={styles.sectionGap} />
           </>
         )}
 
-        {/* 文字颜色 */}
         <Text style={styles.sectionTitle}>文字颜色</Text>
         <View style={styles.card}>
-          <TouchableOpacity
-            style={[styles.item, styles.itemLast]}
-            activeOpacity={0.7}
-            onPress={() => setColorPickerToken('userText')}
-          >
-            <View style={[styles.colorSwatch, { backgroundColor: currentUserText }]} />
-            <View style={styles.textContainer}>
-              <Text style={styles.name}>用户文字</Text>
-              <Text style={styles.mode}>
-                {textColors.userText.label}
-              </Text>
-            </View>
-            <Text style={styles.colorHexLabel}>{currentUserText}</Text>
-          </TouchableOpacity>
+          {TEXT_COLOR_TOKENS.map((token, index) => renderColorRow(
+            token,
+            textColors[token].color,
+            textColors[token].label,
+            index === TEXT_COLOR_TOKENS.length - 1,
+          ))}
         </View>
-
-        <View style={styles.sectionGap} />
-
-        <View style={styles.card}>
-          <TouchableOpacity
-            style={[styles.item, styles.itemLast]}
-            activeOpacity={0.7}
-            onPress={() => setColorPickerToken('aiText')}
-          >
-            <View style={[styles.colorSwatch, { backgroundColor: currentAiText }]} />
-            <View style={styles.textContainer}>
-              <Text style={styles.name}>AI 文字</Text>
-              <Text style={styles.mode}>
-                {textColors.aiText.label}
-              </Text>
-            </View>
-            <Text style={styles.colorHexLabel}>{currentAiText}</Text>
-          </TouchableOpacity>
-        </View>
-
         <View style={styles.sectionGap} />
 
         {isPaperNoteTheme(theme) && (
@@ -467,29 +465,20 @@ export default function ThemePickerView({ onBack, onOpenBubbleSkins }: ThemePick
         )}
       </ScrollView>
 
-      {/* 文字颜色选择弹窗 */}
       <ColorPickerModal
-        visible={colorPickerToken !== null}
-        title={colorPickerToken === 'userText' ? '用户文字颜色' : 'AI 文字颜色'}
-        currentColor={
-          colorPickerToken === 'userText' ? currentUserText : currentAiText
-        }
-        defaultColor={
-          colorPickerToken === 'userText' ? defaultUserText : defaultAiText
-        }
-        onClose={() => setColorPickerToken(null)}
+        visible={colorPicker.visible}
+        title={`${COLOR_LABELS[colorPickerToken]}${isTextColor ? '颜色' : ''}`}
+        currentColor={selectedColor?.color ?? theme.colors.chat[colorPickerToken]}
+        defaultColor={selectedColor?.defaultColor ?? defaultChatColors[colorPickerToken]}
+        onClose={() => setColorPicker({ token: colorPickerToken, visible: false })}
         onConfirm={(color) => {
-          if (colorPickerToken) {
-            void textColors.setColor(colorPickerToken, color);
-          }
+          if (isTextColor) void textColors.setColor(colorPickerToken, color);
+          else void setChatColorOverride(colorPickerToken, color);
         }}
-        onReset={
-          colorPickerToken
-            ? () => {
-                void textColors.resetColor(colorPickerToken);
-              }
-            : null
-        }
+        onReset={() => {
+          if (isTextColor) void textColors.resetColor(colorPickerToken);
+          else void resetChatColorOverride(colorPickerToken);
+        }}
       />
     </SafeAreaView>
   );

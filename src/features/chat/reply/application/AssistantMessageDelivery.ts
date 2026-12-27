@@ -242,6 +242,7 @@ async function persistAssistantSegment(params: {
     repository,
     message: {
       ...baseMessage,
+      modelReplayJson: isFinalSegment ? baseMessage.modelReplayJson : undefined,
       text: segmentText,
       time,
       createdAt,

@@ -55,6 +55,7 @@ export async function commitCanonicalUserMessage(
   const repository = params.repository ?? getChatMessageRuntimeDependencies().messages;
   const turns = params.turns ?? getChatMessageRuntimeDependencies().turns;
   const sessionId = params.message.sessionId;
+  const requestReply = params.requestReply !== false;
   const presentation = getChatMessageRuntimeDependencies().turnPresentation;
   const release = await presentation.freeze(sessionId);
   let committed = false;
@@ -104,18 +105,17 @@ export async function commitCanonicalUserMessage(
           previewText: retryId === undefined ? params.previewText ?? materializedMessage.text : inputs[0].previewText,
         });
         messages.push(message);
-        if (blocked) return { message, messages, supersededRunId: null, blocked };
-        if (messages.some(isSubstantiveUserMessage)) {
-          await getChatMessageRuntimeDependencies().canonicalUserMessage?.onSubstantiveInputInTransaction?.(
-            transaction, sessionId, message.createdAt,
-          );
-        }
+        if (blocked) return { message, messages, supersededRunId: null, blocked, afterCommit: undefined };
+        const afterCommit = messages.some(isSubstantiveUserMessage)
+          ? await getChatMessageRuntimeDependencies().canonicalUserMessage?.onSubstantiveInputInTransaction?.(
+            transaction, sessionId, message.createdAt, requestReply,
+          ) : undefined;
         const supersededRunId = await turns.supersedeActiveRunInTransaction(
           transaction,
           sessionId,
         );
-        await turns.setReplyRequestedInTransaction(transaction, sessionId, params.requestReply !== false);
-        return { message, messages, supersededRunId, blocked };
+        await turns.setReplyRequestedInTransaction(transaction, sessionId, requestReply);
+        return { message, messages, supersededRunId, blocked, afterCommit };
       },
     );
     committed = !result.blocked;
@@ -137,7 +137,9 @@ export async function commitCanonicalUserMessage(
       console.warn('[CommitCanonicalUserMessage] 提交后 UI 通知失败', error);
     }
 
-    return result;
+    const { afterCommit, ...submission } = result;
+    await afterCommit?.();
+    return submission;
   } finally {
     await release(committed);
   }

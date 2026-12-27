@@ -1,20 +1,66 @@
 /** Chat Completions 的文本分类、可选协议诊断与原始思考回放。 */
-import type { AIClientConfig, AIProtocolIssue, ChatStreamDelta, OpenAIAssistantPayload, OpenAIReasoningReplay } from './types';
+import type { PromptThoughtSignatures } from '@shared/prompt';
+import type { AIClientConfig, AIProtocolIssue, ChatStreamDelta, OpenAIAssistantPayload, OpenAIReasoningReplay, ToolCall } from './types';
 
 type TextDelta = Extract<ChatStreamDelta, { type: 'reasoning_delta' | 'answer_delta' }>;
 type ReasoningSource = 'native' | 'structured' | 'details' | 'tag';
 
 export interface ReasoningCompletionContext {
   hasToolCalls: boolean;
+  toolCalls?: readonly ToolCall[];
   replayContract: 'native' | 'content' | 'details';
   thinkingDisabled?: boolean;
 }
 
-/** 只使用已确认的官方接口契约，不能把第三方模型别名当成官方协议。 */
+const replayFormats: Readonly<Record<string, 'native' | 'content' | 'details' | 'signature'>> = {
+  'api.moonshot.cn': 'native',
+  'api.moonshot.ai': 'native',
+  'api.kimi.com': 'native',
+  'api.kimi.ai': 'native',
+  'api.deepseek.com': 'native',
+  'api.mistral.ai': 'content',
+  'openrouter.ai': 'details',
+  'generativelanguage.googleapis.com': 'signature',
+};
+
+/** 签名是不可解释的整值。只读取已知位置，不能把服务端返回的其他扩展或执行参数混入回放。 */
+function signatureFields(value: unknown): PromptThoughtSignatures {
+  if (!isObject(value)) return {};
+  const result: PromptThoughtSignatures = {};
+  if (typeof value.thought_signature === 'string' && value.thought_signature) result.thought_signature = value.thought_signature;
+  if (typeof value.thoughtSignature === 'string' && value.thoughtSignature) result.thoughtSignature = value.thoughtSignature;
+  return result;
+}
+
+export function readThoughtSignatures(value: unknown): PromptThoughtSignatures {
+  const result = signatureFields(value);
+  if (isObject(value) && isObject(value.extra_content)) {
+    const google = signatureFields(value.extra_content.google);
+    if (Object.keys(google).length) result.extra_content = { google };
+  }
+  return result;
+}
+
+function hasThoughtSignature(value: unknown): boolean {
+  return isObject(value) && Object.keys(readThoughtSignatures(value)).length > 0;
+}
+
+/** 中转站可能混用多个协议字段，按实际返回的载体回放，不用模型别名推测路由。 */
+export function encodeAssistantReplay(host: string, replay: OpenAIReasoningReplay): OpenAIReasoningReplay {
+  const format = replayFormats[host];
+  const { content, reasoning_content, reasoning_details } = replay;
+  return {
+    ...(content !== undefined ? { content } : {}),
+    ...(reasoning_content !== undefined && format !== 'content' && format !== 'signature'
+      && !(format === 'details' && reasoning_details) ? { reasoning_content } : {}),
+    ...(reasoning_details && format !== 'native' && format !== 'content' ? { reasoning_details } : {}),
+    ...readThoughtSignatures(replay),
+  };
+}
+
 export function reasoningReplayContract(baseURL: string): ReasoningCompletionContext['replayContract'] {
-  const host = new URL(baseURL).hostname;
-  if (host === 'api.deepseek.com') return 'native';
-  if (host === 'api.mistral.ai') return 'content';
+  const format = replayFormats[new URL(baseURL).hostname];
+  if (format === 'native' || format === 'content') return format;
   // OpenRouter 的特殊块与未知中转站都不能在载荷损坏时假定 details 无关紧要。
   return 'details';
 }
@@ -95,6 +141,9 @@ export class OpenAIMessageDecoder {
   private source: ReasoningSource | undefined;
   private leadingReasoningWhitespace = new Map<ReasoningSource, string>();
   private rawContent: (string | unknown[])[] = [];
+  private signatures: PromptThoughtSignatures = {};
+  private rawReasoningContent?: string;
+  private rawReasoning?: string;
   private structured = false;
   private details = new Map<string, Record<string, unknown>>();
   private detailTextLengths = new Map<string, number>();
@@ -113,8 +162,11 @@ export class OpenAIMessageDecoder {
 
   append(message: OpenAIAssistantPayload): TextDelta[] {
     this.frame++;
+    Object.assign(this.signatures, readThoughtSignatures(message));
     const output: TextDelta[] = [];
     const primary = message.reasoning_content;
+    if (typeof primary === 'string') this.rawReasoningContent = (this.rawReasoningContent ?? '') + primary;
+    if (typeof message.reasoning === 'string') this.rawReasoning = (this.rawReasoning ?? '') + message.reasoning;
     // 兼容接口可能用空串占位，同时在别名字段里返回实际思考。
     const native = primary == null || primary === '' ? message.reasoning ?? primary : primary;
     if (native != null) {
@@ -132,6 +184,7 @@ export class OpenAIMessageDecoder {
     const body: string[] = [];
     const thought: string[] = [];
     for (const block of blocks) {
+      if (hasThoughtSignature(block)) this.structured = true;
       if (isObject(block) && (block.type === 'thinking' || block.type === 'reasoning')) {
         this.structured = true;
         // 只读明确的可读字段，signature／data 等即使是字符串也不能变成正文或思考。
@@ -158,7 +211,18 @@ export class OpenAIMessageDecoder {
     decoder.frame = this.frame;
     const snapshot = { ...message };
     // 兼容站的收尾 message 可能只汇总正文；未提供的通道不表示撤销已经收到的思考。
-    if (snapshot.content == null) snapshot.content = this.originalContent();
+    const signatureOnly = snapshot.content === '' && (hasThoughtSignature(message)
+      || (Array.isArray(message.reasoning_details) && message.reasoning_details.some(hasThoughtSignature))
+      || (Array.isArray(message.tool_calls) && message.tool_calls.some(hasThoughtSignature)));
+    if (this.rawContent.length && (snapshot.content == null || signatureOnly)) {
+      const previous = this.originalContent();
+      if (snapshot.content !== null || previous !== '') snapshot.content = previous;
+    }
+    // 纯文本汇总没有位置承载分片里的签名，正文一致时保留已收到的有序块。
+    if (this.structured && snapshot.content === this.contentText
+      && this.rawContent.some(part => Array.isArray(part) && part.some(hasThoughtSignature))) {
+      snapshot.content = this.originalContent();
+    }
     if (snapshot.reasoning_content == null && snapshot.reasoning == null && this.hasNativeReasoning) {
       snapshot.reasoning_content = this.nativeReasoning;
     }
@@ -189,7 +253,10 @@ export class OpenAIMessageDecoder {
     this.contentText = result.contentText;
     this.reasoningText = result.reasoningText;
     this.tags = decoder.tags;
+    Object.assign(this.signatures, decoder.signatures);
     this.rawContent = decoder.rawContent;
+    if (message.reasoning_content != null) this.rawReasoningContent = decoder.rawReasoningContent;
+    this.rawReasoning = decoder.rawReasoning ?? this.rawReasoning;
     this.structured = decoder.structured;
     this.nativeReasoning = decoder.nativeReasoning;
     this.hasNativeReasoning = decoder.hasNativeReasoning;
@@ -214,7 +281,7 @@ export class OpenAIMessageDecoder {
   }
 
   result(): AssistantTextResult {
-    const replay: OpenAIReasoningReplay = {};
+    const replay: OpenAIReasoningReplay = { ...this.signatures };
     if (this.structured || this.tags.recognized) {
       replay.content = this.originalContent();
     }
@@ -235,6 +302,18 @@ export class OpenAIMessageDecoder {
   /** 回放裁决晚于解析，但早于成功终态；工具执行者只会收到通过裁决的模型回合。 */
   complete(context: ReasoningCompletionContext, trimContent = false): AssistantTextResult {
     let result = this.result();
+    if (context.hasToolCalls) {
+      const signedCalls = (context.toolCalls ?? []).flatMap(call => {
+        const signatures = readThoughtSignatures(call);
+        return Object.keys(signatures).length ? [[call.id, signatures] as const] : [];
+      });
+      result.reasoningReplay = {
+        ...result.reasoningReplay,
+        ...(signedCalls.length ? { toolSignatures: Object.fromEntries(signedCalls) } : {}),
+        content: this.rawContent.length ? this.originalContent() : null,
+        ...(this.hasNativeReasoning ? { reasoning_content: this.rawReasoningContent ?? this.rawReasoning } : {}),
+      };
+    }
     if (trimContent) {
       const contentText = result.contentText.trim();
       result = { ...result, text: contentText, contentText,
@@ -275,6 +354,18 @@ export class OpenAIMessageDecoder {
     if (!text) return;
     this.contentText += text;
     output.push({ type: 'answer_delta', text });
+  }
+
+  originalMessage(toolCalls: unknown[]): OpenAIAssistantPayload {
+    return {
+      role: 'assistant',
+      ...this.signatures,
+      content: this.rawContent.length ? this.originalContent() : null,
+      ...(this.rawReasoningContent !== undefined ? { reasoning_content: this.rawReasoningContent } : {}),
+      ...(this.rawReasoning !== undefined ? { reasoning: this.rawReasoning } : {}),
+      ...(this.details.size && !this.detailsUnsafe ? { reasoning_details: [...this.details.values()] } : {}),
+      ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+    };
   }
 
   private originalContent(): string | unknown[] {

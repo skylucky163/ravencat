@@ -4,7 +4,6 @@ import type { PromptToolInstructionsSlot } from '@shared/prompt';
 import {
   AgentRunEventQueue,
   type AgentRunEvent,
-  type AgentRunTerminalResult,
 } from '@platform/agentRuntime';
 import { getChatReplyRuntimeDependencies } from '../application/ChatReplyRuntimeDependencies';
 import { assertChatReplyNotAborted } from '../application/ChatReplyAbort';
@@ -22,7 +21,7 @@ import type { IMessageRepository } from '../../messages/domain/MessageRepository
 import {
   createAgentTransientTimelineSink,
 } from '../../messages/application/AgentTransientTimeline';
-import { ChatAgentModelGateway } from './ChatAgentModelGateway';
+import { ChatAgentModelGateway, ChatAgentModelRequestError } from './ChatAgentModelGateway';
 import { ChatAgentRunProjector } from './ChatAgentRunProjector';
 import { createChatAgentTask } from './ChatAgentTask';
 import type { AgentTimelineTransientSink } from './ChatAgentTimeline';
@@ -44,10 +43,6 @@ export interface RunChatAgentReplyFlowParams {
   timelineSink?: AgentTimelineTransientSink;
 }
 
-export interface ChatAgentReplyFlowResult {
-  completed: boolean;
-}
-
 export async function runChatAgentReplyFlow({
   sessionId,
   originalUserText,
@@ -61,7 +56,7 @@ export async function runChatAgentReplyFlow({
   client,
   persistence,
   timelineSink: providedTimelineSink,
-}: RunChatAgentReplyFlowParams): Promise<ChatAgentReplyFlowResult> {
+}: RunChatAgentReplyFlowParams): Promise<void> {
   // 主动回复也可能由此生成运行编号；执行、工具状态和正文必须消费同一份身份。
   const runtimeContext = {
     ...providedRuntimeContext,
@@ -92,9 +87,11 @@ export async function runChatAgentReplyFlow({
     },
   });
   const task = createChatAgentTask({
-    type: runtimeContext.groupChat ? 'group_chat_reply' : 'chat_reply',
+    type: runtimeContext.mail ? 'mail_reply'
+      : runtimeContext.groupChat ? 'group_chat_reply'
+      : runtimeContext.relatedEntityType === 'directChatBlockChanged' ? 'direct_block_reaction' : 'chat_reply',
     runId,
-    goal: modelTransport === 'stream'
+    goal: modelTransport === 'stream' && !runtimeContext.groupChat
       ? resolveChatGoal(requestMessages)
       : originalUserText,
     assistantId: aiConfig.id,
@@ -115,20 +112,23 @@ export async function runChatAgentReplyFlow({
       : { kind: 'legacy', persistence },
     stopRuntime: linkedCancellation.stop,
     replyRunId: runId,
-    finalAssistantPolicy: runtimeContext.canDeclineUserReply ? 'user_reply_may_decline'
+    finalAssistantPolicy: canDeclineGroupSpeech ? 'group_speech'
+      : runtimeContext.canDeclineUserReply ? 'user_reply_may_decline'
       : runtimeContext.inputSource === 'application' && runtimeContext.allowSilentReply ? 'autonomous_reply' : 'commit_as_reply',
     timelineSink,
   });
 
-  let hasToolCall = false;
-  let hasExecutedTool = false;
+  if (modelTransport === 'stream') {
+    persistence.bindVisibleText?.(() => projector.freezeVisibleText());
+  }
+
   const projectEvent = async (event: AgentRunEvent): Promise<void> => {
     persistence.observeRunEvent?.(event);
-    observeEvent(event);
     if (event.type === 'model_turn_completed') {
       await projector.projectModelTurn(
         event.stepIndex,
-        modelGateway.takeCompletedTurn(event.stepIndex)
+        modelGateway.takeCompletedTurn(event.stepIndex),
+        event.hasUnexposedTools,
       );
       return;
     }
@@ -143,9 +143,6 @@ export async function runChatAgentReplyFlow({
     const result = await dependencies.agent.run({
       runId,
       task,
-      openToolPackageIds: persistence.readOpenToolPackageIds
-        ? await persistence.readOpenToolPackageIds()
-        : [],
       initialHistory: [],
       signal: linkedCancellation.signal,
       eventSink: eventQueue ? eventQueue.enqueue.bind(eventQueue) : projectEvent,
@@ -161,41 +158,15 @@ export async function runChatAgentReplyFlow({
     });
     await eventQueue?.drain();
 
-    const modelRequestError = result.terminalCode === 'MODEL_REQUEST_FAILED'
-      ? modelGateway.requireModelRequestError()
-      : null;
-    if (modelTransport === 'stream' && canFallbackToComplete(
-      result,
-      modelGateway.hasObservedModelOutput(),
-      hasToolCall,
-      hasExecutedTool,
-      modelRequestError?.parameterRejected
-    )) {
-      return { completed: false };
-    }
-    if (modelRequestError) {
+    if (result.terminalCode === 'MODEL_REQUEST_FAILED') {
       await projector.failRun(result);
-      throw modelRequestError;
+      throw result.error
+        ? new ChatAgentModelRequestError(result.error)
+        : modelGateway.requireModelRequestError();
     }
     await projector.completeRun(result);
-    return { completed: true };
   } finally {
     linkedCancellation.dispose();
-  }
-
-  function observeEvent(event: AgentRunEvent): void {
-    if (event.type === 'tool_call_proposed') {
-      hasToolCall = true;
-      return;
-    }
-    if (event.type === 'tool_call_started') {
-      hasToolCall = true;
-      hasExecutedTool = true;
-      return;
-    }
-    if (event.type === 'tool_call_completed') {
-      hasToolCall = true;
-    }
   }
 }
 
@@ -209,22 +180,6 @@ function requireAgentTimelineCommitPort(
     commitAgentTimeline: (params) => persistence.commitAgentTimeline!(params),
     commitAgentOutput: persistence.commitAgentOutput,
   };
-}
-
-export function canFallbackToComplete(
-  result: AgentRunTerminalResult,
-  hasObservedModelOutput: boolean,
-  hasToolCall: boolean,
-  hasExecutedTool: boolean,
-  parameterRejected = false,
-): boolean {
-  if (result.terminalCode !== 'MODEL_REQUEST_FAILED' && result.terminalCode !== 'MODEL_PROTOCOL_ERROR') {
-    return false;
-  }
-  return !parameterRejected
-    && !hasObservedModelOutput
-    && !hasToolCall
-    && !hasExecutedTool;
 }
 
 export function createLinkedCancellation(source: AbortSignal | undefined): {

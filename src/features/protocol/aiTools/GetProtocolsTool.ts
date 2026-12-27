@@ -26,7 +26,7 @@ interface GetProtocolsResult {
  */
 export const definition = {
   name: 'getProtocols',
-  description: '查看当前 AI 协议空间的全部条目及 ID，用于管理；正文已自动注入，不必为读正文查询。',
+  description: '看看目前有哪些协议。需要 ID 时用这个。',
   parameters: {
     type: 'object',
     properties: {},

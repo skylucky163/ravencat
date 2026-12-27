@@ -16,6 +16,7 @@ export type {
   AgentRuntimeRequest,
 } from './AgentRuntime';
 export type {
+  AgentDeferredToolPackageHint,
   AgentModelTurnRequest,
   AgentRunModelGateway,
 } from './AgentRunLoop';

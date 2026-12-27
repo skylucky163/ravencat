@@ -5,8 +5,8 @@ import type { ChatMessage } from '../../messages/domain/ChatMessage';
 import { DEEPSEEK_HISTORY_IMPORT_SOURCE } from '../../messages/domain/DeepSeekImport';
 import { buildGroupMentionModelText } from '../../group/application/GroupMentionModelText';
 import { CHAT_NON_TOOL_MESSAGE_SQL, timelineOrderedMessagesCte, timelineProjectionOrderBy, timelineCursorCondition, toolHistoryCreatedAtSql } from '../../messages/infrastructure/ChatTimelineSql';
-import { parseChatContextCursor, projectChatContextMessage, type ChatCanonicalCursor, type ChatContextItem } from '../domain/ChatContext';
-import { editChatSummaryText, ChatSummaryEditError, type ChatSummaryTextEdit, CHAT_SUMMARY_MAX_AUTOMATIC_ATTEMPTS, DEFAULT_CHAT_SUMMARY_SETTINGS, hasChatSummaryFixedStart, type ChatFixedStartTarget, type ChatSummaryAddition, type ChatSummaryCallBoundary, type ChatSummaryClaim, type ChatSummaryRepository, type ChatSummarySegment, type ChatSummarySettings, type ChatSummarySettingsPatch, type SecondaryChatSummaryClaim, type ChatSummarySearchInput, type ChatSummaryTask, type ChatSummaryTaskClaim, type ChatSummaryFailure, type ChatSummaryCallDiagnostics, type ChatSummaryLevel, type ChatSummaryContextOptions, ChatBackgroundContextOptions, ChatBackgroundContext } from '../domain/ChatSummaryRepository';
+import { attachChatModelReplays, parseChatContextCursor, projectChatContextMessage, type ChatCanonicalCursor, type ChatContextItem } from '../domain/ChatContext';
+import { editChatSummaryText, ChatSummaryEditError, ChatSummaryRewriteError, type ChatSummaryTextEdit, CHAT_SUMMARY_MAX_AUTOMATIC_ATTEMPTS, DEFAULT_CHAT_SUMMARY_SETTINGS, hasChatSummaryFixedStart, type ChatFixedStartTarget, type ChatSummaryAddition, type ChatSummaryCallBoundary, type ChatSummaryClaim, type ChatSummaryRepository, type ChatSummarySegment, type ChatSummarySettings, type ChatSummarySettingsPatch, type SecondaryChatSummaryClaim, type ChatSummarySearchInput, type ChatSummaryTask, type ChatSummaryTaskClaim, type ChatSummaryFailure, type ChatSummaryCallDiagnostics, type ChatSummaryLevel, type ChatSummaryContextOptions, ChatBackgroundContextOptions, ChatBackgroundContext, type ChatSummaryRewriteAvailability, type ChatSummaryRewriteExpected, type ChatSummaryRewriteSource } from '../domain/ChatSummaryRepository';
 import type { CallSummarySource } from '@features/calls';
 import { buildConversationTimeline, isArchivedGroupToolEvent, selectSummaryRange, type ConversationContextItem } from '../domain/ChatSummaryTimeline';
 
@@ -114,10 +114,12 @@ async function completeTask(tx: DatabaseTransactionExecutor, taskId: string, seg
 interface SegmentRow {
   id: string; conversation_id: string; sequence: number; content: string;
   message_count: number; batch_size: number | null; source_start_at: string | null; source_end_at: string | null;
+  from_cursor: string | null; to_cursor: string | null; source_call_ids_json: string | null;
   time_zone: string; created_at: string; updated_at: string;
   level: ChatSummarySegment['level']; compaction_id: string | null; context_sequence: number | null;
 }
 interface ContextRow {
+  model_replay_json: string | null; turn_run_id: string | null; segment_total: number; segment_index: number;
   id: number; session_id: string; text: string; is_me: number; sender_type: ChatMessage['senderType'];
   status: ChatMessage['status']; delivery_status: ChatMessage['deliveryStatus']; created_at: string; time: string;
   metadata_json: string | null; reply_to_text: string | null; logical_message_id: string | null;
@@ -181,11 +183,13 @@ function claimKey(claim: ChatSummaryClaim): string {
   return JSON.stringify({ toCursor: claim.toCursor, callIds: claim.calls.map((call) => call.info.callId) });
 }
 interface ReadItemsOptions {
+  replayTarget?: ChatSummaryContextOptions['replayTarget'];
   visibleOnly?: boolean; after?: ChatCanonicalCursor | null; includeMessageId?: number; messageId?: number;
   fixedTurnRunId?: string;
   importedHistoryLimit?: number;
   includePrivateDeclineReason?: boolean;
   throughReplyCursor?: number;
+  through?: ChatCanonicalCursor;
 }
 type ReadContextItem = ChatContextItem & { fixedPreview?: string };
 const isImportedHistory = `json_extract(CASE WHEN json_valid(m.metadata_json) THEN m.metadata_json END, '$.importSource') IS '${DEEPSEEK_HISTORY_IMPORT_SOURCE}'`;
@@ -198,15 +202,29 @@ async function readItems(db: DatabaseReadExecutor, conversationId: string, optio
 async function readItemPage(
   db: DatabaseReadExecutor,
   conversationId: string,
-  { visibleOnly = true, after = null, includeMessageId, messageId, fixedTurnRunId, limit, importedHistoryLimit, includePrivateDeclineReason, throughReplyCursor }: ReadItemsOptions & { limit?: number },
+  { visibleOnly = true, after = null, through, includeMessageId, messageId, fixedTurnRunId, limit, importedHistoryLimit, includePrivateDeclineReason, throughReplyCursor, replayTarget }: ReadItemsOptions & { limit?: number },
 ): Promise<{ items: ReadContextItem[]; nextCursor: ChatCanonicalCursor | null; hasMore: boolean }> {
   const group = await db.getFirstAsync<{ id: string }>('SELECT id FROM group_chats WHERE id = ?', [conversationId]);
   const members = group ? await db.getAllAsync<{ aiAssistantId: string; agentId: string; name: string }>(`SELECT m.ai_assistant_id AS aiAssistantId,
     m.agent_id AS agentId, a.name FROM group_chat_members m JOIN ai_assistants a ON a.id = m.ai_assistant_id WHERE m.group_id = ?`, [conversationId]) : [];
-  const condition = after ? timelineCursorCondition('ASC', {
-    timeline_order_created_at: after[0], timeline_order_anchor_id: after[1],
-    timeline_order_item_index: after[2], id: after[3],
-  }) : null;
+  const cursorFilters: string[] = [];
+  const cursorParams: (string | number | null)[] = [];
+  if (after) {
+    const condition = timelineCursorCondition('ASC', {
+      timeline_order_created_at: after[0], timeline_order_anchor_id: after[1],
+      timeline_order_item_index: after[2], id: after[3],
+    });
+    cursorFilters.push(condition.sql);
+    cursorParams.push(...condition.params);
+  }
+  if (through) {
+    const upper = timelineCursorCondition('ASC', {
+      timeline_order_created_at: through[0], timeline_order_anchor_id: through[1],
+      timeline_order_item_index: through[2], id: through[3],
+    });
+    cursorFilters.push(`NOT (${upper.sql})`);
+    cursorParams.push(...upper.params);
+  }
   const importedHistoryFilter = importedHistoryLimit === undefined ? ''
     : importedHistoryLimit === 0 ? `AND NOT (${isImportedHistory})`
       : `AND (NOT (${isImportedHistory}) OR m.id IN (
@@ -241,12 +259,13 @@ async function readItemPage(
     SELECT o.*, p.turn_run_id IS NOT NULL AS agent_activity_pending
     FROM ordered_messages o
     LEFT JOIN pending_activity_runs p ON p.turn_run_id = o.turn_run_id
-    ${condition ? `WHERE ${condition.sql}${includeMessageId !== undefined ? ' OR id = ?' : ''}` : ''}
+    ${cursorFilters.length ? `WHERE (${cursorFilters.join(' AND ')})${includeMessageId !== undefined ? ' OR id = ?' : ''}` : ''}
     ORDER BY ${timelineProjectionOrderBy('ASC')}${limit === undefined ? '' : ' LIMIT ?'}`, [conversationId, ...(group ? [] : [conversationId]), ...(messageId !== undefined ? [messageId] : []),
       ...(fixedTurnRunId === undefined ? [] : [fixedTurnRunId]),
       ...(importedHistoryLimit === undefined || importedHistoryLimit === 0 ? [] : [conversationId, importedHistoryLimit]),
       ...(throughReplyCursor === undefined ? [] : [throughReplyCursor]), conversationId,
-      ...(condition?.params ?? []), ...(condition && includeMessageId !== undefined ? [includeMessageId] : []), ...(limit === undefined ? [] : [limit])]);
+      ...cursorParams, ...(cursorFilters.length && includeMessageId !== undefined ? [includeMessageId] : []), ...(limit === undefined ? [] : [limit])]);
+  const replayMessages: ChatMessage[] = [];
   const items = rows.flatMap((row): ReadContextItem[] => {
     const cursor: ChatCanonicalCursor = [row.timeline_order_created_at, row.timeline_order_anchor_id, row.timeline_order_item_index, row.id];
     const message: ChatMessage = { id: row.id, sessionId: row.session_id, text: row.text,
@@ -255,6 +274,11 @@ async function readItemPage(
       showTimeSeparatorBefore: false, status: row.status, deliveryStatus: row.delivery_status,
       metadataJson: row.metadata_json, replyToText: row.reply_to_text, logicalMessageId: row.logical_message_id };
     const item = projectChatContextMessage(message, cursor, !group && includePrivateDeclineReason);
+    if (replayTarget && item && !row.agent_activity_pending
+      && (row.model_replay_json || row.segment_total > 1 || row.sender_type === 'system')) {
+      replayMessages.push({ ...message, turnRunId: row.turn_run_id,
+        segmentTotal: row.segment_total, modelReplayJson: row.model_replay_json ?? undefined });
+    }
     if (fixedTurnRunId !== undefined) {
       if (!item || row.agent_activity_pending) return [];
       if (message.senderType === 'assistant' && item.kind === 'dialogue') return [item];
@@ -277,6 +301,7 @@ async function readItemPage(
     // 整个自主 run 在终态前仍可追加条目，不能只保护当前正在流式写入的那一行。
     return item ? [{ ...item, ...(row.agent_activity_pending ? { pending: true as const } : {}) }] : [];
   });
+  if (replayTarget) attachChatModelReplays(items, replayMessages, replayTarget);
   const last = rows.at(-1);
   return { items, hasMore: limit !== undefined && rows.length === limit,
     nextCursor: last ? [last.timeline_order_created_at, last.timeline_order_anchor_id, last.timeline_order_item_index, last.id] : null };
@@ -351,12 +376,65 @@ async function insertSegment(tx: DatabaseTransactionExecutor, conversationId: st
     }
   }
   const sequence = await tx.getFirstAsync<{ next_sequence: number }>('SELECT COALESCE(MAX(sequence), 0) + 1 AS next_sequence FROM chat_summary_segments WHERE conversation_id = ?', [conversationId]);
+  // 自动一级摘要记录本批实际使用的通话；手动与二级记录不参与来源归属。
+  const sourceCallIds = claim === null ? null : JSON.stringify([...new Set(claim.calls.map((call) => call.info.callId))]);
   await tx.runAsync(`INSERT INTO chat_summary_segments
-    (id, conversation_id, sequence, content, from_cursor, to_cursor, message_count, batch_size, source_start_at, source_end_at, time_zone, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    (id, conversation_id, sequence, content, from_cursor, to_cursor, source_call_ids_json, message_count, batch_size, source_start_at, source_end_at, time_zone, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   [id, conversationId, sequence!.next_sequence, content, claim?.fromCursor ? JSON.stringify(claim.fromCursor) : null,
-    claim?.toCursor ? JSON.stringify(claim.toCursor) : null, count, claim?.batchSize ?? null,
+    claim?.toCursor ? JSON.stringify(claim.toCursor) : null, sourceCallIds, count, claim?.batchSize ?? null,
     times[0] ?? null, times[times.length - 1] ?? null, timeZone, now, now]);
+}
+function parseSourceCallIds(row: SegmentRow): string[] | null {
+  return row.source_call_ids_json === null ? null : JSON.parse(row.source_call_ids_json) as string[];
+}
+function hashRewriteFingerprint(value: string): string {
+  let h1 = 0xdeadbeef ^ value.length, h2 = 0x41c6ce57 ^ value.length;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36) + ':' + value.length.toString(36);
+}
+/** 指纹只包含进入模型的有效来源事实；已读、展示状态和无关元数据不参与。 */
+function rewriteSourcePayload(messages: readonly ConversationContextItem[], calls: readonly CallSummarySource[]) {
+  return {
+    messages: messages.map((item) => ({
+      source: item.source, speaker: item.speaker, timestamp: item.timestamp, content: item.content,
+      callId: item.callId ?? null,
+      ...(item.isVoiceMessage ? { isVoiceMessage: true } : {}),
+      ...(item.actor ? { actor: item.actor } : {}),
+      ...(item.sharedRecord ? { sharedRecord: item.sharedRecord, sharedComment: item.sharedComment } : {}),
+      ...(item.sharedMoment ? { sharedMoment: item.sharedMoment } : {}),
+    })),
+    calls: calls.map((call) => ({ ...call.info, historyStartsAfter: call.historyStartsAfter })),
+  };
+}
+function buildRewriteBaseToken(row: SegmentRow, messages: readonly ConversationContextItem[], calls: readonly CallSummarySource[]): string {
+  return hashRewriteFingerprint(JSON.stringify({
+    target: { id: row.id, sequence: row.sequence, createdAt: row.created_at, updatedAt: row.updated_at,
+      content: row.content, fromCursor: row.from_cursor, toCursor: row.to_cursor, batchSize: row.batch_size,
+      sourceCallIds: row.source_call_ids_json },
+    source: rewriteSourcePayload(messages, calls),
+  }));
+}
+async function rewriteTransaction<T>(name: string, operation: (tx: DatabaseTransactionExecutor) => Promise<T>): Promise<T> {
+  try {
+    return await executor(name, 'interactive').withExclusiveTransactionAsync(operation);
+  } catch (error) {
+    if (error instanceof CoordinatedDatabaseError && error.cause instanceof ChatSummaryRewriteError) throw error.cause;
+    throw error;
+  }
+}
+async function requireRewriteTarget(tx: DatabaseTransactionExecutor, conversationId: string, segmentId: string) {
+  const row = await tx.getFirstAsync<SegmentRow>(`SELECT * FROM chat_summary_segments
+    WHERE conversation_id = ? AND id = ? AND level = 'primary'`, [conversationId, segmentId]);
+  if (!row) throw new ChatSummaryRewriteError('这段一级摘要已不存在');
+  if (row.batch_size === null) throw new ChatSummaryRewriteError('手动新增的摘要没有对应的原始对话，无法重新总结');
+  return row;
 }
 export class SQLiteChatSummaryRepository implements ChatSummaryRepository {
   constructor(private readonly readCalls: CallSourceReader) {}
@@ -459,7 +537,7 @@ export class SQLiteChatSummaryRepository implements ChatSummaryRepository {
     });
   }
 
-  async readContext(conversationId: string, protectedMessageIds: readonly number[], { importedHistoryLimit, includePrivateDeclineReason, consumedUserMessagesOnly }: ChatSummaryContextOptions = {}) {
+  async readContext(conversationId: string, protectedMessageIds: readonly number[], { importedHistoryLimit, includePrivateDeclineReason, consumedUserMessagesOnly, replayTarget }: ChatSummaryContextOptions = {}) {
     return executor('context', 'interactive').withExclusiveTransactionAsync(async (tx) => {
       const state = await readState(tx, conversationId);
       const settings = await readSettings(tx, conversationId);
@@ -482,7 +560,7 @@ export class SQLiteChatSummaryRepository implements ChatSummaryRepository {
       const raw = await readItems(tx, conversationId, { after: fixed ? fixed.cursor
         : settings.generationEnabled ? parseChatContextCursor(state.processed_cursor) : null,
         ...(fixed ? { includeMessageId: fixed.messageId } : { importedHistoryLimit }), includePrivateDeclineReason,
-        throughReplyCursor: turn?.reply_cursor });
+        throughReplyCursor: turn?.reply_cursor, replayTarget });
       const protectedIds = new Set(protectedMessageIds);
       // 未消费输入及其已封存的中断正文由固定输入组装器按原任务顺序提供，普通历史不再重复注入。
       const protectedReplies = protectedMessageIds.length ? await tx.getAllAsync<{ id: number }>(`SELECT m.id FROM messages m
@@ -790,6 +868,71 @@ export class SQLiteChatSummaryRepository implements ChatSummaryRepository {
       if (segment.content !== expectedContent) throw new ChatSummaryEditError('一级摘要已变化，请重新查询后再删除');
       await deleteSegmentInTransaction(tx, conversationId, segmentId);
     });
+  }
+  async readPrimaryRewriteAvailability(conversationId: string, segmentId: string): Promise<ChatSummaryRewriteAvailability> {
+    return rewriteTransaction('rewriteAvailability', async (tx) => {
+      const row = await tx.getFirstAsync<SegmentRow>(`SELECT * FROM chat_summary_segments
+        WHERE conversation_id = ? AND id = ?`, [conversationId, segmentId]);
+      if (!row || row.level !== 'primary') return { available: false, reason: '这段摘要已不存在或不是一级摘要。', legacyCallSource: false };
+      if (row.batch_size === null) return { available: false, reason: '手动新增的摘要没有对应的原始对话，无法重新总结。', legacyCallSource: false };
+      const legacyCallSource = row.source_call_ids_json === null;
+      const source = await this.readRewriteSourceFacts(tx, conversationId, row);
+      if (!source.timeline.length) return { available: false, legacyCallSource,
+        reason: legacyCallSource ? '这段摘要由旧版本生成，未记录通话来源且没有可用的普通聊天原文，无法重新总结。' : '对应的原始对话已不存在，无法重新总结。' };
+      return { available: true, reason: null, legacyCallSource };
+    });
+  }
+  async readPrimaryRewriteSource(conversationId: string, segmentId: string, expected: ChatSummaryRewriteExpected): Promise<ChatSummaryRewriteSource> {
+    return rewriteTransaction('rewriteSource', async (tx) => {
+      const row = await requireRewriteTarget(tx, conversationId, segmentId);
+      if (row.content !== expected.content || row.updated_at !== expected.updatedAt) {
+        throw new ChatSummaryRewriteError('这段摘要已被修改，请重新打开后再重新总结');
+      }
+      const source = await this.readRewriteSourceFacts(tx, conversationId, row);
+      if (!source.timeline.length) {
+        throw new ChatSummaryRewriteError(row.source_call_ids_json === null
+          ? '这段摘要由旧版本生成，未记录通话来源且没有可用的普通聊天原文，无法重新总结'
+          : '对应的原始对话已不存在，无法重新总结');
+      }
+      const previous = (await tx.getAllAsync<SegmentRow>(`SELECT * FROM chat_summary_segments
+        WHERE conversation_id = ? AND level = 'primary' AND sequence < ? ORDER BY sequence`, [conversationId, row.sequence])).map(mapSegment);
+      const settings = await readSettings(tx, conversationId);
+      return { segment: mapSegment(row), previous, messages: source.timeline, calls: source.calls,
+        requestSettings: requestSettings(settings), baseToken: buildRewriteBaseToken(row, source.timeline, source.calls) };
+    });
+  }
+  async saveRewrittenPrimarySummary(conversationId: string, segmentId: string, baseToken: string, content: string, now: string): Promise<void> {
+    await rewriteTransaction('rewriteSave', async (tx) => {
+      const row = await requireRewriteTarget(tx, conversationId, segmentId);
+      const source = await this.readRewriteSourceFacts(tx, conversationId, row);
+      if (!source.timeline.length) throw new ChatSummaryRewriteError('对应的原始对话已不存在，无法保存重新总结的结果');
+      if (buildRewriteBaseToken(row, source.timeline, source.calls) !== baseToken) {
+        throw new ChatSummaryRewriteError('这段摘要或对应的原始对话已发生变化，请重新总结后再保存');
+      }
+      const result = await tx.runAsync(`UPDATE chat_summary_segments SET content = ?, updated_at = ?
+        WHERE conversation_id = ? AND id = ? AND level = 'primary' AND content = ? AND updated_at = ?`,
+      [content, now, conversationId, segmentId, row.content, row.updated_at]);
+      if (!result.changes) throw new ChatSummaryRewriteError('这段摘要已发生变化，请重新打开后再保存');
+      await tx.runAsync('UPDATE chat_summary_state SET revision = revision + 1 WHERE conversation_id = ?', [conversationId]);
+    });
+  }
+  private async readRewriteSourceFacts(tx: DatabaseTransactionExecutor, conversationId: string, row: SegmentRow) {
+    const fromCursor = parseChatContextCursor(row.from_cursor);
+    const toCursor = parseChatContextCursor(row.to_cursor);
+    const raw = toCursor === null ? [] : (await readItems(tx, conversationId, {
+      after: fromCursor, through: toCursor, importedHistoryLimit: 0,
+    })).filter((item) => item.pending !== true);
+    const sourceCallIds = parseSourceCallIds(row);
+    let calls: CallSummarySource[] = [];
+    if (sourceCallIds !== null && sourceCallIds.length > 0) {
+      const boundary = await readCallBoundary(tx, conversationId);
+      calls = await this.readCalls(tx, conversationId, {
+        processedCallIds: [], historyStartsAfter: boundary.historyStartsAfter, includedCallIds: sourceCallIds,
+      });
+    }
+    const timeline = buildConversationTimeline(raw, calls);
+    const usedCallIds = new Set(timeline.map((item) => item.callId));
+    return { timeline, calls: calls.filter((call) => usedCallIds.has(call.info.callId)) };
   }
   async create(conversationId: string, segmentId: string, content: string, now: string, timeZone: string) {
     await executor('create').withExclusiveTransactionAsync(async (tx) => {

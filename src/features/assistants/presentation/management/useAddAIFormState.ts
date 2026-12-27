@@ -28,7 +28,7 @@ interface UseAddAIFormStateResult {
   systemPrompt: string;
   setSystemPrompt: (prompt: string) => void;
   currentStep: number;
-  handleSave: () => Promise<void>;
+  handleSave: (supportedParameters?: readonly string[]) => Promise<void>;
   fillServiceConnection(service: { id: string; baseUrl: string; apiKey: string }): void;
 }
 
@@ -45,7 +45,7 @@ export default function useAddAIFormState({ onAdded, onBack }: UseAddAIFormState
     selectedModel,
   }), [apiBaseUrl, apiKey, selectedModel]);
 
-  const handleSave = useCallback(async () => {
+  const handleSave = useCallback(async (supportedParameters?: readonly string[]) => {
     const validationError = getAddAIFormError({
       name,
       apiBaseUrl,
@@ -68,6 +68,7 @@ export default function useAddAIFormState({ onAdded, onBack }: UseAddAIFormState
         systemPrompt,
       });
 
+      if (supportedParameters) newAI.thinkingPolicy = { supportedParameters };
       await createAIAssistant(newAI);
       onAdded?.();
       onBack?.();

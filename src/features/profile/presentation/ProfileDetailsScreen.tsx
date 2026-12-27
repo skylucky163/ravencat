@@ -1,10 +1,9 @@
 import React, { useEffect } from 'react';
-import { ActivityIndicator, ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ThemedSurface, useThemedStyles } from '@shared/theme';
-import { Button, UserAvatar } from '@shared/ui';
+import { useThemedStyles } from '@shared/theme';
+import { Button, ProfileDetailsList, UserAvatar } from '@shared/ui';
 import NavigationHeader from '@shared/ui/NavigationHeader';
-import { AutoSaveErrors } from '@shared/ui/AutoSaveErrors';
 import { USER_PROFILE_FIELDS, type UserProfileField } from '../domain/UserProfileField';
 import type { UserProfile } from '../domain/UserProfile';
 import { PROFILE_FIELD_LABELS, profileFieldValue } from './profileFieldDraft';
@@ -22,35 +21,26 @@ interface Props {
 }
 
 function ProfileDetailsContent({ profile, onBack, onOpenField, onNavigationStateChange }: Props & { profile: UserProfile }) {
-  const styles = useThemedStyles(createProfileDetailsStyles);
   const avatar = useProfileAvatar(profile);
   useEffect(() => { onNavigationStateChange({ dirty: avatar.dirty, flush: avatar.flush }); },
     [avatar.dirty, avatar.flush, onNavigationStateChange]);
-  return <>
-    <NavigationHeader title="个人资料" onGoBack={onBack} />
-    <ScrollView contentContainerStyle={styles.content}>
-      <ThemedSurface nativeGlass variant="card" style={styles.section}>
-        <TouchableOpacity style={styles.row} accessibilityRole="button" accessibilityLabel="修改头像"
-          onPress={avatar.onPress} disabled={avatar.busy} activeOpacity={0.7}>
-          <Text style={styles.label}>头像</Text>
-          <View style={styles.avatar}><UserAvatar name={profile.name} avatarUrl={avatar.avatarUri} size="medium" /></View>
-        </TouchableOpacity>
-        {USER_PROFILE_FIELDS.map((field) => {
-          const value = profileFieldValue(profile, field);
-          return <React.Fragment key={field}>
-            <View style={styles.divider} />
-            <TouchableOpacity style={styles.row} onPress={() => onOpenField(field)} disabled={avatar.busy}
-              accessibilityRole="button" accessibilityLabel={`修改${PROFILE_FIELD_LABELS[field]}`} activeOpacity={0.7}>
-              <Text style={styles.label}>{PROFILE_FIELD_LABELS[field]}</Text>
-              <Text numberOfLines={1} style={[styles.value, !value && styles.emptyValue]}>{value || '未填写'}</Text>
-            </TouchableOpacity>
-          </React.Fragment>;
-        })}
-      </ThemedSurface>
-      <AutoSaveErrors error={avatar.error} blocked={false} retry={avatar.retry} restore={() => void avatar.restore()} />
-      <Text style={styles.note}>填写的个人资料会作为你的人设供 AI 交流时参考。修改自动保存，未填写的项目不会加入人设。</Text>
-    </ScrollView>
-  </>;
+  return <ProfileDetailsList
+    title="个人资料"
+    onBack={onBack}
+    avatar={<UserAvatar name={profile.name} avatarUrl={avatar.avatarUri} size="medium" />}
+    avatarBusy={avatar.busy}
+    onAvatarPress={avatar.onPress}
+    rows={USER_PROFILE_FIELDS.map((field) => ({
+      key: field,
+      label: PROFILE_FIELD_LABELS[field],
+      value: profileFieldValue(profile, field),
+      onPress: () => onOpenField(field),
+    }))}
+    error={avatar.error}
+    onRetry={avatar.retry}
+    onRestore={() => void avatar.restore()}
+    note="填写的个人资料会作为你的人设供 AI 交流时参考。修改自动保存，未填写的项目不会加入人设。"
+  />;
 }
 
 export function ProfileDetailsScreen(props: Props) {

@@ -1,10 +1,25 @@
 /** 普通附件文件在事务外准备，最终资产引用在原有用户消息事务中物化。 */
-import { MEDIA_ASSET_STORAGE_BACKEND, prepareMediaAssetBatch, type CreateMediaAssetInput } from '@features/media';
+import { MEDIA_ASSET_STORAGE_BACKEND, prepareMediaAssetBatch, prepareMediaAssetSource, type MediaAssetBatchInput } from '@features/media';
 import type { DatabaseTransactionExecutor } from '@platform/persistence';
 import type { ChatAttachment, LegacyChatAttachment, StoredChatAttachment } from '../domain/ChatAttachment';
 import type { SharedChatRecord } from '../domain/SharedChatRecord';
 import type { CommitMessageInput } from '../domain/MessageRepository';
 import { CHAT_ATTACHMENT_MIME_BY_EXTENSION } from './ChatAttachmentMime';
+import { getChatImageDraftSource } from './ChatAttachmentDraftFiles';
+
+function mediaInput(attachment: Pick<LegacyChatAttachment, 'fileName' | 'mimeType' | 'width' | 'height'>, sourceUri: string) {
+  const mimeType = attachment.mimeType || CHAT_ATTACHMENT_MIME_BY_EXTENSION[attachment.fileName.toLowerCase().split('.').pop()!];
+  if (!mimeType) throw new Error(`无法识别附件类型：${attachment.fileName}`);
+  return {
+    storageBackend: MEDIA_ASSET_STORAGE_BACKEND.persistentMedia,
+    sourceUri, fileName: attachment.fileName, mimeType,
+    width: attachment.width ?? null, height: attachment.height ?? null, durationMs: null,
+  };
+}
+
+export function prepareChatImageDraft(image: Pick<LegacyChatAttachment, 'fileName' | 'mimeType' | 'width' | 'height'>, uri: string) {
+  return prepareMediaAssetSource(mediaInput(image, uri));
+}
 
 function isLocalAttachment(attachment: ChatAttachment): attachment is LegacyChatAttachment {
   return typeof attachment.localUri === 'string';
@@ -18,23 +33,21 @@ export async function prepareChatAttachments(attachments: readonly ChatAttachmen
     mainIndex: 0,
     thumbnailIndex: null as number | null,
   }));
-  const sources: CreateMediaAssetInput[] = [];
+  const sources: MediaAssetBatchInput[] = [];
   for (const plan of plans) {
     const attachment = plan.attachment;
     plan.mainIndex = sources.length;
-    const mimeType = attachment.mimeType || CHAT_ATTACHMENT_MIME_BY_EXTENSION[attachment.fileName.toLowerCase().split('.').pop()!];
-    if (!mimeType) throw new Error(`无法识别附件类型：${attachment.fileName}`);
-    const main = {
-      storageBackend: MEDIA_ASSET_STORAGE_BACKEND.persistentMedia,
-      sourceUri: attachment.localUri, fileName: attachment.fileName,
-      mimeType,
-      width: attachment.width ?? null, height: attachment.height ?? null, durationMs: null,
-    };
+    const draft = getChatImageDraftSource(attachment.localUri);
+    if (draft) {
+      sources.push(draft);
+      continue;
+    }
+    const main = mediaInput(attachment, attachment.localUri);
     sources.push(main);
     if (attachment.thumbnailUri && attachment.thumbnailUri !== attachment.localUri) {
       plan.thumbnailIndex = sources.length;
       sources.push({ ...main, sourceUri: attachment.thumbnailUri, width: null, height: null,
-        mimeType: CHAT_ATTACHMENT_MIME_BY_EXTENSION[attachment.thumbnailUri.toLowerCase().split('.').pop()!] || mimeType });
+        mimeType: CHAT_ATTACHMENT_MIME_BY_EXTENSION[attachment.thumbnailUri.toLowerCase().split('.').pop()!] || main.mimeType });
     }
   }
   const batch = await prepareMediaAssetBatch(sources);

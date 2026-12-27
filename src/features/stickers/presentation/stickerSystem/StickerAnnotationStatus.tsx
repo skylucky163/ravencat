@@ -5,18 +5,19 @@ import type { Sticker } from '../../domain/Sticker';
 
 interface StatusProps {
   status: Sticker['annotationStatus'];
-  automaticRecognitionEnabled: boolean | null;
+  recognitionEnabled: boolean | null;
   manuallyRequested: boolean;
 }
 
-export function getStickerAnnotationStatusText({ status, automaticRecognitionEnabled, manuallyRequested }: StatusProps): string | null {
+export function getStickerAnnotationStatusText({ status, recognitionEnabled, manuallyRequested }: StatusProps): string | null {
   switch (status) {
     case 'pending':
-      return manuallyRequested ? '单张识别排队中' : automaticRecognitionEnabled === null ? '状态加载中'
-        : automaticRecognitionEnabled ? '排队中' : '自动识别已关闭';
+      return recognitionEnabled === null ? '状态加载中'
+        : !recognitionEnabled ? '视觉识别已关闭'
+          : manuallyRequested ? '单张识别排队中' : '排队中';
     case 'processing': return manuallyRequested ? '单张识别中' : '识别中';
     case 'failed': return '识别失败';
-    case 'manual_required': return '需手动填写含义';
+    case 'manual_required': return '需手动标注';
     case 'ready': return null;
   }
 }

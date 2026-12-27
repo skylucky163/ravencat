@@ -190,7 +190,7 @@ try {
   });
   assertTencentRequest(requests.at(-1), '你好');
   tencentResponse = { Response: { Error: { Code: 'AuthFailure', Message: 'invalid credentials' } } };
-  await assert.rejects(() => translation.translateMessageText({ text: '你好' }), /AuthFailure: invalid credentials/);
+  await assert.rejects(() => translation.translateMessageText({ text: '你好' }), /invalid credentials/);
   tencentResponse = { Response: { TargetText: ' ' } };
   await assert.rejects(() => translation.translateMessageText({ text: '你好' }), /返回为空/);
   tencentStatus = 503;
@@ -249,6 +249,7 @@ try {
   const Form = load('src/features/assistants/presentation/auxiliaryModels/TranslationModelEditScreen.tsx', {
     'react-native': native, 'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' }, '@shared/ui': shared,
     '@shared/theme': uiTheme, '@platform/ai': aiPlatform,
+    '@shared/errors/userFacingError': load('src/shared/errors/userFacingError.ts'),
     '@features/integrations': { ...contract, ...providers, ...translation },
     '@shared/ui/useAutoSaveDraft': hooks,
     '@shared/ui/useAutoSaveFeedback': { useAutoSaveFeedback: () => ({ scrollRef: null, fieldLayout: () => () => {}, revealErrors() {}, blocked: false, setBlocked() {} }) },

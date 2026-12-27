@@ -19,7 +19,6 @@ assert.deepEqual(
   [],
 );
 
-let currentHostAIId = 'host-ai';
 const calls = [];
 const schedule = {
   scheduleId: 'schedule-a',
@@ -40,10 +39,6 @@ const schedule = {
   updatedAt: '2026-09-09T08:00:00.000Z',
 };
 const application = {
-  setAIScheduleFollowUpInterval: async (input) => {
-    calls.push(['interval',input]);
-    return { status:'updated',schedule:{...schedule,nextFollowUpMinutes:input.minutes} };
-  },
   listAISchedulesQuery: async (input) => {
     calls.push(['list', input]);
     return {
@@ -85,7 +80,9 @@ const projectionOwner = {
     calls.push(['update', input]);
     return { status: 'updated', schedule: { ...schedule, summary: input.summary ?? schedule.summary }, calendar: 'synced', projection: projectionFor('schedule') };
   },
-  cancelAIScheduleWithProjection: async (input) => {
+};
+const followUpApplication = {
+  cancelAIScheduleAndSyncFollowUp: async (input) => {
     calls.push(['cancel', input]);
     return { status: 'cancelled', schedule: { ...schedule, status: 'cancelled' }, calendar: 'synced', projection: projectionFor('cancel') };
   },
@@ -95,15 +92,6 @@ const module = { exports: {} };
 new Function('exports', 'require', 'module', compiled.outputText)(
   module.exports,
   (specifier) => {
-    if (specifier === '@features/assistants') {
-      return {
-        runAsCurrentHostAuthority: async (actorAIId, action) => (
-          actorAIId === currentHostAIId
-            ? { status: 'authorized', value: await action() }
-            : { status: 'not_current_host' }
-        ),
-      };
-    }
     if (specifier === '@shared/runtime/abortSignal') {
       return {
         throwIfAbortSignalAborted: (signal) => {
@@ -113,6 +101,7 @@ new Function('exports', 'require', 'module', compiled.outputText)(
     }
     if (specifier === '../application/AIScheduleApplication') return application;
     if (specifier === '../application/AIScheduleProjectionOwner') return projectionOwner;
+    if (specifier === '../application/FollowUpApplication') return followUpApplication;
     throw new Error(`未声明的运行时依赖：${specifier}`);
   },
   module,
@@ -180,11 +169,7 @@ assert.equal(calls.at(-1)[1].systemCalendar, false);
 const repeat = { frequency:'daily',timeZone:'Asia/Shanghai',hour:9,minute:0 };
 await tools[0].execute({ remind_at:schedule.remindAt,summary:schedule.summary,details:schedule.details,recurrence:repeat },context);
 assert.deepEqual(calls.at(-1)[1].recurrence,repeat,'重复规则交给唯一日程应用入口');
-const interval = await tools[3].execute({schedule_id:schedule.scheduleId,next_follow_up_minutes:2},context);
-assert.equal(interval.status,'success');
-assert.deepEqual(calls.at(-1),['interval',{scheduleId:schedule.scheduleId,ownerAIId:'host-ai',runId:context.runId,minutes:2}]);
-assert.match(interval.modelContent,/用户默认值和系统日历未改变/);
-assert.equal((await tools[3].execute({schedule_id:schedule.scheduleId,next_follow_up_minutes:2,summary:'混合修改'},context)).status,'error');
+assert.equal('next_follow_up_minutes' in tools[3].definition.parameters.properties, false, '日程更新工具不再接受改写续轮间隔的参数');
 
 // native projection 失败仍返回 durable degraded success；模型必须知道不要重复业务操作。
 projectionMode = 'failed';
@@ -245,15 +230,65 @@ assert.equal(removalPending.data.calendar,'permission_required');
 assert.match(removalPending.modelContent,/尚未全部移除/);
 assert.match(removalPending.modelContent,/未取消任何内部日程/);
 
-currentHostAIId = 'other-ai';
-const denied = await tools[1].execute({
+const ordinaryContext = { ...context, task: { ...context.task, assistantId: 'ordinary-ai' } };
+const ordinaryList = await tools[1].execute({
   from: '2026-09-09T00:00:00.000Z',
   to: '2026-09-12T00:00:00.000Z',
-}, context);
-assert.equal(denied.status, 'error');
-assert.equal(denied.code, 'NOT_CURRENT_HOST');
-const beforeDeniedRemoval=calls.length;
-assert.equal((await tools[5].execute({scope:'all'},context)).code,'NOT_CURRENT_HOST');
-assert.equal(calls.length,beforeDeniedRemoval,'撤销的主理身份不能执行清理');
+}, ordinaryContext);
+assert.equal(ordinaryList.status, 'success');
+assert.equal(calls.at(-1)[1].ownerAIId, 'ordinary-ai');
+const ordinaryRemoval = await tools[5].execute({scope:'all'}, ordinaryContext);
+assert.equal(ordinaryRemoval.status, 'success');
+assert.equal(calls.at(-1)[1].ownerAIId, 'ordinary-ai', '普通 AI 只清理自己的日程日历关联');
 
-console.log('AI Schedule 日程及独立系统日历移除工具行为检查通过。');
+// 通用结束续轮工具不依赖 scheduleId，覆盖日程首轮、思念首轮与续轮。
+let stopFollowUpOutcome = { status: 'stopped', followUpEnded: true };
+const stopCalls = [];
+const followUpCompiled = ts.transpileModule(
+  fs.readFileSync(path.join(repoRoot, 'src/features/companion/aiTools/FollowUpTool.ts'), 'utf8'),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }, fileName: 'FollowUpTool.ts' },
+);
+const followUpModule = { exports: {} };
+new Function('exports', 'require', 'module', followUpCompiled.outputText)(
+  followUpModule.exports,
+  (specifier) => {
+    if (specifier === '@shared/runtime/abortSignal') {
+      return { throwIfAbortSignalAborted: (signal) => { if (signal.aborted) throw signal.reason; } };
+    }
+    if (specifier === '../application/FollowUpApplication') {
+      return {
+        stopFollowUpForRunCommand: async (input) => {
+          stopCalls.push(input);
+          return stopFollowUpOutcome;
+        },
+      };
+    }
+    throw new Error(`未声明的运行时依赖：${specifier}`);
+  },
+  followUpModule,
+);
+const stopTool = followUpModule.exports.StopFollowUpTool;
+assert.equal(stopTool.name, 'stop_follow_up');
+assert.deepEqual(stopTool.definition.parameters, { type: 'object', properties: {}, additionalProperties: false });
+const stoppedWait = await stopTool.execute({}, context);
+assert.equal(stoppedWait.status, 'success');
+assert.deepEqual(stoppedWait.data, { stopped: true, alreadyStopped: false });
+assert.deepEqual(stopCalls.at(-1), { ownerAIId: 'host-ai', conversationId: 'session-a', runId: 'run-a' });
+assert.match(stoppedWait.modelContent, /结束本次未回复跟进/);
+stopFollowUpOutcome = { status: 'stopped', followUpEnded: false };
+const preventedFirst = await stopTool.execute({}, context);
+assert.equal(preventedFirst.status, 'success');
+assert.match(preventedFirst.modelContent, /取消本轮结束后的未回复跟进/);
+stopFollowUpOutcome = { status: 'already_stopped' };
+const idempotentStop = await stopTool.execute({}, context);
+assert.equal(idempotentStop.status, 'success');
+assert.deepEqual(idempotentStop.data, { stopped: false, alreadyStopped: true });
+stopFollowUpOutcome = { status: 'follow_up_disabled' };
+assert.equal((await stopTool.execute({}, context)).code, 'FOLLOW_UP_DISABLED');
+stopFollowUpOutcome = { status: 'not_owner' };
+assert.equal((await stopTool.execute({}, context)).code, 'NOT_OWNER');
+stopFollowUpOutcome = { status: 'run_inactive' };
+assert.equal((await stopTool.execute({}, context)).code, 'RUN_INACTIVE');
+assert.equal((await stopTool.execute({}, { ...context, task: { ...context.task, sessionId: '' } })).code, 'INVALID_SESSION');
+
+console.log('AI Schedule 日程、独立系统日历移除及通用停止跟进工具行为检查通过。');

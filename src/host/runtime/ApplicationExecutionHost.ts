@@ -5,11 +5,14 @@ import {
 } from '@platform/device';
 import { runCompanionWake } from '@features/companion';
 import { executeFloatingMessage } from '@features/companion/composition';
+import { executeUserImageGeneration } from '@features/media/composition';
 import { executeConversationTurns } from './ExecuteConversationTurns';
 import { executeHostRelationshipReply } from './ExecuteHostRelationshipReply';
 import { executeCall } from './ExecuteCall';
 import { executeCallNotificationAction } from '../notifications/CallNotificationAction';
 import { executeTogetherListeningNotificationAction } from '../notifications/TogetherListeningNotificationAction';
+import { executeDirectBlockReaction } from './ExecuteDirectBlockReaction';
+import { executeMomentMentionFromHost } from './ExecuteMomentMention';
 import { executeMailReplyFromHost } from './ExecuteMailReply';
 import { executeTogetherListeningDecline } from './ExecuteTogetherListeningDecline';
 
@@ -30,13 +33,20 @@ export async function executeApplicationRequest(request: ApplicationExecutionReq
     switch (request.kind) {
       case 'conversation': await executeConversationTurns(data, execution); break;
       case 'relationship': await executeHostRelationshipReply(data, execution); break;
-      case 'companion': await runCompanionWake(data, execution.signal); break;
+      case 'companion': await runCompanionWake(data, execution.signal, executionDeadlineAt); break;
       case 'floating': await executeFloatingMessage(data, execution); break;
       case 'call': await executeCall(data); break;
       case 'call_action': await executeCallNotificationAction(data); break;
       case 'together_action': await executeTogetherListeningNotificationAction(data); break;
       case 'together_decline': await executeTogetherListeningDecline(data, execution); break;
+      case 'direct_block': await executeDirectBlockReaction(data, execution); break;
+      case 'moment_mention': await executeMomentMentionFromHost(data, execution); break;
       case 'mail': await executeMailReplyFromHost(data, execution); break;
+      case 'image_generation': {
+        if (typeof data.jobId !== 'string') throw new Error('生图执行请求缺少 jobId');
+        await executeUserImageGeneration(data.jobId, execution.signal);
+        break;
+      }
       default: throw new Error(`未知应用执行请求：${request.kind}`);
     }
   } finally {

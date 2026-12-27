@@ -36,15 +36,11 @@
 uniform shader content;
 uniform float2 size;
 uniform float2 surfaceOffset;
-uniform float4 cornerRadii;
+uniform float cornerRadius;
 uniform float refractionHeight;
 uniform float refractionAmount;
 uniform float depthEffect;
 uniform float chromaticAberration;
-
-uniform float contrast;
-uniform float whitePoint;
-uniform float chromaMultiplier;
 
 uniform float3 tintColor;
 uniform float tintAlpha;
@@ -54,16 +50,10 @@ uniform float fluidEnabled;
 uniform float2 fluidBar;
 uniform float4 fluidBall;
 
-const half3 rgbToY = half3(0.2126, 0.7152, 0.0722);
-
-float radiusAt(float2 coord, float4 radii) {
-    if (coord.x >= 0.0) {
-        if (coord.y <= 0.0) return radii.y;
-        else return radii.z;
-    } else {
-        if (coord.y <= 0.0) return radii.x;
-        else return radii.w;
-    }
+float2 safeNormalize(float2 value, float2 fallback) {
+    float len = length(value);
+    if (len > 0.001) return value / len;
+    return fallback;
 }
 
 float sdRoundedRect(float2 coord, float2 halfSize, float radius) {
@@ -75,30 +65,25 @@ float sdRoundedRect(float2 coord, float2 halfSize, float radius) {
 
 float2 gradSdRoundedRect(float2 coord, float2 halfSize, float radius) {
     float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
-    if (cornerCoord.x >= 0.0 || cornerCoord.y >= 0.0) {
-        return sign(coord) * normalize(max(cornerCoord, 0.0));
-    } else {
-        float gradX = step(cornerCoord.y, cornerCoord.x);
-        return sign(coord) * float2(gradX, 1.0 - gradX);
-    }
+    // 圆角与直边相切时外向量可为零，沿最近的边取法线。
+    float2 axis = cornerCoord.x >= cornerCoord.y
+        ? float2(coord.x < 0.0 ? -1.0 : 1.0, 0.0)
+        : float2(0.0, coord.y < 0.0 ? -1.0 : 1.0);
+    return safeNormalize(sign(coord) * max(cornerCoord, 0.0), axis);
 }
 
 float circleMap(float x) {
     return 1.0 - sqrt(1.0 - x * x);
 }
 
-half4 saturateColor(half4 color, float amount) {
-    half3 lin = toLinearSrgb(color.rgb);
-    float y = dot(lin, rgbToY);
-    half3 gray = half3(y);
-    half3 sat = fromLinearSrgb(mix(gray, lin, amount));
-    return half4(sat, color.a);
+half4 tint(half4 color) {
+    return half4(mix(color.rgb, tintColor, tintAlpha), color.a);
 }
 
 float fluidDistance(float2 coord) {
     float2 barHalf = float2(size.x * 0.5, (size.y - fluidBar.x) * 0.5);
     float2 barCoord = coord - float2(barHalf.x, fluidBar.x + barHalf.y);
-    float bar = sdRoundedRect(barCoord, barHalf, min(cornerRadii.x, barHalf.y));
+    float bar = sdRoundedRect(barCoord, barHalf, min(cornerRadius, barHalf.y));
     float ball = (length((coord - fluidBall.xy) / fluidBall.zw) - 1.0) * min(fluidBall.z, fluidBall.w);
     float h = clamp(0.5 + 0.5 * (ball - bar) / fluidBar.y, 0.0, 1.0);
     return mix(ball, bar, h) - fluidBar.y * h * (1.0 - h);
@@ -106,19 +91,19 @@ float fluidDistance(float2 coord) {
 
 float2 fluidNormal(float2 coord) {
     float2 e = float2(0.5, 0.0);
-    return normalize(float2(
+    // 融合处的对称采样可能互相抵消，此时不向任意方向折射。
+    return safeNormalize(float2(
         fluidDistance(coord + e.xy) - fluidDistance(coord - e.xy),
         fluidDistance(coord + e.yx) - fluidDistance(coord - e.yx)
-    ));
+    ), float2(0.0));
 }
 
-half4 finishGlass(half4 color, float2 coord, float sd) {
-    if (fluidEnabled < 0.5) return color;
-    // 只有边缘需要法线；内部保留原始材质，避免在距离场中心求零向量法线。
-    if (sd <= -1.8) return color;
+half4 finishGlass(half4 color, float2 normal, float sd) {
+    color = tint(color);
+    if (fluidEnabled < 0.5 || sd <= -1.8) return color;
     float coverage = 1.0 - smoothstep(-0.75, 0.75, sd);
     float edge = 1.0 - smoothstep(0.0, 1.8, -sd);
-    float light = clamp(dot(fluidNormal(coord), float2(-0.4, -0.916)), 0.0, 1.0);
+    float light = clamp(dot(normal, float2(-0.4, -0.916)), 0.0, 1.0);
     color.rgb = mix(color.rgb, half3(1.0), edge * (0.08 + light * 0.28));
     return color * half(coverage);
 }
@@ -128,30 +113,23 @@ half4 main(float2 coord) {
     // 形状使用完整表面坐标，背景采样仍使用当前纹理的局部坐标。
     float2 surfaceCoord = coord + surfaceOffset;
     float2 centeredCoord = surfaceCoord - halfSize;
-    float radius = radiusAt(centeredCoord, cornerRadii);
-
-    float sd = fluidEnabled > 0.5 ? fluidDistance(surfaceCoord) : sdRoundedRect(centeredCoord, halfSize, radius);
+    float sd = fluidEnabled > 0.5 ? fluidDistance(surfaceCoord) : sdRoundedRect(centeredCoord, halfSize, cornerRadius);
     if (fluidEnabled > 0.5 && sd > 0.75) return half4(0.0);
-    float edgeDistance = sd;
     if (-sd >= refractionHeight) {
-        half4 baseColor = content.eval(coord);
-
-        baseColor = saturateColor(baseColor, chromaMultiplier);
-        float3 target = (whitePoint > 0.0) ? float3(1.0) : float3(0.0);
-        baseColor.rgb = mix(baseColor.rgb, target, abs(whitePoint));
-        baseColor.rgb = (baseColor.rgb - 0.5) * (1.0 + contrast) + 0.5;
-
-        half3 tintedRGB = mix(baseColor.rgb, tintColor, tintAlpha);
-        return finishGlass(half4(tintedRGB, baseColor.a), surfaceCoord, edgeDistance);
+        return tint(content.eval(coord));
     }
 
-    sd = min(sd, 0.0);
-    float d = circleMap(1.0 - -sd / refractionHeight) * refractionAmount;
-    float smoothRadius = max(radius * 1.5, 30.0);
-    float gradRadius = min(smoothRadius, min(halfSize.x, halfSize.y));
-
-    float2 grad = fluidEnabled > 0.5 ? fluidNormal(surfaceCoord)
-        : normalize(gradSdRoundedRect(centeredCoord, halfSize, gradRadius) + depthEffect * normalize(centeredCoord));
+    float d = circleMap(1.0 + min(sd, 0.0) / refractionHeight) * refractionAmount;
+    float2 grad;
+    if (fluidEnabled > 0.5) {
+        grad = fluidNormal(surfaceCoord);
+    } else {
+        float smoothRadius = max(cornerRadius * 1.5, 30.0);
+        float gradRadius = min(smoothRadius, min(halfSize.x, halfSize.y));
+        float2 shapeGrad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius);
+        float2 depthGrad = safeNormalize(centeredCoord, shapeGrad);
+        grad = safeNormalize(shapeGrad + depthEffect * depthGrad, shapeGrad);
+    }
 
     float2 refractedCoord = coord + d * grad;
     float dispersionIntensity = chromaticAberration * ((centeredCoord.x * centeredCoord.y) / (halfSize.x * halfSize.y));
@@ -191,11 +169,5 @@ half4 main(float2 coord) {
     color.b += purple.b / 3.0;
     color.a += purple.a / 7.0;
 
-    color = saturateColor(color, chromaMultiplier);
-    float3 target = (whitePoint > 0.0) ? float3(1.0) : float3(0.0);
-    color.rgb = mix(color.rgb, target, abs(whitePoint));
-    color.rgb = (color.rgb - 0.5) * (1.0 + contrast) + 0.5;
-
-    half3 tintedRGB = mix(color.rgb, tintColor, tintAlpha);
-    return finishGlass(half4(tintedRGB, color.a), surfaceCoord, edgeDistance);
+    return finishGlass(color, grad, sd);
 }

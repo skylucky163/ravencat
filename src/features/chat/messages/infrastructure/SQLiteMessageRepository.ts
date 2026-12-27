@@ -16,6 +16,7 @@ import type {
   CommitMessagesInput,
   ChatAttachmentMetadataCandidate,
   ChatTimelineAnchorRecord,
+  ChatUnreadCounts,
   CompareAndSwapMetadataJsonInput,
   DeleteMessagesWithMediaCandidatesResult,
   IMessageRepository,
@@ -63,6 +64,7 @@ interface MessageRow {
   prompt_tokens: number;
   completion_tokens: number;
   metadata_json: string | null;
+  model_replay_json: string | null;
   is_read: number | null;
   voice_played_at: string | null;
   turn_run_id: string | null;
@@ -176,6 +178,50 @@ const MESSAGE_MEDIA_ASSET_CANDIDATES_QUERY = `
     AND TRIM(CAST(tree.value AS TEXT)) <> ''
   ORDER BY asset_id ASC
 `;
+
+/** 单聊已持久化未读消息查询片段；单条与批量共用同一过滤口径，避免漂移。 */
+function buildDirectUnreadMessageSql(filterByAI: boolean): string {
+  return `SELECT ${filterByAI ? 'm.id' : "'ai' AS kind, s.ai_assistant_id AS key"}
+         FROM chat_visible_messages m
+         INNER JOIN sessions s ON s.id = m.session_id
+         INNER JOIN ai_assistants a ON a.id = s.ai_assistant_id AND a.deleted_at IS NULL
+         LEFT JOIN chat_turn_display_items i ON i.message_id = m.id
+         WHERE ${filterByAI ? 's.ai_assistant_id = ? AND ' : ''}m.is_me = 0
+           AND m.sender_type = 'assistant'
+           AND COALESCE(m.is_read, 0) = 0
+           AND m.id > COALESCE(s.visible_after_message_id, 0)
+           AND (m.id NOT IN (SELECT value FROM json_each(?))
+             OR (json_extract(i.shown_json, '$.kind') = 'assistant' AND json_extract(i.shown_json, '$.status') = 'sent'))`;
+}
+
+/** 单聊未持久化但已交付展示项的未读查询片段；单条与批量共用同一口径。 */
+function buildDirectUnreadDisplayItemSql(filterByAI: boolean): string {
+  return `SELECT ${filterByAI ? 'NULL' : "'ai' AS kind, s.ai_assistant_id AS key"}
+         FROM chat_turn_display_items i
+         INNER JOIN chat_turn_presentations p ON p.run_id = i.run_id
+         INNER JOIN conversation_turn_runs r ON r.run_id = p.run_id
+         INNER JOIN sessions s ON s.id = p.session_id
+         INNER JOIN ai_assistants a ON a.id = s.ai_assistant_id AND a.deleted_at IS NULL
+         LEFT JOIN messages origin ON origin.session_id = r.session_id AND r.kind = 'autonomous'
+           AND origin.client_message_id = 'agent_activity:' || r.run_id || ':started'
+         WHERE ${filterByAI ? 's.ai_assistant_id = ? AND ' : ''}i.message_id IS NULL
+           AND i.is_read = 0
+           AND json_extract(i.shown_json, '$.kind') = 'assistant'
+           AND json_extract(i.shown_json, '$.status') = 'sent'
+           AND (r.kind <> 'regenerate' OR r.status = 'committed')
+           AND CASE WHEN r.kind = 'autonomous' THEN origin.id ELSE r.input_high_watermark END > COALESCE(s.visible_after_message_id, 0)`;
+}
+
+/** 群聊未读消息查询片段；批量模式通过 group_chats 限定群身份，不混入单聊 session。 */
+function buildGroupUnreadMessageSql(filterByGroup: boolean): string {
+  return `SELECT ${filterByGroup ? 'COUNT(*) as count' : "'group' AS kind, m.session_id AS key"}
+         FROM chat_visible_messages m
+         ${filterByGroup ? '' : 'INNER JOIN group_chats g ON g.id = m.session_id'}
+         WHERE ${filterByGroup ? 'm.session_id = ? AND ' : ''}m.is_me = 0
+           AND m.sender_type = 'assistant'
+           AND COALESCE(m.is_read, 0) = 0
+           AND m.id NOT IN (SELECT value FROM json_each(?))`;
+}
 
 /** 去重 message id：IN 查询的参数顺序必须稳定，重复 id 不能变成重复的删除条件。 */
 function normalizeMessageIds(messageIds: readonly number[]): number[] {
@@ -354,18 +400,29 @@ export class MessageRepository implements IMessageRepository {
     });
   }
 
+  /** 活动页只取 Chat 已提交的工具展示文案，不暴露参数、推理或工具返回的正文。 */
+  async listActivityActions(runIds: readonly string[]) {
+    return databaseCoordinator.openTaskExecutor({
+      name: 'chat.activity-actions', feature: 'chat', priority: 'interactive',
+    }).getAllAsync<{ runId: string; text: string }>(
+      `SELECT turn_run_id AS runId, text FROM messages WHERE turn_run_id IN (SELECT value FROM json_each(?))
+        AND json_valid(metadata_json) AND json_extract(metadata_json, '$.type')='toolStatus'
+        ORDER BY id`, [JSON.stringify(runIds)]);
+  }
+
   async listAgentActivityEvidence(runIds: readonly string[]) {
     const rows = await databaseCoordinator.openTaskExecutor({
       name: 'chat.agent-activity-evidence', feature: 'chat', priority: 'interactive',
-    }).getAllAsync<{ run_id: string; responded_at: string | null; terminal_code: string | null; first_visible_at: string | null }>(
-      `WITH legacy AS (SELECT turn_run_id AS run_id, NULL AS first_visible_at,
+    }).getAllAsync<{ run_id: string; responded_at: string | null; terminal_code: string | null; first_visible_at: string | null; silent_reason: string | null }>(
+      `WITH requested AS (SELECT DISTINCT value AS run_id FROM json_each(?)),
+       legacy AS (SELECT turn_run_id AS run_id, NULL AS first_visible_at,
               MIN(CASE WHEN json_extract(metadata_json, '$.phase') = 'responded'
                          OR (json_extract(metadata_json, '$.phase') IN ('reasoning', 'assistant') AND length(text) > 0)
                          OR json_extract(metadata_json, '$.type') = 'toolStatus'
                        THEN created_at END) AS responded_at,
               MAX(CASE WHEN json_extract(metadata_json, '$.phase') = 'terminal'
                        THEN json_extract(metadata_json, '$.terminalCode') END) AS terminal_code
-       FROM messages WHERE turn_run_id IN (SELECT value FROM json_each(?))
+       FROM messages WHERE turn_run_id IN (SELECT run_id FROM requested)
          AND json_valid(metadata_json) AND json_extract(metadata_json, '$.type') IN ('agentActivity', 'toolStatus')
        GROUP BY turn_run_id), current_runs AS (
          SELECT r.run_id,
@@ -386,13 +443,29 @@ export class MessageRepository implements IMessageRepository {
              WHEN r.status = 'committed' AND p.state = 'completed' THEN 'COMPLETED'
              ELSE NULL END AS terminal_code
          FROM conversation_turn_runs r JOIN chat_turn_presentations p ON p.run_id = r.run_id
-         WHERE r.kind = 'autonomous' AND r.run_id IN (SELECT value FROM json_each(?))
-       ) SELECT * FROM current_runs UNION ALL SELECT * FROM legacy
-         WHERE NOT EXISTS (SELECT 1 FROM current_runs c WHERE c.run_id = legacy.run_id)`,
-      [JSON.stringify(runIds), JSON.stringify(runIds)],
+         WHERE r.kind = 'autonomous' AND r.run_id IN (SELECT run_id FROM requested)
+       ), base AS (
+         SELECT * FROM current_runs UNION ALL SELECT * FROM legacy
+         WHERE NOT EXISTS (SELECT 1 FROM current_runs c WHERE c.run_id = legacy.run_id)
+       ), silent AS (
+         SELECT COALESCE(NULLIF(turn_run_id, ''), json_extract(metadata_json, '$.replyRunId')) AS run_id,
+                MAX(id) AS message_id
+         FROM messages
+         WHERE json_valid(metadata_json) AND json_type(metadata_json, '$.privateDeclineReason') = 'text'
+           AND COALESCE(NULLIF(turn_run_id, ''), json_extract(metadata_json, '$.replyRunId')) IN (SELECT run_id FROM requested)
+           AND json_extract(metadata_json, '$.type') = 'agentActivity'
+           AND trim(json_extract(metadata_json, '$.privateDeclineReason')) <> ''
+         GROUP BY 1
+       )
+       SELECT q.run_id, b.responded_at, b.terminal_code, b.first_visible_at,
+              json_extract(m.metadata_json, '$.privateDeclineReason') AS silent_reason
+       FROM requested q LEFT JOIN base b ON b.run_id = q.run_id
+         LEFT JOIN silent s ON s.run_id = q.run_id LEFT JOIN messages m ON m.id = s.message_id
+       WHERE b.run_id IS NOT NULL OR s.message_id IS NOT NULL`,
+      [JSON.stringify(runIds)],
     );
     return rows.map((row) => ({ runId: row.run_id, respondedAt: row.responded_at, terminalCode: row.terminal_code,
-      firstVisibleAt: row.first_visible_at }));
+      firstVisibleAt: row.first_visible_at, silentReason: row.silent_reason }));
   }
 
   async interruptInactiveAgentActivities(activeRunIds: readonly string[], occurredAt: string): Promise<string[]> {
@@ -1014,30 +1087,9 @@ export class MessageRepository implements IMessageRepository {
       const db = databaseCoordinator.openTaskExecutor({ name: 'chat.getUnreadCountByAI', feature: 'chat', priority: 'interactive' });
       const result = await db.getFirstAsync<{ count?: number }>(
         `SELECT COUNT(*) as count FROM (
-         SELECT m.id
-         FROM chat_visible_messages m
-         INNER JOIN sessions s ON s.id = m.session_id
-         LEFT JOIN chat_turn_display_items i ON i.message_id = m.id
-         WHERE s.ai_assistant_id = ?
-           AND EXISTS (SELECT 1 FROM ai_assistants a WHERE a.id = s.ai_assistant_id AND a.deleted_at IS NULL)
-           AND m.is_me = 0
-           AND m.sender_type = 'assistant'
-           AND COALESCE(m.is_read, 0) = 0
-           AND m.id > COALESCE(s.visible_after_message_id, 0)
-           AND (m.id NOT IN (SELECT value FROM json_each(?))
-             OR (json_extract(i.shown_json, '$.kind') = 'assistant' AND json_extract(i.shown_json, '$.status') = 'sent'))
+         ${buildDirectUnreadMessageSql(true)}
          UNION ALL
-         SELECT NULL FROM chat_turn_display_items i
-         JOIN chat_turn_presentations p ON p.run_id = i.run_id
-         JOIN conversation_turn_runs r ON r.run_id = p.run_id
-         JOIN sessions s ON s.id = p.session_id
-         LEFT JOIN messages origin ON origin.session_id = r.session_id AND r.kind = 'autonomous'
-           AND origin.client_message_id = 'agent_activity:' || r.run_id || ':started'
-         WHERE s.ai_assistant_id = ? AND i.message_id IS NULL AND i.is_read = 0
-           AND EXISTS (SELECT 1 FROM ai_assistants a WHERE a.id = s.ai_assistant_id AND a.deleted_at IS NULL)
-           AND json_extract(i.shown_json, '$.kind') = 'assistant' AND json_extract(i.shown_json, '$.status') = 'sent'
-           AND (r.kind <> 'regenerate' OR r.status = 'committed')
-           AND CASE WHEN r.kind = 'autonomous' THEN origin.id ELSE r.input_high_watermark END > COALESCE(s.visible_after_message_id, 0)
+         ${buildDirectUnreadDisplayItemSql(true)}
          )`,
         [aiId, JSON.stringify(excludedMessageIds), aiId]
       );
@@ -1054,13 +1106,7 @@ export class MessageRepository implements IMessageRepository {
       const db = databaseCoordinator.openTaskExecutor({ name: 'chat.getUnreadCountByGroup', feature: 'chat', priority: 'interactive' });
       // 群消息的 session_id 即 groupId，不经 sessions 表 join。
       const result = await db.getFirstAsync<{ count?: number }>(
-        `SELECT COUNT(*) as count
-         FROM chat_visible_messages
-         WHERE session_id = ?
-           AND is_me = 0
-           AND sender_type = 'assistant'
-           AND COALESCE(is_read, 0) = 0
-           AND id NOT IN (SELECT value FROM json_each(?))`,
+        buildGroupUnreadMessageSql(true),
         [groupId, JSON.stringify(excludedMessageIds)]
       );
 
@@ -1069,6 +1115,33 @@ export class MessageRepository implements IMessageRepository {
       console.error('[MessageRepository] Failed to get unread count by group:', error);
       return 0;
     }
+  }
+
+  async getUnreadCounts(excludedMessageIds: readonly number[] = []): Promise<ChatUnreadCounts> {
+    const db = databaseCoordinator.openTaskExecutor({
+      name: 'chat.getUnreadCounts',
+      feature: 'chat',
+      priority: 'interactive',
+    });
+    const excludedJson = JSON.stringify(excludedMessageIds);
+    const rows = await db.getAllAsync<{ kind: 'ai' | 'group'; key: string; count: number }>(
+      `SELECT kind, key, COUNT(*) AS count FROM (
+         ${buildDirectUnreadMessageSql(false)}
+         UNION ALL
+         ${buildDirectUnreadDisplayItemSql(false)}
+         UNION ALL
+         ${buildGroupUnreadMessageSql(false)}
+       )
+       GROUP BY kind, key`,
+      [excludedJson, excludedJson],
+    );
+    const byAI: Record<string, number> = {};
+    const byGroup: Record<string, number> = {};
+    for (const row of rows) {
+      if (row.kind === 'ai') byAI[row.key] = row.count;
+      else byGroup[row.key] = row.count;
+    }
+    return { byAI, byGroup };
   }
 
   /**
@@ -1130,6 +1203,15 @@ export class MessageRepository implements IMessageRepository {
     message: CreateMessageInput,
     previousMessage: { createdAt: string } | null,
   ): Promise<ChatMessage> {
+    if (!message.timelineAnchor && message.senderType === 'assistant') {
+      // 旁路回复已成为新后续时，先撤销旧重写（已交付正文会先转正入版本集），再由下方统一锁定所有旧版本集。
+      const replaced = await transaction.getFirstAsync(`SELECT 1 FROM chat_regeneration_requests
+        WHERE session_id = ? AND source_run_id IS NOT ?
+        UNION ALL SELECT 1 FROM conversation_turn_state WHERE session_id = ?
+          AND active_run_kind = 'regenerate' AND active_run_id IS NOT ? LIMIT 1`,
+      [message.sessionId, message.turnRunId ?? null, message.sessionId, message.turnRunId ?? null]);
+      if (replaced) await cancelRegenerationInTransaction(transaction, message.sessionId);
+    }
     // 后续用户输入或另一轮 AI 消息一旦落地，旧候选永久转为只读，删除后续消息也不解锁。
     // 已有时间线位置的封存／版本采用不是新增发言，不得锁定后续候选或撤销其重写 owner。
     if (!message.timelineAnchor && (message.senderType === 'assistant' || message.senderType === 'user')) {
@@ -1137,15 +1219,6 @@ export class MessageRepository implements IMessageRepository {
         WHERE session_id = ? AND current_run_id IS NOT ?
           AND json_extract(CASE WHEN json_valid(?) THEN ? END, '$.type') IS NOT 'callStatus'`,
       [message.sessionId, message.turnRunId ?? null, message.metadataJson ?? null, message.metadataJson ?? null]);
-    }
-    if (!message.timelineAnchor && message.senderType === 'assistant') {
-      // 旁路回复已成为新后续时，旧重写不能再把替换结果提交到它后面。
-      const replaced = await transaction.getFirstAsync(`SELECT 1 FROM chat_regeneration_requests
-        WHERE session_id = ? AND source_run_id IS NOT ?
-        UNION ALL SELECT 1 FROM conversation_turn_state WHERE session_id = ?
-          AND active_run_kind = 'regenerate' AND active_run_id IS NOT ? LIMIT 1`,
-      [message.sessionId, message.turnRunId ?? null, message.sessionId, message.turnRunId ?? null]);
-      if (replaced) await cancelRegenerationInTransaction(transaction, message.sessionId);
     }
     await this.assertMetadataMediaAssetReferencesExistInTransaction(
       transaction,
@@ -1161,8 +1234,8 @@ export class MessageRepository implements IMessageRepository {
       `INSERT INTO messages 
        (session_id, agent_id, client_message_id, text, is_me, sender_type, api_message_id, time, created_at, show_time_separator_before, updated_at,
          reply_to_id, reply_to_text, logical_message_id, segment_index, segment_total, delivery_status,
-         status, tokens_used, prompt_tokens, completion_tokens, metadata_json, is_read, voice_played_at, turn_run_id, turn_item_index)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         status, tokens_used, prompt_tokens, completion_tokens, metadata_json, is_read, voice_played_at, turn_run_id, turn_item_index, model_replay_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         resolvedMessage.sessionId,
         resolvedMessage.agentId || null,
@@ -1190,6 +1263,7 @@ export class MessageRepository implements IMessageRepository {
         resolvedMessage.voicePlayedAt ?? null,
         resolvedMessage.turnRunId ?? null,
         resolvedMessage.turnItemIndex ?? null,
+        resolvedMessage.modelReplayJson ?? null,
       ]
     );
     const row = await transaction.getFirstAsync<MessageRow>(
@@ -1526,11 +1600,24 @@ export class MessageRepository implements IMessageRepository {
     return message;
   }
 
+  private async invalidateModelReplay(transaction: DatabaseTransactionExecutor, ids: readonly number[]): Promise<void> {
+    await transaction.runAsync(
+      `WITH affected AS (SELECT id, session_id, logical_message_id FROM messages
+         WHERE id IN (SELECT value FROM json_each(?)) AND sender_type = 'assistant')
+       UPDATE messages SET model_replay_json = NULL
+       WHERE model_replay_json IS NOT NULL AND (id IN (SELECT id FROM affected) OR
+         (session_id, logical_message_id) IN (
+           SELECT session_id, logical_message_id FROM affected WHERE logical_message_id IS NOT NULL
+         ))`, [JSON.stringify(ids)],
+    );
+  }
+
   async editMessageTextInTransaction(
     transaction: DatabaseTransactionExecutor,
     input: { messageId: number; text: string; previewText: string },
   ): Promise<ChatMessage> {
     const updatedAt = new Date().toISOString();
+    await this.invalidateModelReplay(transaction, [input.messageId]);
     await transaction.runAsync(
       'UPDATE messages SET text = ?, updated_at = ? WHERE id = ?',
       [input.text, updatedAt, input.messageId],
@@ -1616,6 +1703,10 @@ export class MessageRepository implements IMessageRepository {
       if (updates.metadataJson !== undefined) {
         fields.push('metadata_json = ?');
         values.push(updates.metadataJson);
+      }
+      if (updates.modelReplayJson !== undefined) {
+        fields.push('model_replay_json = ?');
+        values.push(updates.modelReplayJson);
       }
       if (updates.logicalMessageId !== undefined) {
         fields.push('logical_message_id = ?');
@@ -1788,18 +1879,20 @@ export class MessageRepository implements IMessageRepository {
       `SELECT id, session_id, turn_run_id, turn_item_index FROM messages WHERE id IN (${placeholders}) ORDER BY id ASC`, targetIds,
     );
     if (rows.length === 0) return { deletedMessageIds: [], mediaAssetCandidates: [] };
-    // 版本交接已经由回复事务裁决，删除源版本的正式行不能撤销交接自己的 owner。
-    if (replyVersions !== 'preserve') {
-      for (const sessionId of new Set(rows.map((row) => row.session_id))) {
-        await cancelRegenerationInTransaction(transaction, sessionId);
-      }
-    }
     const candidates = await transaction.getAllAsync<{ asset_id: string }>(
       MESSAGE_MEDIA_ASSET_CANDIDATES_QUERY.replace('{{MESSAGE_IDS}}', placeholders), targetIds,
     );
     const versionAssets = replyVersions === 'all' ? await deleteReplyVersionsForMessages(transaction, targetIds) : [];
+    if (replyVersions !== 'preserve') await this.invalidateModelReplay(transaction, targetIds);
     const deleted = await transaction.runAsync(`DELETE FROM messages WHERE id IN (${placeholders})`, targetIds);
     if (deleted.changes !== rows.length) throw new Error('事务内删除消息数与读取行数不一致');
+    // 先删后撤销重写：触及原回复任意气泡时跳过归档残缺原版，只关闭展示并清理孤儿残片；删其他消息时正常转正已交付正文。
+    if (replyVersions !== 'preserve') {
+      const deletedRunIds = new Set(rows.flatMap(row => row.turn_run_id && row.turn_item_index !== null ? [row.turn_run_id] : []));
+      for (const sessionId of new Set(rows.map((row) => row.session_id))) {
+        await cancelRegenerationInTransaction(transaction, sessionId, { skipSealForRunIds: deletedRunIds });
+      }
+    }
     if (replyVersions === 'selected') {
       const runs = new Set(rows.flatMap(row => row.turn_run_id && row.turn_item_index !== null ? [row.turn_run_id] : []));
       for (const runId of runs) {
@@ -1895,6 +1988,7 @@ export class MessageRepository implements IMessageRepository {
       promptTokens: row.prompt_tokens || 0,
       completionTokens: row.completion_tokens || 0,
       metadataJson: row.metadata_json,
+      ...(row.model_replay_json ? { modelReplayJson: row.model_replay_json } : {}),
       turnRunId: row.turn_run_id,
       turnItemIndex: row.turn_item_index,
       timelineAnchor: parseMessageMetadata({ metadataJson: row.metadata_json })?.timelineAnchor,

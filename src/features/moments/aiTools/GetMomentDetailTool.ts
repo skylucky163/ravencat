@@ -7,7 +7,7 @@ interface GetMomentDetailArgs { momentId: string }
 
 export const definition = {
   name: 'getMomentDetail',
-  description: '读取已读或未读时刻的完整正文、图片语义、评论区与点赞状态，返回 momentId、各 commentId、回复目标、自己的评论 ID 和本轮 readReceipt。收到 Social Inbox 的未读事件时可以主动读取，无需等待用户提醒；先读详情，再按真实内容和本轮已授权能力决定是否互动。回复或删评论直接用返回的内部 commentId。',
+  description: '完整读一条时刻：正文、图片内容、评论区、谁点了赞。收到 Social Inbox 的未读提醒时可以主动读，不用等对方开口；先读完再决定要不要互动。回复或删评论用返回的 commentId，点赞时把 readReceipt 原样传回。',
   parameters: {
     type: 'object' as const,
     properties: { momentId: { type: 'string' as const, minLength: 1, description: '时刻 ID，从 searchMoments 或 Social Inbox 获取' } },

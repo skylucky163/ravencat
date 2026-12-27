@@ -15,9 +15,10 @@ import React, {
 import { View, StyleSheet, AppState, type AppStateStatus } from 'react-native';
 import { type Href, useNavigationContainerRef, usePathname, useRouter, useUnstableGlobalHref } from 'expo-router';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { AppBackground, ThemeProvider, WallpaperProvider } from '@shared/theme';
+import { AppBackground, supportsChatBubbleSkins, ThemeProvider, useTheme, WallpaperProvider } from '@shared/theme';
 import { AppDialogHost } from '@shared/ui';
 import { loadWallpaperState, setGlobalWallpaper, setConversationWallpaper, subscribeWallpaperChanged } from '@features/profile';
+import { useMomentInbox } from '@features/moments';
 import { useMailUnreadCount } from '@features/mail';
 
 import * as SplashScreen from 'expo-splash-screen';
@@ -25,7 +26,6 @@ import * as SplashScreen from 'expo-splash-screen';
 import { initDatabase } from '@platform/persistence';
 import { leaveCallScreen } from '../../modules/kimiphone-notifications';
 import {
-  aiAssistantRepository,
   subscribeAssistantLifecycleChanged,
 } from '@features/assistants';
 import {
@@ -52,7 +52,6 @@ import {
   conversationKeyOfDirect,
   conversationKeyOfGroup,
   getGroupChat,
-  listGroupChats,
   markGroupConversationAsRead,
   subscribeAIMessageReceived,
   getAssistantMessageArrivalSnapshot,
@@ -65,15 +64,18 @@ import {
   clearSessionTimelineCache,
   emitChatMessagesUpdated,
   emitChatMessagesReloadRequested,
+  loadChatBubbleSkins,
   messageRepository,
   migrateLegacyChatAttachments,
   interruptAbandonedGroupSpeechPlans,
+  resetChatBubbleSkins,
   setChatForegroundContext,
   applyAssistantMessageArrivalSnapshot,
   recoverTurnPresentationDisplays,
 } from '@features/chat/composition';
 import { configureHostRuntime } from './composition/configureHostRuntime';
 import { deliverDueMail } from '@features/mail/composition';
+import { resetUserImageGeneration } from '@features/media/composition';
 import { completePendingBackupRestore } from './composition/completePendingBackupRestore';
 import { migrateLegacyCanonicalAvatarReferences } from './composition/migrateLegacyAvatarReferences';
 import { hasReportableLegacyMediaMigrationOutcome } from './media/LegacyMediaMigrationReporting';
@@ -93,6 +95,7 @@ import { cancelActiveHostAgentRunsForReset, resumeHostAgentRunsAfterReset } from
 import HostErrorBoundary from './shell/HostErrorBoundary';
 import MomentSharingBoundary from './navigation/MomentSharingBoundary';
 import { ApplicationUpdateProvider } from './shell/ApplicationUpdateProvider';
+import { startLongingEngine, stopLongingForReset } from '@features/companion/composition';
 import {
   drainAndCancelAIScheduleProjectionRepair,
   getCompanionNotificationDiagnostics,
@@ -164,6 +167,7 @@ interface ActiveChatContext {
 interface HostRouteRuntime {
   unreadCount: number;
   mailUnreadCount: number;
+  momentInbox: ReturnType<typeof useMomentInbox>;
   closeCallScreen: (callId: string) => void;
   minimizeCallScreen: (callId: string) => void;
   activateCallScreen: (callId: string, showCall: (call: CallSession) => void) => (() => void) | undefined;
@@ -187,6 +191,10 @@ function useHostRouteRuntime(): HostRouteRuntime {
 
 export function useHostUnreadCount(): number {
   return useHostRouteRuntime().unreadCount;
+}
+
+export function useHostMomentInbox() {
+  return useHostRouteRuntime().momentInbox;
 }
 
 export function useHostMailUnreadCount(): number {
@@ -224,6 +232,7 @@ async function settleCompanionRuntime(mode: 'cold_start' | 'foreground'): Promis
   } catch (error) {
     console.warn(`[RavenCat] AI Schedule ${mode} 原生投影恢复失败：`, error);
   }
+  await startLongingEngine();
 }
 
 function HostLifecycle({
@@ -238,10 +247,15 @@ function HostLifecycle({
   const pathname = usePathname();
   const currentHref = useUnstableGlobalHref();
   const rootNavigationReady = useRootNavigationReady();
+  const theme = useTheme();
+  const bubbleSkinsSupported = supportsChatBubbleSkins(theme);
 
   const [sessionRefreshTrigger, setSessionRefreshTrigger] = useState<number>(0);
   const [unreadMessages, setUnreadMessages] = useState<Record<string, number>>({});
-  const unreadQueryRevisionsRef = useRef(new Map<string, number>());
+  // 全局单调序号统一裁决单会话增量刷新与全量批量刷新的并发回写，避免新旧结果互相覆盖。
+  const unreadQuerySeqRef = useRef(0);
+  const lastAppliedUnreadBatchSeqRef = useRef(0);
+  const unreadKeySeqRef = useRef(new Map<string, { id: string; seq: number }>());
   const [dbReady, setDbReady] = useState<boolean>(false);
   const [startupRecoveryTriggered, setStartupRecoveryTriggered] = useState(false);
   const [conversationListLoadEnabled, setConversationListLoadEnabled] = useState(false);
@@ -273,6 +287,7 @@ function HostLifecycle({
     });
   }, []);
   const [appState, setAppState] = useState<AppStateStatus>(AppState.currentState);
+  const momentInbox = useMomentInbox(dbReady && appState === 'active');
   const mailUnreadCount = useMailUnreadCount(dbReady && appState === 'active');
   const splashHiddenRef = useRef<boolean>(false);
   const autoRestoreSuppressedCallIdRef = useRef<string | null>(null);
@@ -350,11 +365,15 @@ function HostLifecycle({
 
     try {
       const queryKey = conversationKeyOfDirect(aiId);
-      const revision = (unreadQueryRevisionsRef.current.get(queryKey) ?? 0) + 1;
-      unreadQueryRevisionsRef.current.set(queryKey, revision);
+      const seq = ++unreadQuerySeqRef.current;
+      unreadKeySeqRef.current.set(queryKey, { id: aiId, seq });
       const arrival = getAssistantMessageArrivalSnapshot();
       const unreadCount = await messageRepository.getUnreadCountByAI(aiId, arrival.pendingMessageIds);
-      if (arrival !== getAssistantMessageArrivalSnapshot() || unreadQueryRevisionsRef.current.get(queryKey) !== revision) return unreadCount;
+      if (
+        arrival !== getAssistantMessageArrivalSnapshot()
+        || unreadKeySeqRef.current.get(queryKey)?.seq !== seq
+        || seq < lastAppliedUnreadBatchSeqRef.current
+      ) return unreadCount;
       setUnreadMessages((prev) => {
         if (prev[aiId] === unreadCount) {
           return prev;
@@ -380,11 +399,15 @@ function HostLifecycle({
 
     try {
       const queryKey = conversationKeyOfGroup(groupId);
-      const revision = (unreadQueryRevisionsRef.current.get(queryKey) ?? 0) + 1;
-      unreadQueryRevisionsRef.current.set(queryKey, revision);
+      const seq = ++unreadQuerySeqRef.current;
+      unreadKeySeqRef.current.set(queryKey, { id: groupId, seq });
       const arrival = getAssistantMessageArrivalSnapshot();
       const unreadCount = await messageRepository.getUnreadCountByGroup(groupId, arrival.pendingMessageIds);
-      if (arrival !== getAssistantMessageArrivalSnapshot() || unreadQueryRevisionsRef.current.get(queryKey) !== revision) return unreadCount;
+      if (
+        arrival !== getAssistantMessageArrivalSnapshot()
+        || unreadKeySeqRef.current.get(queryKey)?.seq !== seq
+        || seq < lastAppliedUnreadBatchSeqRef.current
+      ) return unreadCount;
       setUnreadMessages((prev) => {
         if (prev[groupId] === unreadCount) {
           return prev;
@@ -406,48 +429,46 @@ function HostLifecycle({
     try {
       applyAssistantMessageArrivalSnapshot(await getMessageArrivalSnapshot());
       const arrival = getAssistantMessageArrivalSnapshot();
-      const aiIds = await aiAssistantRepository.listIds();
-      const groupChats = await listGroupChats();
-      const unreadEntries: [string, number, string, number][] = [];
-
-      for (const aiId of aiIds) {
-        const key = conversationKeyOfDirect(aiId);
-        const revision = (unreadQueryRevisionsRef.current.get(key) ?? 0) + 1;
-        unreadQueryRevisionsRef.current.set(key, revision);
-        const unreadCount = await messageRepository.getUnreadCountByAI(aiId, arrival.pendingMessageIds);
-        unreadEntries.push([aiId, unreadCount, key, revision]);
+      const batchSeq = ++unreadQuerySeqRef.current;
+      const counts = await messageRepository.getUnreadCounts(arrival.pendingMessageIds);
+      if (arrival !== getAssistantMessageArrivalSnapshot() || batchSeq < lastAppliedUnreadBatchSeqRef.current) {
+        return;
       }
-
-      // 群未读按 groupId 并入同一张表，底部 Tab 角标对全量求和自动计入。
-      for (const group of groupChats) {
-        const key = conversationKeyOfGroup(group.id);
-        const revision = (unreadQueryRevisionsRef.current.get(key) ?? 0) + 1;
-        unreadQueryRevisionsRef.current.set(key, revision);
-        const unreadCount = await messageRepository.getUnreadCountByGroup(group.id, arrival.pendingMessageIds);
-        unreadEntries.push([group.id, unreadCount, key, revision]);
-      }
-
-      const nextUnreadMessages = unreadEntries.reduce<Record<string, number>>((map, [aiId, count]) => {
-        map[aiId] = count;
-        return map;
-      }, {});
-
-      if (arrival === getAssistantMessageArrivalSnapshot()) {
-        setUnreadMessages((prev) => Object.fromEntries(unreadEntries.map(([id, count, key, revision]) => [
-          id,
-          unreadQueryRevisionsRef.current.get(key) === revision ? count : prev[id] ?? 0,
-        ])));
-      }
-      return nextUnreadMessages;
+      lastAppliedUnreadBatchSeqRef.current = batchSeq;
+      setUnreadMessages((prev) => {
+        const next: Record<string, number> = {};
+        for (const [id, count] of Object.entries(counts.byAI)) {
+          if ((unreadKeySeqRef.current.get(conversationKeyOfDirect(id))?.seq ?? 0) <= batchSeq) {
+            next[id] = count;
+          }
+        }
+        // 群未读按 groupId 并入同一张表，底部 Tab 角标对全量求和自动计入。
+        for (const [id, count] of Object.entries(counts.byGroup)) {
+          if ((unreadKeySeqRef.current.get(conversationKeyOfGroup(id))?.seq ?? 0) <= batchSeq) {
+            next[id] = count;
+          }
+        }
+        // 批量在途期间启动的更新单会话刷新（含新建会话）保留其已写入结果。
+        for (const { id, seq } of unreadKeySeqRef.current.values()) {
+          if (seq > batchSeq && prev[id] !== undefined) {
+            next[id] = prev[id];
+          }
+        }
+        return next;
+      });
     } catch (error) {
       console.warn('[App] Failed to refresh all unread counts:', error);
-      return {};
     }
   }, []);
 
   useEffect(() => {
     if (dbReady) void trackHostTask(refreshAllUnreadCounts());
   }, [dbReady, refreshAllUnreadCounts, trackHostTask]);
+
+  useEffect(() => {
+    // daylight/night 在数据库就绪后提前预热气泡皮肤与位图缓存，避免首次进聊天页后因晚到换肤改变列表高度。
+    if (dbReady && bubbleSkinsSupported) void loadChatBubbleSkins();
+  }, [dbReady, bubbleSkinsSupported]);
 
   useEffect(() => {
     if (!dbReady) return;
@@ -1404,9 +1425,11 @@ function HostLifecycle({
       // 先取消 StartupRecovery，再 drain，否则旧流程可能卡在等待会话列表。
       await cancelStartupRecoveryForReset();
       const executionShutdown = await Promise.allSettled([
+        stopLongingForReset(),
         stopLedgerAIReplyQueueForReset(),
         getConversationTurnCoordinator().cancelActiveTurnsForReset(),
         cancelActiveHostAgentRunsForReset(),
+        resetUserImageGeneration(),
       ]);
       const executionShutdownErrors = executionShutdown.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
       if (executionShutdownErrors.length > 0) throw new AggregateError(executionShutdownErrors, '恢复出厂执行关闭失败');
@@ -1423,6 +1446,7 @@ function HostLifecycle({
       console.error('[KimiPhoneHost] 恢复出厂失败：', error);
     } finally {
       clearSessionTimelineCache();
+      resetChatBubbleSkins();
       resetConversationListReady();
 
       // 旧 Host 不再重新打开 reset gate：新挂载的 HostLifecycle 自带初始为 false 的新 ref。
@@ -1439,11 +1463,11 @@ function HostLifecycle({
       (total, count) => total + count,
       0
     ),
-    mailUnreadCount,
+    mailUnreadCount, momentInbox,
     closeCallScreen,
     minimizeCallScreen,
     activateCallScreen,
-  }), [activateCallScreen, closeCallScreen, mailUnreadCount, minimizeCallScreen, unreadMessages]);
+  }), [activateCallScreen, closeCallScreen, mailUnreadCount, momentInbox, minimizeCallScreen, unreadMessages]);
 
   return (
     <HostRouteRuntimeContext.Provider value={hostRouteRuntime}>

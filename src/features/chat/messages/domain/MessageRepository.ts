@@ -42,6 +42,8 @@ export interface ChatAgentActivityEvidence {
   firstVisibleAt: string | null;
   respondedAt: string | null;
   terminalCode: string | null;
+  /** 模型在静默记录中主动给出的简短理由；没有有效记录时为 null。 */
+  silentReason: string | null;
 }
 
 /** Stateful timeline entry 提交结果；inserted=false 表示复用稳定 clientMessageId 更新原行。 */
@@ -79,6 +81,12 @@ export interface CompareAndSwapMetadataJsonInput {
 export interface DeleteMessagesWithMediaCandidatesResult {
   deletedMessageIds: readonly number[];
   mediaAssetCandidates: readonly string[];
+}
+
+/** 全量未读统计结果，仅包含未读数大于 0 的会话。 */
+export interface ChatUnreadCounts {
+  byAI: Record<string, number>;
+  byGroup: Record<string, number>;
 }
 
 /** Chat timeline 中某次 Agent run 的最早 durable item；不泄漏完整消息实体。 */
@@ -227,6 +235,9 @@ export interface IMessageRepository {
    * 统计口径：群消息 session_id 即 groupId，is_me = 0、sender_type = 'assistant'、is_read = 0
    */
   getUnreadCountByGroup(groupId: string, excludedMessageIds?: readonly number[]): Promise<number>;
+
+  /** 一次查询返回全量有效单聊与群聊的未读数（只含 > 0 的会话），口径与单 key 接口一致。 */
+  getUnreadCounts(excludedMessageIds?: readonly number[]): Promise<ChatUnreadCounts>;
   
   // 写入操作
   

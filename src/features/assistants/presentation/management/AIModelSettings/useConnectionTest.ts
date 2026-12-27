@@ -1,7 +1,7 @@
 // 连接测试与错误分类；工具权限由独立开关拥有。
 
 import { type AppDialogButton, type AppDialogTone } from '@shared/ui';
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useLayoutEffect, useRef } from 'react';
 import { getAIConnectionErrorInfo, runConnectionTestByConfig } from '../../../application/AIModelService';
 import type { ConnectionParams } from './modelSettingsHelpers';
 
@@ -29,32 +29,39 @@ export default function useConnectionTest({
 }: UseConnectionTestProps): UseConnectionTestReturn {
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<'success' | 'error' | 'param_error' | null>(null);
+  const revision = useRef(0);
+  useLayoutEffect(() => () => { revision.current++; }, []);
 
   const resetTestState = useCallback(() => {
+    revision.current++;
     setTestResult(null);
   }, []);
 
   const handleTestConnection = useCallback(async () => {
-    if (!apiBaseUrl || !apiKey || !selectedModel) {
+    const model = selectedModel.trim();
+    if (!apiBaseUrl.trim() || !apiKey.trim() || !model) {
+      onShowAlert?.('请补全连接信息', '填写 API 地址、API Key 和模型 ID 后即可测试连接。');
       return;
     }
 
     setIsTesting(true);
     resetTestState();
+    const request = revision.current;
 
     try {
       const connectionParams = getConnectionParams();
       const result = await runConnectionTestByConfig({
         apiBaseUrl,
         apiKey,
-        selectedModel,
+        selectedModel: model,
         requestOptions: connectionParams,
       });
 
+      if (request !== revision.current) return;
       if (result.success) {
         onShowAlert?.(
           '连接成功',
-          `模型 "${selectedModel}" 连接正常。`,
+          `模型「${model}」连接正常。`,
           [{ text: '知道了', style: 'default' }], 'success'
         );
 
@@ -95,6 +102,7 @@ export default function useConnectionTest({
 
       console.log('[ModelSettings] Test connection failed:', result.rawError);
     } catch (error) {
+      if (request !== revision.current) return;
       const errorInfo = getAIConnectionErrorInfo(error as Error);
 
       setTestResult('error');

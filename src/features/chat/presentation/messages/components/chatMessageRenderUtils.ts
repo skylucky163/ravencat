@@ -2,7 +2,7 @@
 
 import type { ChatAttachment, ChatVoiceMessageMetadata } from '@features/chat/messages/domain';
 import type { StickerMessageSnapshot } from '@features/chat/messages/domain/ChatSticker';
-import type { ChatMessage, SenderType } from '@features/chat/messages/domain/ChatMessage';
+import type { ChatMessage, MessageStatus, SenderType } from '@features/chat/messages/domain/ChatMessage';
 import type { MessageProcessCardState } from '../MessageBubble/messageBubbleTypes';
 import type { TogetherListeningActivityCardViewModel } from './togetherListeningCardViewModel';
 import {
@@ -81,7 +81,26 @@ export function getMessageListItemType(item: RenderedMessageItem): string {
 }
 
 const MARKDOWN_SYNTAX_PATTERN = /(^#{1,6}\s)|(^\s*[-*+]\s)|(^\s*\d+\.\s)|(```)|(`[^`]+`)|(\*\*[^*]+\*\*)|(__[^_]+__)|(~~[^~]+~~)|(\[[^\]]+\]\([^\)]+\))|(^>\s)|(https?:\/\/\S+)/m;
-const MARKDOWN_TABLE_PATTERN = /^\s*\|?.+\|.+\|?\s*\r?\n\s*\|?\s*:?-{3,}/m;
+
+export function hasMarkdownTableSyntax(text: string): boolean {
+  if (!text.includes('|')) return false;
+
+  // 逐行判断分隔行，避免在带大量竖线的长行上反复回溯。
+  let hasHeader = false;
+  for (const line of text.split('\n')) {
+    const trimmed = line.trimStart();
+    if (!trimmed) continue;
+    const delimiter = trimmed.startsWith('|') ? trimmed.slice(1).trimStart() : trimmed;
+    if (hasHeader && /^:?-{3,}/.test(delimiter)) return true;
+    const innerPipe = line.indexOf('|', 1);
+    hasHeader = innerPipe !== -1 && innerPipe < line.trimEnd().length - 1;
+  }
+  return false;
+}
+
+export function isReasoningInProgress(status: MessageStatus): boolean {
+  return status === 'pending' || status === 'streaming';
+}
 
 function getBubbleVariant(isMe: boolean, senderType: SenderType): BubbleVariant {
   if (isMe) {
@@ -105,7 +124,7 @@ export function shouldRenderMarkdownText(text: string | null | undefined): boole
     return false;
   }
 
-  return MARKDOWN_SYNTAX_PATTERN.test(rawText) || MARKDOWN_TABLE_PATTERN.test(rawText);
+  return MARKDOWN_SYNTAX_PATTERN.test(rawText) || hasMarkdownTableSyntax(rawText);
 }
 
 export function buildMessageBubbleRenderState(params: {
@@ -128,7 +147,8 @@ export function buildMessageBubbleRenderState(params: {
   const hasVoice = params.voice !== null && params.voice !== undefined;
   const isReasoning = params.senderType === 'reasoning';
   const isSystem = params.senderType === 'system';
-  const shouldUseMarkdown = !params.isSharedRecord && hasTextContent && shouldRenderMarkdownText(params.text);
+  // 思维链由展开的正文判断格式，列表构建时不扫描增长中的累计文本。
+  const shouldUseMarkdown = !isReasoning && !params.isSharedRecord && hasTextContent && shouldRenderMarkdownText(params.text);
   const isStandaloneAttachmentMessage =
     !params.isSharedRecord &&
     !isReasoning &&

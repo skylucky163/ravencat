@@ -13,15 +13,34 @@ export const createStyles = (theme: PresentationTheme) => {
   return StyleSheet.create({
     detailScroll: { flexShrink: 1 },
     detailBody: { paddingHorizontal: theme.spacing.lg, paddingTop: theme.spacing.md, paddingBottom: theme.spacing.lg },
+    upcomingHeading: { paddingHorizontal: theme.spacing.lg, fontSize: 13, color: muted, opacity: fade(0.8) },
     detailTime: { fontSize: 13, color: faint, opacity: fade(0.62) },
     detailSummary: { ...theme.typography.titleSmall, marginTop: theme.spacing.xs, color: strong },
-    detailDetails: { ...theme.typography.body, marginTop: theme.spacing.md, color: muted, opacity: fade(0.8), lineHeight: 21 },
-    detailSourceLabel: { marginTop: theme.spacing.lg, fontSize: 13, fontWeight: '600', color: muted, opacity: fade(0.72) },
-    detailSourceExcerpt: { marginTop: theme.spacing.xs, fontSize: 13, lineHeight: 19, color: faint, opacity: fade(0.62) },
-    detailError: { marginTop: theme.spacing.md, color: theme.colors.feedback.error, lineHeight: 20 },
-    detailActions: { marginTop: theme.spacing.lg },
-    recurrenceEditor: { marginTop: theme.spacing.lg, gap: theme.spacing.sm },
-    recurrenceChoices: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.sm },
+    detailDetails: { ...theme.typography.body, color: muted, opacity: fade(0.85), lineHeight: 24 },
+    detailError: { color: onDark ? '#ffadb1' : theme.colors.feedback.error, lineHeight: 20 },
+    detailSections: { paddingTop: theme.spacing.xl, gap: theme.spacing.lg },
+    scheduleTitle: { ...theme.typography.titleLarge, fontSize: 24, color: strong },
+    plannedCard: {
+      flexDirection: 'row', alignItems: 'flex-start', gap: theme.spacing.md, padding: theme.spacing.lg,
+      borderRadius: theme.radius.xl, backgroundColor: onDark ? 'rgba(185, 220, 255, 0.12)' : theme.colors.surface.muted,
+      borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border.light,
+    },
+    plannedIcon: {
+      alignItems: 'center', justifyContent: 'center', width: 42, height: 42, borderRadius: theme.radius.lg,
+      backgroundColor: onDark ? 'rgba(185, 220, 255, 0.14)' : theme.colors.surface.raised,
+    },
+    plannedContent: { flex: 1, gap: theme.spacing.xs },
+    plannedClock: { ...theme.typography.titleLarge, color: strong, fontSize: 32, fontVariant: ['tabular-nums'] },
+    records: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.light },
+    recordsToggle: {
+      flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 44, gap: theme.spacing.sm,
+    },
+    recordGroup: { gap: theme.spacing.sm },
+    secondaryActions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.sm },
+    detailFooter: {
+      paddingHorizontal: theme.spacing.lg, paddingTop: theme.spacing.md,
+      borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.light,
+    },
     detailLoading: { paddingVertical: theme.spacing.xl, alignItems: 'center' },
   });
 };

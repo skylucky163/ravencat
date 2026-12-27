@@ -9,7 +9,12 @@
  * buildChatBatchAIInput 仅保留为组合能力；群聊成员已从持久时间线逐条组装输入。
  */
 
-import { formatChatFileReference, type ChatAttachment } from '../../messages/domain/ChatAttachment';
+import {
+  exceedsUnicodeCodePoints,
+  formatChatFileReference,
+  type ChatAttachment,
+  type UnavailableChatAttachment,
+} from '../../messages/domain/ChatAttachment';
 import type { ChatMessage } from '../../messages/domain/ChatMessage';
 import {
   buildStickerMessagePreviewText,
@@ -26,6 +31,7 @@ import { resolveChatImageModelInput } from './ResolveChatImageModelInput';
 import { getChatReplyRuntimeDependencies } from './ChatReplyRuntimeDependencies';
 import { buildSharedChatRecordText, sharedRecordAuthorLabel } from '../../messages/domain/SharedChatRecord';
 import { buildSharedMomentText } from '../../messages/domain/SharedMoment';
+import { readChatAttachmentText } from '../../messages/application/ChatAttachmentTextReader';
 import { mediaImageFailure } from '@features/media';
 
 export type ModelInputContentPart =
@@ -66,6 +72,10 @@ function buildUserStickerPrompt(messageText: string, stickerText: string): strin
   return messageText
     ? `${stickerText}\n用户补充说明：${messageText}`
     : stickerText;
+}
+
+function isUnavailableAttachment(attachment: ChatAttachment): attachment is UnavailableChatAttachment {
+  return attachment.unavailable === true;
 }
 
 async function appendAttachmentParts(
@@ -117,16 +127,27 @@ async function appendAttachmentParts(
     return;
   }
 
-  const parsedText = attachment.parsedText?.trim();
-  if (parsedText) {
-    if (attachment.source === 'clipboard' || Array.from(parsedText).length > MAX_INLINE_CHAT_FILE_CHARACTERS) {
-      parts.push({ type: 'text', text: `${authorLabel}发送了${formatChatFileReference(messageId, attachment)}\n如需正文，请用 read_chat_file 分页读取。若当前没有此工具，请提示用户在 AI 工具设置中开启文件读取。` });
-    } else {
-      parts.push({ type: 'text', text: `${authorLabel}发送了文件：${attachment.fileName}` });
-      parts.push({ type: 'text', text: `文件正文：\n${parsedText}` });
-    }
+  const fallbackPrompt = authorLabel === '用户'
+    ? buildFileFallbackPrompt(attachment.fileName)
+    : `${authorLabel}的文件：\n${buildFileFallbackPrompt(attachment.fileName)}`;
+  if (isUnavailableAttachment(attachment) || attachment.parseStatus === 'failed') {
+    parts.push({ type: 'text', text: fallbackPrompt });
   } else {
-    parts.push({ type: 'text', text: authorLabel === '用户' ? buildFileFallbackPrompt(attachment.fileName) : `${authorLabel}的文件：\n${buildFileFallbackPrompt(attachment.fileName)}` });
+    const referencePrompt = `${authorLabel}发送了${formatChatFileReference(messageId, attachment)}\n如需正文，请用 read_chat_file 分页读取。若当前没有此工具，请提示用户在 AI 工具设置中开启文件读取。`;
+    // UTF-8 单码点最多 4 字节，fileSize 超过 MAX_INLINE_CHAT_FILE_CHARACTERS * 4（24,000 字节）时必然超过 6,000 码点上限。
+    if (attachment.source === 'clipboard' || (attachment.fileSize != null && attachment.fileSize > MAX_INLINE_CHAT_FILE_CHARACTERS * 4)) {
+      parts.push({ type: 'text', text: referencePrompt });
+    } else {
+      const fileText = (await readChatAttachmentText(attachment))?.trim() ?? '';
+      if (!fileText) {
+        parts.push({ type: 'text', text: fallbackPrompt });
+      } else if (exceedsUnicodeCodePoints(fileText, MAX_INLINE_CHAT_FILE_CHARACTERS)) {
+        parts.push({ type: 'text', text: referencePrompt });
+      } else {
+        parts.push({ type: 'text', text: `${authorLabel}发送了文件：${attachment.fileName}` });
+        parts.push({ type: 'text', text: `文件正文：\n${fileText}` });
+      }
+    }
   }
   if (messageText) {
     parts.push({ type: 'text', text: `用户补充说明：${messageText}` });

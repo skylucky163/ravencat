@@ -6,7 +6,7 @@ import { throwIfAbortSignalAborted } from '@shared/runtime/abortSignal';
 
 export const definition = {
   name: 'get_current_location',
-  description: '按需获取一次手机位置，返回 WGS84 经纬度、精度（米）、测量时间和位置年龄。支持大致位置；精度和可用性由系统授权决定。系统可能返回近期位置，结合精度、年龄与模拟位置标记解释。',
+  description: '想知道对方此刻在哪时，取一次手机位置。返回经纬度、误差范围（米）、测到的时间和这条位置有多旧；可能是大致位置，准不准取决于系统授权。拿到的也可能是几分钟前的位置，看误差和新鲜度再判断。',
   parameters: { type: 'object', properties: {}, additionalProperties: false },
 } as const;
 

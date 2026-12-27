@@ -6,7 +6,7 @@ export const SetDirectChatBlockTool = {
   name: 'set_private_chat_block',
   definition: {
     name: 'set_private_chat_block',
-    description: '设置你与用户的拉黑关系。你只能拉黑用户或解除自己设下的拉黑。',
+    description: '拉黑对方，或者解除你自己设下的拉黑。',
     parameters: { type: 'object', properties: { blocked: { type: 'boolean', description: '为 true 时拉黑用户，为 false 时解除你自己设下的拉黑' } }, required: ['blocked'], additionalProperties: false },
   } satisfies ToolDefinition,
   async execute(input: { blocked: boolean }, context: AgentToolExecutionContext): Promise<AgentToolExecutionResult<unknown>> {

@@ -75,7 +75,7 @@ const contents = {
   BubbleAttachmentList: 'Attachments', BubbleTextContent: 'Body', TranslationBlock: 'Translation',
   COMMON_PLAIN_TEXT_STYLE: {}, MOON_KIMI_AI_PARAGRAPH_SPACING: 1,
   createMarkdownStylePreset: () => ({}),
-  shouldRenderMarkdownText: renderUtils.shouldRenderMarkdownText, shouldUseWideMarkdownLayout: () => false,
+  shouldUseWideMarkdownLayout: () => false,
 };
 const defaultStub = (name) => ({ __esModule: true, default: name });
 const Bubble = load('src/features/chat/presentation/messages/MessageBubble/index.tsx', {
@@ -94,11 +94,12 @@ const Bubble = load('src/features/chat/presentation/messages/MessageBubble/index
   './StickerMessageCard': defaultStub('Sticker'), './VoiceMessageCard': defaultStub('Voice'),
   '../components/chatMessageRenderUtils': renderUtils, './MessageBubbleContent': contents,
 }).default;
-const bubbleProps = (id, text = `思考 ${id}`) => {
+const bubbleProps = (id, text = `思考 ${id}`, messageStatus = 'sent') => {
   const message = { text, isMe: false, senderType: 'reasoning' };
   return {
     ...message,
     messageId: id,
+    messageStatus,
     renderState: renderUtils.buildMessageBubbleRenderState({ ...message, attachments: [], isToolStatusMessage: false }),
     onPreviewFile: () => {},
     reasoningSurface: theme.id === 'moon-kimi' ? 'official-replica' : 'default',
@@ -144,6 +145,15 @@ for (const id of ['default-light', 'paper-note', 'moon-kimi']) {
   await act(async () => header(renderer).props.onToggle());
   assert.equal(expanded(renderer), true);
   assert.equal(renderer.root.findByType('Body').props.selectable, true, '各主题的思维链正文应启用原生选择');
+  const markdownReasoning = '**流式思考**';
+  const streamingProps = bubbleProps(101, markdownReasoning, 'streaming');
+  assert.equal(streamingProps.renderState.shouldUseMarkdown, false, '列表构建阶段将思维链的格式判断交给正文');
+  act(() => renderer.update(React.createElement(Bubble, streamingProps)));
+  assert.equal(renderer.root.findByType('Body').props.streamingReasoning, true);
+  assert.equal(renderer.root.findByType('Body').props.shouldUseMarkdown, false);
+  act(() => renderer.update(React.createElement(Bubble, bubbleProps(101, markdownReasoning))));
+  assert.equal(renderer.root.findByType('Body').props.streamingReasoning, false);
+  assert.equal(renderer.root.findByType('Body').props.shouldUseMarkdown, true, '同文定稿后恢复 Markdown');
   assert.ok(layouts > previousLayouts, '展开改变列表项高度时应通知列表重新布局');
   if (id === 'moon-kimi') {
     act(() => {
@@ -198,6 +208,7 @@ console.log('同时挂载的不同气泡状态独立，没有直接共享展开�
 
 const ActionGroup = load('src/features/chat/presentation/messages/MessageBubble/ActionGroupProcessCard.tsx', {
   '../components/reasoningExpansionState': expansionState,
+  '../components/chatMessageRenderUtils': renderUtils,
   react: React, 'react-native': native, '@expo/vector-icons': { Ionicons: 'Icon' },
   'lucide-react-native': { ChevronDown: 'ChevronDown', ChevronRight: 'ChevronRight' },
   '@shopify/flash-list': { ...flash, useMappingHelper: () => ({ getMappingKey: (_key, index) => index }) },
@@ -261,6 +272,11 @@ for (const id of ['default-light', 'default-dark', 'liquid-glass', 'paper-note',
     await act(async () => toggleReasoning(0));
   }
   assert.deepEqual(renderer.root.findAllByType('Body').map((node) => node.props.selectable), [false, true, true], '行动步骤仅思考正文启用原生选择');
+  const streamingChildren = [...mixedChildren.slice(0, -1), { ...secondReasoning, status: 'streaming' }];
+  act(() => renderer.update(React.createElement(ActionGroup, { group: { ...group, children: streamingChildren, isRunning: true } })));
+  assert.deepEqual(renderer.root.findAllByType('Body').map((node) => node.props.streamingReasoning), [false, false, true], '仅正在生成的思考显示预览');
+  act(() => renderer.update(React.createElement(ActionGroup, { group: { ...group, children: mixedChildren } })));
+  assert.deepEqual(renderer.root.findAllByType('Body').map((node) => node.props.streamingReasoning), [false, false, false]);
   finishFocusRelease = {};
   let collapse;
   act(() => { collapse = toggleAction(); });
@@ -321,6 +337,17 @@ assert.equal(textRenderer.root.findByType('Text').props.selectable, true);
 act(() => textRenderer.update(React.createElement(BubbleTextContent, { ...textProps, text: '完整纯文本', selectable: false, shouldUseMarkdown: false })));
 assert.equal(textRenderer.root.findByType('Text').props.selectable, false, '普通正文不改变现有长按行为');
 const markdownText = '# 标题\n\n含 **加粗** 与 [链接](https://example.com) 的段落\n\n- 第一项\n- 第二项\n  - 子项\n\n3. 第三项\n4. 第四项\n\n> 引用内容\n\n```ts\nconst value = 1;\n```\n\n    缩进代码\n\n| 表头甲 | 表头乙 |\n| --- | --- |\n| 内容甲 | 内容乙 |';
+const longReasoning = `**开头** ${'😀'.repeat(5_000)}尾`;
+act(() => textRenderer.update(React.createElement(BubbleTextContent, { ...textProps, text: longReasoning, streamingReasoning: true })));
+const livePreview = () => textRenderer.root.findAllByType('Text').find((node) => node.props.selectable).props.children;
+assert.equal(livePreview(), `${'😀'.repeat(2_047)}尾`, '长思考只排版末尾，且不切断代理对');
+assert.ok(textRenderer.root.findAllByType('Text').some((node) => node.props.children === '生成中，仅显示最近内容'));
+const finalReasoning = `${longReasoning}继续`;
+act(() => textRenderer.update(React.createElement(BubbleTextContent, { ...textProps, text: finalReasoning, streamingReasoning: true })));
+assert.ok(livePreview().endsWith('尾继续'), '流式追加刷新末尾预览');
+act(() => textRenderer.update(React.createElement(BubbleTextContent, { ...textProps, text: finalReasoning })));
+assert.ok(textRenderer.root.findAllByType('Text').some((node) => node.props.style?.fontWeight === '700' && renderedText(node) === '开头'));
+assert.ok(renderedText(textRenderer.root.findAllByType('Text').find((node) => node.props.selectable)).includes(`开头 ${'😀'.repeat(5_000)}尾继续`), '定稿后可选中完整正文');
 act(() => textRenderer.update(React.createElement(BubbleTextContent, { ...textProps, text: markdownText, shouldUseMarkdown: true })));
 const selectableTexts = textRenderer.root.findAllByType('Text').filter((node) => node.props.selectable);
 function renderedText(node) {

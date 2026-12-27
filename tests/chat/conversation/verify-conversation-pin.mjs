@@ -61,7 +61,8 @@ const mediaStubUrl = transpileToModuleUrl(
 // 此 verifier 只读取角色投影，不执行壁纸删除或服务绑定。
 const assistantLifecycleStubUrl = transpileToModuleUrl(`
   export const removeConversationWallpaperInTransaction = undefined;
-  export const bindModelService = undefined, readModelService = undefined;
+  export const bindModelService = undefined, readModelServiceSnapshot = undefined, readModelServicesByIds = undefined;
+  export const readThinkingPolicy = () => undefined, writeThinkingPolicy = undefined;
   export const bindModelServiceInTransaction = undefined, readModelServiceConnection = undefined, getModelServiceConnection = undefined;
 `);
 

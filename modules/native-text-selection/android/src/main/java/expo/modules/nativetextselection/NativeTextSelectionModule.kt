@@ -13,7 +13,7 @@ class NativeTextSelectionModule : Module() {
     View(OverflowPasteView::class) {
       Events("onOverflowPaste")
       Prop("inlineLimit") { view: OverflowPasteView, value: Int -> view.inlineLimit = value }
-      Prop("attachmentLimit") { view: OverflowPasteView, value: Int -> view.attachmentLimit = value }
+      Prop("attachmentByteLimit") { view: OverflowPasteView, value: Int -> view.attachmentByteLimit = value }
     }
   }
 }

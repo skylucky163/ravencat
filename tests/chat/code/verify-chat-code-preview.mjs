@@ -192,12 +192,16 @@ function prepareCodePreviewUpgrade(database, version) {
   database.exec(`PRAGMA user_version=${version};`);
 }
 
+const { readChatCodeCoverFileReferences } = load('src/features/chat/messages/infrastructure/SQLiteChatCodePreviewRepository.ts', {
+  '@platform/persistence': {}, '../domain/ChatCodePreview': {},
+});
 const upgrade = new DatabaseSync(':memory:');
 try {
   const executor = createSqliteExecutor(upgrade);
   await bootstrapSqlite(executor);
-  upgrade.exec('DROP TABLE chat_code_previews;');
+  upgrade.exec('DROP TABLE chat_code_library; DROP TABLE chat_code_previews;');
   prepareCodePreviewUpgrade(upgrade, 170);
+  assert.deepEqual(await readChatCodeCoverFileReferences(executor), [], '170 旧快照无作品库表时封面预检返回空');
   await bootstrapSqlite(executor);
   assert.ok(upgrade.prepare("SELECT 1 FROM sqlite_master WHERE name='chat_code_previews'").get());
   assert.equal(upgrade.prepare('PRAGMA user_version').get().user_version, DATABASE_SCHEMA_VERSION);
@@ -212,6 +216,7 @@ try {
     INSERT INTO chat_code_previews(id, language, source, title, can_render, created_at, source_message_id)
       VALUES ('old-preview','html','<button>旧网页</button>','旧网页',1,'2026-11-11',last_insert_rowid());`);
   prepareCodePreviewUpgrade(upgrade, 171);
+  assert.deepEqual(await readChatCodeCoverFileReferences(executor), [], '171 旧快照无作品库表时封面预检返回空');
   await bootstrapSqlite(executor);
   assert.equal(upgrade.prepare('SELECT agent_id FROM chat_code_previews WHERE id = ?').get('old-preview').agent_id, 'migration-agent');
   assert.ok(upgrade.prepare("PRAGMA table_info('chat_code_library')").all().some(column => column.name === 'cover_file'), '旧库升级补齐封面列');
@@ -219,15 +224,19 @@ try {
   assert.deepEqual(upgrade.prepare('PRAGMA foreign_key_check').all(), []);
   upgrade.exec('ALTER TABLE chat_code_library DROP COLUMN cover_file;');
   prepareCodePreviewUpgrade(upgrade, 172);
+  assert.deepEqual(await readChatCodeCoverFileReferences(executor), [], '172 旧快照无封面列时预检返回空');
   await bootstrapSqlite(executor);
   assert.ok(upgrade.prepare("PRAGMA table_info('chat_code_library')").all().some(column => column.name === 'cover_file'), '172 老库升级补上封面列');
   assert.equal(upgrade.prepare('PRAGMA user_version').get().user_version, DATABASE_SCHEMA_VERSION);
   upgrade.exec("INSERT INTO chat_code_library(preview_id, added_at, cover_file) VALUES ('old-preview', '2026-11-11', 'old-location.jpg');");
   prepareCodePreviewUpgrade(upgrade, 173);
+  assert.deepEqual(await readChatCodeCoverFileReferences(executor), [], '173 旧快照封面未随备份归档，预检不要求命中旧私有文件');
   await bootstrapSqlite(executor);
   assert.equal(upgrade.prepare('SELECT cover_file FROM chat_code_library WHERE preview_id = ?').get('old-preview').cover_file, null,
     '173 旧位置的封面引用升级时置空，避免备份指向未归档文件');
   assert.equal(upgrade.prepare('PRAGMA user_version').get().user_version, DATABASE_SCHEMA_VERSION);
+  upgrade.exec("UPDATE chat_code_library SET cover_file = 'current-cover.jpg' WHERE preview_id = 'old-preview';");
+  assert.deepEqual(await readChatCodeCoverFileReferences(executor), ['current-cover.jpg'], '174+ 快照必须枚举已归档的作品封面');
   assert.deepEqual(upgrade.prepare('PRAGMA foreign_key_check').all(), []);
 } finally { upgrade.close(); }
 

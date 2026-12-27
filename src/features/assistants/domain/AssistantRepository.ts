@@ -1,5 +1,6 @@
 /** AI 助手持久化端口。 */
 import type { DatabaseTransactionExecutor } from '@platform/persistence';
+import type { ThinkingFormat } from '@platform/ai';
 import type { AIProfile } from './AIProfile';
 
 /** Host M3b 头像迁移只读取 AI owner 的 legacy URI。 */
@@ -47,13 +48,18 @@ export type AIAssistantSettingsUpdate = Partial<Pick<
   'name' | 'nickname' | 'avatar' | 'avatarMediaAssetId' | 'systemPrompt' | 'allowMultipleBubbles' | 'streamingReply' | 'showTokenUsage' | 'showActionSteps'
   | 'manualReply' | 'privateContextPrimaryLimit' | 'privateContextSecondaryLimit'
   | 'groupContextPrimaryLimit' | 'groupContextSecondaryLimit'
+  | 'gender' | 'age' | 'signature'
 >>;
 
 /** 角色模型页只拥有调用配置；身份、名称、头像和人设由各自入口维护。 */
 export type AIModelSettingsUpdate = Partial<Pick<AIProfile,
   'model' | 'apiKey' | 'apiBaseUrl' | 'serviceConfigId' | 'temperature' | 'topP' | 'maxTokens' | 'maxTokensField'
-  | 'enableTools' | 'disableThinking' | 'reasoningEffort'
+  | 'enableTools' | 'thinkingMode' | 'disableThinking' | 'reasoningEffort'
 >>;
+
+/** 请求发起时的连接快照只用于事务内归属比对，不进入策略或日志。 */
+export interface ThinkingPolicyTarget { serviceConfigId: string | null; model: string; apiBaseUrl: string; apiKey: string }
+export type ThinkingPolicyChange = { format: ThinkingFormat | null } | { supportedParameters: readonly string[] };
 
 /**
  * 删除 AI 助手的结果。
@@ -80,6 +86,7 @@ export interface IAIAssistantRepository {
   setLedgerAI(aiId: string | null): Promise<boolean>;
   insert(aiAssistant: AIProfile): Promise<AIProfile>;
   updateModelSettings(assistantId: string, settings: AIModelSettingsUpdate): Promise<AIProfile>;
+  updateThinkingPolicy(assistantId: string, target: ThinkingPolicyTarget, change: ThinkingPolicyChange): Promise<AIProfile[]>;
   updateSettingsInTransaction(transaction: DatabaseTransactionExecutor, assistantId: string, settings: AIAssistantSettingsUpdate): Promise<AssistantSettingsUpdateResult>;
   /**
    * 删除 AI 并在同一事务内返回本次删除带走的 media asset 引用候选。

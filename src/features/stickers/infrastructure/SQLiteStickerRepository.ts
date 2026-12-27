@@ -29,8 +29,10 @@ import type { StickerEmbedding } from '../domain/StickerEmbedding';
 import type { StickerProcessingRow } from '../domain/StickerProcessing';
 import { throwIfAbortSignalAborted } from '@shared/runtime/abortSignal';
 import type { StickerSystemConfig } from '../domain/StickerSystemConfig';
+import { StickerAlreadyGroupedError } from '../domain/StickerRepository';
 import type {
   CreateStickerGroupInput,
+  GroupUngroupedStickersInput,
   ListStickersInGroupInput,
   StickerEmbeddingModelContext,
   StickerEmbeddingIndexControl,
@@ -120,6 +122,9 @@ const GROUP_COLUMNS = `
   created_at,
   updated_at
 `;
+
+/** 普通全部列表与导出全量查询共用顺序，避免两条路径排序漂移。 */
+const STICKER_ALL_LIST_ORDER = 'created_at DESC, id ASC';
 
 function mapStickerRow(row: StickerRow): Sticker {
   return {
@@ -257,6 +262,7 @@ export async function stickerTransaction<T>(database: CoordinatedDatabaseExecuto
     if (error instanceof CoordinatedDatabaseError && (
       error.cause instanceof StickerLibraryFullError || error.cause instanceof StickerNotFoundError
       || error.cause instanceof StickerGroupNotFoundError || error.cause instanceof StickerAnnotationClaimLostError
+      || error.cause instanceof StickerAlreadyGroupedError
     )) throw error.cause;
     throw error;
   }
@@ -335,14 +341,22 @@ export class SQLiteStickerRepository implements StickerRepository {
       hasEmbedding: row.has_embedding === 1, embeddingError: row.embedding_error }));
   }
 
-  async retryAnnotation(stickerId: string, updatedAt: string): Promise<void> {
-    const result = await this.database.runAsync(
-      `UPDATE stickers SET annotation_status = 'pending', annotation_error = NULL, annotation_requested = 1, updated_at = ?
-       WHERE id = ? AND owner_assistant_id IS NULL AND annotation_status IN ('failed', 'pending', 'manual_required')
-         AND annotation_requested = 0 AND is_animated = 0`,
-      [updatedAt, stickerId],
-    );
-    if (result.changes !== 1) throw new Error('只能重试尚未完成且没有在处理的静态表情包');
+  async retryAnnotation(stickerId: string, updatedAt: string): Promise<'requested' | 'disabled'> {
+    // 开关判断与入队一起串行提交，避免关闭后清掉原失败原因或留下新的手动请求。
+    return stickerTransaction(this.database, async tx => {
+      const enabled = await tx.getFirstAsync(
+        "SELECT 1 FROM sticker_system_config WHERE id = 'global' AND automatic_recognition_enabled = 1",
+      );
+      if (!enabled) return 'disabled';
+      const result = await tx.runAsync(
+        `UPDATE stickers SET annotation_status = 'pending', annotation_error = NULL, annotation_requested = 1, updated_at = ?
+         WHERE id = ? AND owner_assistant_id IS NULL AND annotation_status IN ('failed', 'pending', 'manual_required')
+           AND annotation_requested = 0 AND is_animated = 0`,
+        [updatedAt, stickerId],
+      );
+      if (result.changes !== 1) throw new Error('只能重试尚未完成且没有在处理的静态表情包');
+      return 'requested';
+    });
   }
 
   async saveEmbeddingFailures(stickers: Sticker[], context: StickerEmbeddingModelContext, revision: number,
@@ -389,7 +403,7 @@ export class SQLiteStickerRepository implements StickerRepository {
 
     const orderBy = mode === 'recent'
       ? 'last_used_at DESC, use_count DESC, id ASC'
-      : 'created_at DESC, id ASC';
+      : STICKER_ALL_LIST_ORDER;
     const rows = await this.database.getAllAsync<StickerRow>(
       `SELECT ${STICKER_COLUMNS}
        FROM stickers
@@ -397,6 +411,17 @@ export class SQLiteStickerRepository implements StickerRepository {
        ORDER BY ${orderBy}
        LIMIT ${limit}`,
       params,
+    );
+    return rows.map(mapStickerRow);
+  }
+
+  /** 导出读取完整用户库；容量上限内不分页，确保第 201 张及之后不被截断。 */
+  async listAllUserStickers(): Promise<Sticker[]> {
+    const rows = await this.database.getAllAsync<StickerRow>(
+      `SELECT ${STICKER_COLUMNS}
+       FROM stickers
+       WHERE owner_assistant_id IS NULL
+       ORDER BY ${STICKER_ALL_LIST_ORDER}`,
     );
     return rows.map(mapStickerRow);
   }
@@ -524,6 +549,59 @@ export class SQLiteStickerRepository implements StickerRepository {
     };
   }
 
+  async groupUngroupedStickers(input: GroupUngroupedStickersInput): Promise<StickerGroup> {
+    return stickerTransaction(this.database, async (transaction) => {
+      const target = input.target;
+      let group: StickerGroup;
+      if ('groupId' in target) {
+        const existing = await this.getGroupByIdInTransaction(transaction, target.groupId);
+        if (!existing) throw new StickerGroupNotFoundError(target.groupId);
+        group = existing;
+      } else {
+        group = {
+          id: target.newGroup.id,
+          name: target.newGroup.name,
+          sortOrder: target.newGroup.sortOrder,
+          createdAt: target.newGroup.createdAt,
+          updatedAt: target.newGroup.updatedAt,
+        };
+      }
+      const placeholders = input.stickerIds.map(() => '?').join(', ');
+      const rows = await transaction.getAllAsync<{
+        id: string;
+        owner_assistant_id: string | null;
+        group_id: string | null;
+      }>(
+        `SELECT id, owner_assistant_id, group_id FROM stickers WHERE id IN (${placeholders})`,
+        [...input.stickerIds],
+      );
+      const rowsById = new Map(rows.map(row => [row.id, row]));
+      for (const stickerId of input.stickerIds) {
+        const row = rowsById.get(stickerId);
+        if (!row || row.owner_assistant_id !== null) throw new StickerNotFoundError(stickerId);
+        if (row.group_id !== null) throw new StickerAlreadyGroupedError(stickerId);
+      }
+      if ('newGroup' in target) {
+        const create = target.newGroup;
+        // 新组与移动同事务提交；前面任何校验失败都不会插入空组。
+        await transaction.runAsync(
+          `INSERT INTO sticker_groups (id, name, sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?)`,
+          [create.id, create.name, create.sortOrder, create.createdAt, create.updatedAt],
+        );
+      }
+      const result = await transaction.runAsync(
+        `UPDATE stickers SET group_id = ?, updated_at = ?
+         WHERE id IN (${placeholders}) AND owner_assistant_id IS NULL AND group_id IS NULL`,
+        [group.id, input.updatedAt, ...input.stickerIds],
+      );
+      if (result.changes !== input.stickerIds.length) {
+        throw new Error('Sticker 批量分组更新数量不一致');
+      }
+      return group;
+    });
+  }
+
   async renameGroup(id: string, name: string, updatedAt: string): Promise<StickerGroup> {
     return stickerTransaction(this.database, async (transaction) => {
       const result = await transaction.runAsync(
@@ -593,7 +671,8 @@ export class SQLiteStickerRepository implements StickerRepository {
           nextEmotion,
           bumpRevision ? 1 : 0,
           updatedAt,
-          ownerAssistantId !== null || current.annotationStatus === 'ready' || nextDescription ? 'ready' : 'manual_required',
+          // 只有显式提交的名称才是用户标注，库中原有的名称可能只是文件名。
+          ownerAssistantId !== null || current.annotationStatus === 'ready' || patch.name || nextDescription ? 'ready' : 'manual_required',
           id,
         ],
       );
@@ -674,7 +753,7 @@ export class SQLiteStickerRepository implements StickerRepository {
         `SELECT ${STICKER_COLUMNS}
          FROM stickers
          WHERE annotation_status = 'pending' AND owner_assistant_id IS NULL
-           AND (annotation_requested = 1 OR (SELECT automatic_recognition_enabled FROM sticker_system_config WHERE id = 'global') = 1)
+           AND (SELECT automatic_recognition_enabled FROM sticker_system_config WHERE id = 'global') = 1
          ORDER BY created_at ASC, id ASC
          LIMIT 1`,
       );
@@ -737,52 +816,6 @@ export class SQLiteStickerRepository implements StickerRepository {
         ],
       );
       if (result.changes !== 1) throw new StickerAnnotationClaimLostError(stickerId);
-      const updated = await this.getStickerByIdInTransaction(transaction, stickerId);
-      if (!updated) throw new StickerNotFoundError(stickerId);
-      return updated;
-    });
-  }
-
-  async completeAnnotationManually(
-    stickerId: string,
-    metadata: StickerAnnotationMetadata,
-    updatedAt: string,
-  ): Promise<Sticker> {
-    return stickerTransaction(this.database, async (transaction) => {
-      const current = await this.getStickerByIdInTransaction(transaction, stickerId);
-      if (!current) throw new StickerNotFoundError(stickerId);
-      // 手动完成标注同样遵守 canonical 语义字段实际变化才递增 revision 的规则。
-      const nextName = metadata.name ?? current.name;
-      const nextDescription = metadata.description === undefined
-        ? current.description
-        : metadata.description;
-      const nextTags = metadata.tags === undefined ? current.tags : [...metadata.tags];
-      const nextEmotion = metadata.emotion === undefined ? current.emotion : metadata.emotion;
-      const bumpRevision = semanticFieldsChanged(current, {
-        name: nextName,
-        description: nextDescription,
-        tags: nextTags,
-        emotion: nextEmotion,
-      });
-      const result = await transaction.runAsync(
-        `UPDATE stickers
-         SET name = ?, description = ?, tags_json = ?, emotion = ?,
-             semantic_revision = CASE WHEN ? THEN semantic_revision + 1 ELSE semantic_revision END,
-             annotation_status = 'ready', annotation_error = NULL, annotation_requested = 0,
-             annotation_claim_id = NULL, annotation_claimed_at = NULL,
-             updated_at = ?
-         WHERE id = ?`,
-        [
-          nextName,
-          nextDescription,
-          JSON.stringify(nextTags),
-          nextEmotion,
-          bumpRevision ? 1 : 0,
-          updatedAt,
-          stickerId,
-        ],
-      );
-      if (result.changes !== 1) throw new StickerNotFoundError(stickerId);
       const updated = await this.getStickerByIdInTransaction(transaction, stickerId);
       if (!updated) throw new StickerNotFoundError(stickerId);
       return updated;
@@ -861,14 +894,17 @@ export class SQLiteStickerRepository implements StickerRepository {
       recognition_model_config_id: string | null;
       embedding_model_config_id: string | null;
       automatic_recognition_enabled: number;
+      vectorization_enabled: number;
       updated_at: string;
     }>(
-      `SELECT recognition_model_config_id, embedding_model_config_id, automatic_recognition_enabled, updated_at
+      `SELECT recognition_model_config_id, embedding_model_config_id, automatic_recognition_enabled, vectorization_enabled, updated_at
        FROM sticker_system_config WHERE id = 'global' LIMIT 1`,
     );
     if (!row) return null;
     return {
-      automaticRecognitionEnabled: row.automatic_recognition_enabled === 1,
+      // 沿用原识别开关的列名，保留用户的选择。
+      recognitionEnabled: row.automatic_recognition_enabled === 1,
+      vectorizationEnabled: row.vectorization_enabled === 1,
       recognitionModelConfigId: row.recognition_model_config_id,
       embeddingModelConfigId: row.embedding_model_config_id,
       updatedAt: row.updated_at,
@@ -908,13 +944,22 @@ export class SQLiteStickerRepository implements StickerRepository {
 
   // -- 语义向量索引 --
 
-  async setAutomaticRecognitionEnabled(enabled: boolean, updatedAt: string): Promise<void> {
+  async setRecognitionEnabled(enabled: boolean, updatedAt: string): Promise<void> {
     await stickerTransaction(this.database, async tx => {
       await tx.runAsync(`INSERT INTO sticker_system_config (id, automatic_recognition_enabled, created_at, updated_at)
         VALUES ('global', ?, ?, ?) ON CONFLICT(id) DO UPDATE SET automatic_recognition_enabled = excluded.automatic_recognition_enabled,
         updated_at = excluded.updated_at`, [enabled ? 1 : 0, updatedAt, updatedAt]);
+      // 关闭后手动与自动识别都不再继续，在途 claim 一律退回 pending。
       if (!enabled) await tx.runAsync(`UPDATE stickers SET annotation_status = 'pending', annotation_claim_id = NULL,
-        annotation_claimed_at = NULL, updated_at = ? WHERE owner_assistant_id IS NULL AND annotation_status = 'processing' AND annotation_requested = 0`, [updatedAt]);
+        annotation_claimed_at = NULL, updated_at = ? WHERE owner_assistant_id IS NULL AND annotation_status = 'processing'`, [updatedAt]);
+    });
+  }
+
+  async setVectorizationEnabled(enabled: boolean, updatedAt: string): Promise<void> {
+    await stickerTransaction(this.database, async tx => {
+      await tx.runAsync(`INSERT INTO sticker_system_config (id, vectorization_enabled, created_at, updated_at)
+        VALUES ('global', ?, ?, ?) ON CONFLICT(id) DO UPDATE SET vectorization_enabled = excluded.vectorization_enabled,
+        updated_at = excluded.updated_at`, [enabled ? 1 : 0, updatedAt, updatedAt]);
     });
   }
 

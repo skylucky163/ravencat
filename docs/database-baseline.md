@@ -2,7 +2,9 @@
 
 ## 当前契约
 
-- 当前 schema 版本由 `src/platform/persistence/sqlite/migrations.ts` 的 `DATABASE_SCHEMA_VERSION` 定义。首次公开版迁移文件中的 114/115 是代码编号，当时发布的数据库保存 `PRAGMA user_version=108`。
+- 当前 schema 版本由 `src/platform/persistence/sqlite/migrations.ts` 的 `DATABASE_SCHEMA_VERSION` 定义（当前为 204）。首次公开版迁移文件中的 114/115 是代码编号，当时发布的数据库保存 `PRAGMA user_version=108`。
+- 203 升至 204 用 `idx_messages_unread_assistant` 部分索引替换失效的 `idx_messages_unread_lookup`，并新增 `idx_chat_turn_display_unpersisted_unread` 部分索引，避免未读聚合与标已读扫描历史已读消息及 reasoning/tool 展示项；不改写任何业务行数据。
+- 202 升至 203 为 `ai_assistants` 增加 `thinking_mode` 三态列（`'default' | 'on' | 'off'`，默认 `'on'`），旧行按 `disable_thinking` 回填 `0→'on'`、`1→'off'`（含回收站行），保留强度、采样、限制与人设；`disable_thinking` 物理列在 07B 过渡期继续双写，备份契约版本保持 1。
 - 156 升至 157 分离服务连接与用途模型，旧通用模型原 ID 转为摘要用途，保留模型参数、会话引用、正文和进度；相同连接统一引用，自动保存服务偏好默认开启并随备份恢复。
 - 157 升至 158 为 STT、官方 TTS 和腾讯云机器翻译解除共享服务引用，保留当前有效连接、签名字段、模型参数与业务选择；兼容接口的引用不变，失败整笔回滚。
 - 158 升至 159 清理157自动迁出的无引用专用服务副本：自动来源 ID、当前专用模型连接及签名字段必须一致；保留手动新增、已修改或仍被引用的服务，不改模型及摘要配置，失败完整回滚。

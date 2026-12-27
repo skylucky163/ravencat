@@ -22,12 +22,12 @@ try {
       source.exec('ALTER TABLE ai_assistants DROP COLUMN deleted_at;');
       restoreLegacyModelServicesFixture(source);
       source.exec('ALTER TABLE moments DROP COLUMN edited_at; ALTER TABLE moments DROP COLUMN edit_revision;');
-      for (const column of ['recurrence_json', 'series_id', 'trigger_kind', 'conversation_id', 'reply_revision', 'next_follow_up_minutes']) {
+      for (const column of ['recurrence_json', 'series_id', 'trigger_kind', 'conversation_id', 'reply_revision']) {
         source.exec(`ALTER TABLE raven_cat_ai_schedules DROP COLUMN ${column}`);
       }
       source.exec('ALTER TABLE raven_cat_contact_settings DROP COLUMN follow_up_enabled; ALTER TABLE raven_cat_contact_settings DROP COLUMN follow_up_interval_minutes;');
       source.prepare("INSERT INTO ai_downloaded_images VALUES('download','ai','image','https://images.example/a','a.png',?)").run(now);
-      source.exec('DROP TABLE ai_generated_images; DROP TABLE media_image_generation_settings;');
+      source.exec('DROP TABLE ai_generated_images; DROP TABLE media_image_generation_settings; DROP TABLE chat_favorite_groups; DROP TABLE chat_code_library;');
       if (version === 166) source.exec('ALTER TABLE auxiliary_model_configs ADD COLUMN enabled INTEGER DEFAULT 1');
       source.exec(`PRAGMA user_version=${version}`);
     } else {

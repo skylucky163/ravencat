@@ -50,6 +50,7 @@ export interface MemoryRepository {
   setEmbeddingModelId(modelConfigId: string | null): Promise<void>;
   setEmbeddingEnabled(enabled: boolean): Promise<void>;
   clearEmbeddings(model: MemoryEmbeddingModel | null): Promise<void>;
+  readEntryContent(poolId: string, memoryId: string): Promise<string | null>;
   listEntries(poolId: string): Promise<MemoryEntry[]>;
   /** 聚合全部空间的正文数量；没有条目的空间不出现在结果中。 */
   listEntryCounts(): Promise<ReadonlyMap<string, number>>;

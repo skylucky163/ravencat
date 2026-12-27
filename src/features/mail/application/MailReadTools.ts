@@ -25,7 +25,7 @@ export const SearchInAppMailTool = {
   name: SEARCH_IN_APP_MAIL_TOOL,
   definition: {
     name: SEARCH_IN_APP_MAIL_TOOL,
-    description: `按邮件主题或正文关键词、发送时间检索应用内邮件。省略筛选条件时浏览邮件列表，每页 ${ASSISTANT_MAIL_PAGE_SIZE} 封，nextBeforeId 对应下一页的 beforeId。`,
+    description: `翻看应用内邮件：不给条件就是浏览列表，每页 ${ASSISTANT_MAIL_PAGE_SIZE} 封；也可以按主题或正文里的词、收发时间来挑。翻下一页用返回的 nextBeforeId。`,
     parameters: {
       type: 'object',
       properties: {
@@ -59,7 +59,7 @@ export const ReadInAppMailTool = {
   name: READ_IN_APP_MAIL_TOOL,
   definition: {
     name: READ_IN_APP_MAIL_TOOL,
-    description: '按邮件 ID 读取一封应用内邮件的主题、收发信息和完整正文。打开收到的 AI 来信会标记该封邮件已读。',
+    description: '读一封邮件的主题、收发人和完整正文。读别人寄给你的信会把它标成已读。',
     parameters: {
       type: 'object',
       properties: { id: { ...mailIdSchema, description: '邮件列表中的 id' } },

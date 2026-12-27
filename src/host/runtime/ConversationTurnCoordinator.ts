@@ -41,6 +41,7 @@ import {
 import {
   conversationTurnRepository,
   sessionRepository,
+  buildAssistantReplyModelConfig,
 } from '@features/chat/composition';
 import { aiAssistantRepository } from '@features/assistants';
 import { startConversationTurnExecutionHost } from '@platform/device';
@@ -112,6 +113,7 @@ export interface ConversationTurnCoordinator {
     priority: AutonomousPriority | undefined,
     execute: (context: { run: ConversationTurnRun; signal: AbortSignal; displacedRunId?: string }) => Promise<T>,
     signal?: AbortSignal,
+    busyAutonomous?: 'skip' | 'wait',
   ): Promise<AutonomousConversationResult<T>>;
   /**
    * 启动一轮回复：claim + 注册句柄 + fire-and-forget 执行。
@@ -151,7 +153,7 @@ export interface ConversationTurnCoordinator {
   abortInvalidatedTurn(sessionId: string): Promise<void>;
 }
 
-interface AutonomousPriority { plannedAt: string; updatedAt: string; scheduleId: string; triggerKind: 'scheduled' | 'unanswered' }
+interface AutonomousPriority { plannedAt: string; updatedAt: string; scheduleId: string; triggerKind: 'scheduled' | 'unanswered' | 'longing' | 'longing_follow_up' }
 type AutonomousConversationResult<T> = { status: 'ran'; value: T }
   | { status: 'chat_busy' } | { status: 'superseded'; scheduleId: string };
 
@@ -164,6 +166,22 @@ interface ActiveHandle {
 }
 
 const INVALIDATED_TURN_REASON = 'TURN_INVALIDATED';
+const EXECUTION_TIMEOUT_ERROR_MESSAGE = '本轮回复等待超时，已自动中止';
+
+function isDeadlineReached(executionDeadlineAt: number | undefined): boolean {
+  return executionDeadlineAt !== undefined && performance.now() >= executionDeadlineAt;
+}
+
+function resolveHostStopReason(context: ConversationTurnRunContext): string {
+  if (context.signal?.aborted) {
+    return context.signal.reason !== undefined ? String(context.signal.reason) : 'execution_host_timeout';
+  }
+  return 'execution_host_timeout';
+}
+
+function isExecutionTimeoutReason(reason: string): boolean {
+  return reason === 'execution_deadline' || reason === 'execution_host_timeout';
+}
 
 function defaultYieldControl(): Promise<void> {
   return new Promise((resolve) => {
@@ -193,11 +211,46 @@ export function createConversationTurnCoordinator(
     context: ConversationTurnRunContext,
   ): Promise<void> {
     let regenerationError: string | undefined;
-    const revokeCancelled = (reason: string) => deps.turns.revoke(run,
-      context.signal?.aborted ? 'failed' : 'cancelled', context.signal?.aborted ? String(context.signal.reason) : reason);
+    let resolvedAiConfig: AIConfig | undefined = context.aiConfig;
+    const revokeHostStop = async (reason: string): Promise<void> => {
+      const isTimeout = isExecutionTimeoutReason(reason);
+      if (isTimeout && run.kind === 'regenerate') {
+        regenerationError = EXECUTION_TIMEOUT_ERROR_MESSAGE;
+      }
+      const timeoutError = isTimeout && (run.kind === 'user_reply' || run.kind === 'summon')
+        ? {
+          agentId: resolvedAiConfig?.agentId ?? null,
+          displayName: resolvedAiConfig?.name ?? null,
+          correlationId: context.correlationId ?? run.runId,
+        }
+        : undefined;
+      const savedError = await deps.turns.revoke(
+        run,
+        'failed',
+        reason,
+        timeoutError ? { timeoutError } : undefined,
+      );
+      if (savedError) {
+        context.replyCallbacks?.notifyUI?.(sessionId);
+        context.replyCallbacks?.onReplyFailed?.({
+          status: 'failed',
+          sessionId,
+          correlationId: context.correlationId || run.runId,
+          text: savedError.text,
+          previewText: savedError.text.trim(),
+          messageId: savedError.id,
+          error: EXECUTION_TIMEOUT_ERROR_MESSAGE,
+        });
+      }
+    };
+    const revokeCancelled = (reason: string) => (
+      context.signal?.aborted || isDeadlineReached(context.executionDeadlineAt)
+        ? revokeHostStop(resolveHostStopReason(context))
+        : deps.turns.revoke(run, 'cancelled', reason)
+    );
     try {
-      if (context.signal?.aborted || (context.executionDeadlineAt !== undefined && performance.now() >= context.executionDeadlineAt)) {
-        await deps.turns.revoke(run, 'failed', String(context.signal?.reason ?? 'execution_host_timeout'));
+      if (context.signal?.aborted || isDeadlineReached(context.executionDeadlineAt)) {
+        await revokeHostStop(resolveHostStopReason(context));
         return;
       }
       if (abort.signal.aborted) {
@@ -205,6 +258,7 @@ export function createConversationTurnCoordinator(
         return;
       }
       const aiConfig = context.aiConfig ?? await deps.resolveAIConfig(sessionId);
+      if (aiConfig) resolvedAiConfig = aiConfig;
       if (abort.signal.aborted) {
         await revokeCancelled('cancelled_during_preparation');
         return;
@@ -252,10 +306,10 @@ export function createConversationTurnCoordinator(
       }
       // fence_failed：本 run 已失去所有权，安静结束（用户消息事务已触发新一轮 claim）。
     } catch (error) {
-      if (context.signal?.aborted || (context.executionDeadlineAt !== undefined && performance.now() >= context.executionDeadlineAt)) {
-        const reason = String(context.signal?.reason ?? 'execution_host_timeout');
+      if (context.signal?.aborted || isDeadlineReached(context.executionDeadlineAt)) {
+        const reason = resolveHostStopReason(context);
         try { await interruptChatRunPresentation(run.runId, reason); }
-        finally { await deps.turns.revoke(run, 'failed', reason); }
+        finally { await revokeHostStop(reason); }
       } else if (abort.signal.aborted) {
         // 用户停止或 T1 换代不等待底层 Promise；迟到执行继续受原提交 fence 约束。
         try { await interruptChatRunPresentation(run.runId, 'cancelled_by_user'); }
@@ -377,7 +431,7 @@ export function createConversationTurnCoordinator(
   return {
     async runAutonomousFromHost<T>(sessionId: string, runId: string, priority: AutonomousPriority | undefined,
       execute: (context: { run: ConversationTurnRun; signal: AbortSignal; displacedRunId?: string }) => Promise<T>,
-      sourceSignal?: AbortSignal): Promise<AutonomousConversationResult<T>> {
+      sourceSignal?: AbortSignal, busyAutonomous: 'skip' | 'wait' = 'skip'): Promise<AutonomousConversationResult<T>> {
       const controller = new AbortController();
       const forwardAbort = () => controller.abort(sourceSignal!.reason);
       sourceSignal?.addEventListener('abort', forwardAbort, { once: true });
@@ -387,12 +441,27 @@ export function createConversationTurnCoordinator(
         if (!acceptingTurns || controller.signal.aborted) throw new Error('Autonomous execution aborted');
       };
       try {
-        // 这里只串行化短小的 owner 交接，不等待模型、工具或分段交付。
+        // 默认只串行化短小的 owner 交接，关系回应可在宿主预算内等待自主执行。
         for (;;) {
           assertActive();
           const pending = autonomousAdmissions.get(sessionId);
-          if (!pending) break;
-          await pending;
+          if (pending) {
+            await pending;
+            continue;
+          }
+          // 解除时日程可能还在运行。等待当前执行释放后再领取，后来的用户输入仍优先。
+          const owner = activeHandles.get(sessionId);
+          if (busyAutonomous !== 'wait' || owner?.kind !== 'autonomous') break;
+          await new Promise<void>(resolve => {
+            const done = () => {
+              controller.signal.removeEventListener('abort', done);
+              owner.abort.signal.removeEventListener('abort', done);
+              resolve();
+            };
+            controller.signal.addEventListener('abort', done, { once: true });
+            owner.abort.signal.addEventListener('abort', done, { once: true });
+            void owner.completion.then(done);
+          });
         }
         assertActive();
         const active = activeHandles.get(sessionId);
@@ -401,7 +470,10 @@ export function createConversationTurnCoordinator(
           const previous = active.priority;
           // 即时事件只领取空闲会话，与日程均不互相抢占。
           if (!priority || !previous) return { status: 'chat_busy' };
-          const byKind = Number(priority.triggerKind === 'scheduled') - Number(previous.triggerKind === 'scheduled');
+          if (priority.triggerKind === 'longing'
+            || (priority.triggerKind === 'longing_follow_up' && previous.triggerKind === 'longing')) return { status: 'chat_busy' };
+          const rank = { scheduled: 2, unanswered: 1, longing: 0, longing_follow_up: 0 };
+          const byKind = rank[priority.triggerKind] - rank[previous.triggerKind];
           const byTime = Date.parse(priority.plannedAt) - Date.parse(previous.plannedAt);
           const byVersion = priority.updatedAt.localeCompare(previous.updatedAt);
           if (byKind < 0 || (byKind === 0 && (byTime < 0
@@ -414,7 +486,7 @@ export function createConversationTurnCoordinator(
           let displacedRunId: string | undefined;
           const previous = await deps.turns.getActiveRun(sessionId);
           if (previous?.kind === 'autonomous') {
-            if (!priority) return null;
+            if (!priority || priority.triggerKind === 'longing') return null;
             // 先撤销持久 fence，再发协作式取消；旧网络返回不能取得新回合提交资格。
             await deps.turns.revoke(previous, 'cancelled', 'newer_schedule');
             const oldHandle = activeHandles.get(sessionId);
@@ -433,7 +505,7 @@ export function createConversationTurnCoordinator(
           }
           await recoverTurnPresentationDisplays([...activeHandles.values()].map(handle => handle.runId));
           assertActive();
-          const run = await deps.turns.claimAutonomousIfIdle(sessionId, runId);
+          const run = await deps.turns.claimAutonomousIfIdle(sessionId, runId, priority !== undefined);
           if (!run) return null;
           const completion = Promise.resolve().then(async () => {
             try {
@@ -637,32 +709,7 @@ type HostReplyAssistant = NonNullable<Awaited<ReturnType<typeof aiAssistantRepos
 
 export async function toHostChatReplyConfig(assistant: HostReplyAssistant): Promise<AIConfig> {
   const interactionProfile = getChatInteractionProfile(getThemeById(await loadStoredThemeId()));
-  return {
-    id: assistant.id,
-    agentId: assistant.agentId,
-    name: assistant.name,
-    avatar: assistant.avatar,
-    model: assistant.model,
-    apiKey: assistant.apiKey || '',
-    apiBaseUrl: assistant.apiBaseUrl || '',
-    systemPrompt: assistant.systemPrompt || undefined,
-    temperature: assistant.temperature,
-    topP: assistant.topP,
-    disableThinking: assistant.disableThinking,
-    reasoningEffort: assistant.reasoningEffort,
-    maxTokens: assistant.maxTokens,
-    maxTokensField: assistant.maxTokensField,
-    privateContextPrimaryLimit: assistant.privateContextPrimaryLimit,
-    privateContextSecondaryLimit: assistant.privateContextSecondaryLimit,
-    groupContextPrimaryLimit: assistant.groupContextPrimaryLimit,
-    groupContextSecondaryLimit: assistant.groupContextSecondaryLimit,
-    enableTools: assistant.enableTools,
-    allowMultipleBubbles: interactionProfile.enableAssistantMessageSegmentation
-      ? assistant.allowMultipleBubbles : false,
-    enableStreamingReply: assistant.streamingReply ?? interactionProfile.preferStreamingReply,
-    isHostAI: assistant.isHostAI,
-    isBlocked: assistant.isBlocked,
-  };
+  return buildAssistantReplyModelConfig(assistant, interactionProfile);
 }
 
 let sharedCoordinator: ConversationTurnCoordinator | null = null;

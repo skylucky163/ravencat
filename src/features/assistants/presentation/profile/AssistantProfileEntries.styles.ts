@@ -1,7 +1,7 @@
 import { StyleSheet } from 'react-native';
 import type { PresentationTheme } from '@shared/theme';
 
-export const createAssistantSettingsEntriesStyles = (theme: PresentationTheme) => StyleSheet.create({
+export const createAssistantProfileEntriesStyles = (theme: PresentationTheme) => StyleSheet.create({
   card: {
     backgroundColor: theme.colors.surface.default,
     ...(theme.effects.glass.enabled ? { borderRadius: theme.radius.lg, overflow: 'hidden' } : {}),

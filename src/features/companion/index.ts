@@ -11,7 +11,7 @@ export { cancelCompanionWakeExecution } from './application/ExecuteCompanionWake
 export { addCompanionExecutionCancelListener } from './application/CompanionNativeFacade';
 export {
   drainAndCancelAIScheduleProjectionRepair,
-  invalidateAISchedulesForRevokedOwner,
+  invalidateAISchedulesForUnavailableOwner,
   reconcileAIScheduleProjections,
 } from './application/AIScheduleProjectionOwner';
 export { recoverAIScheduleClaims } from './application/AIScheduleRecovery';
@@ -20,6 +20,10 @@ export {
   recordProactiveAgentRunState,
 } from './application/ProactiveAgentRunState';
 export { disableCompanionProductState } from './application/CompanionSettingsFacade';
+export { ManageLongingTool } from './aiTools/LongingTool';
+export { StopFollowUpTool } from './aiTools/FollowUpTool';
+export { isFollowUpAvailable } from './application/FollowUpApplication';
+export { getLongingSettings } from './application/LongingEngine';
 export { COMPANION_PROMPT_DEFINITIONS } from './application/CompanionPromptDefinitions';
 export {
   CancelAIScheduleTool,
@@ -30,7 +34,10 @@ export {
   RemoveAIScheduleCalendarEventsTool,
 } from './aiTools/AIScheduleTools';
 
+export { default as RecentActivityScreen } from './presentation/RecentActivityScreen';
+export { default as LongingScreen } from './presentation/LongingScreen';
 export { default as CompanionSettingsScreen } from './presentation/CompanionSettingsScreen';
 export { default as CompanionSystemAccessScreen } from './presentation/CompanionSystemAccessScreen';
 export { default as CompanionBlacklistScreen } from './presentation/CompanionBlacklistScreen';
 export { default as ProactiveLifeScreen } from './presentation/ProactiveLifeScreen';
+export { default as ScheduleTimelineScreen } from './presentation/ScheduleTimelineScreen';

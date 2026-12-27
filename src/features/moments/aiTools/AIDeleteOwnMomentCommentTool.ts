@@ -9,7 +9,7 @@ interface AIDeleteOwnMomentCommentResult { success: boolean; message?: string; e
 
 export const definition = {
   name: 'aiDeleteOwnMomentComment',
-  description: '删除自己发表的时刻评论或回复。',
+  description: '删除自己在时刻下留下的评论或回复。',
   parameters: {
     type: 'object' as const,
     properties: {

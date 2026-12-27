@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from 'expo-router';
+import { getAIAssistantById, getAssistantDisplayName } from '@features/assistants';
 import { CalendarDays, ChevronLeft } from 'lucide-react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { GlassBackdrop, GlassSceneProvider, getThemeById, useTheme, useThemedStyles } from '@shared/theme';
@@ -13,11 +14,12 @@ import { calendarDate, calendarDay, calendarDayKey, parseCalendarDay } from './p
 import { formatProactiveLifeClock, proactiveLifeCompletionDispositionLabel,
   proactiveLifeCalendarItemKey, proactiveLifeRecurrenceLabel } from './proactiveLifeViewModel';
 import ProactiveLifeCalendarArc from './ProactiveLifeCalendarArc';
+import UpcomingSchedules from './UpcomingSchedules';
 import AIScheduleDetailContent from './AIScheduleDetailContent';
 import useProactiveLifeCalendar from './useProactiveLifeCalendar';
 import { createStyles } from './ProactiveLifeScreen.styles';
 
-export default function ProactiveLifeScreen({ onBack }: { onBack: () => void }) {
+export default function ProactiveLifeScreen({ onBack, ownerAIId }: { onBack: () => void; ownerAIId: string }) {
   const theme = useTheme();
   const styles = useThemedStyles(createStyles);
   const light = getThemeById('default-dark').colors.text.primary;
@@ -27,6 +29,14 @@ export default function ProactiveLifeScreen({ onBack }: { onBack: () => void }) 
   const [focused, setFocused] = useState(false);
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
   const [today, setToday] = useState(() => calendarDay(new Date()));
+  const [ownerName, setOwnerName] = useState('');
+  useEffect(() => {
+    let active = true;
+    void getAIAssistantById(ownerAIId).then(ai => {
+      if (active && ai) setOwnerName(getAssistantDisplayName(ai));
+    }).catch(error => console.warn('无法读取日程所属 AI', error));
+    return () => { active = false; };
+  }, [ownerAIId]);
   const [selectedDay, setSelectedDay] = useState(today);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [detail, setDetail] = useState<{ scheduleId: string; occurrenceAt?: string } | null>(null);
@@ -38,7 +48,7 @@ export default function ProactiveLifeScreen({ onBack }: { onBack: () => void }) 
   const active = focused && appActive;
   // 玻璃弹层透出的是深色星空，弹层里的标题、正文与表单都要改用亮色。
   const darkSheet = theme.effects.glass.enabled;
-  const calendar = useProactiveLifeCalendar(selectedDay, active);
+  const calendar = useProactiveLifeCalendar(selectedDay, active, ownerAIId);
   const { snapshot } = calendar;
   const chooseDay = useCallback((day: number) => setSelectedDay(day), []);
   const closeDetail = useCallback(() => setDetail(null), []);
@@ -68,22 +78,24 @@ export default function ProactiveLifeScreen({ onBack }: { onBack: () => void }) 
     if (day === null) { setJumpError('请输入有效日期，例如 2026-11-01。'); return; }
     setSelectedDay(day); setJumpOpen(false);
   };
-  const date = calendarDate(selectedDay);
-  const dayCount = calendar.counts.find(entry => entry.key === calendarDayKey(selectedDay))?.count;
+  const displayedDay = snapshot?.day ?? selectedDay;
+  const switching = displayedDay !== selectedDay;
+  const date = calendarDate(displayedDay);
+  const dayCount = calendar.counts.find(entry => entry.key === calendarDayKey(displayedDay))?.count;
   const header = <>
     <View style={styles.intro}><Text style={styles.eyebrow}>COMPANION · FRAGMENTS OF TIME</Text><Text style={styles.title}>时间碎片</Text><Text style={styles.subtitle}>在时间深处，与你交汇</Text></View>
     <View onLayout={event => { arcVisibility.current.top = event.nativeEvent.layout.y; arcVisibility.current.height = event.nativeEvent.layout.height; updateArcVisibility(); }}>
       <ProactiveLifeCalendarArc selectedDay={selectedDay} today={today} counts={calendar.counts} onSelect={chooseDay} enabled={active && detail === null && !jumpOpen} inViewport={arcVisible} reducedMotion={reducedMotion} />
     </View>
     <View style={styles.section}><Text style={styles.sectionDate}>{date.getUTCMonth() + 1} 月 {date.getUTCDate()} 日</Text><Text style={styles.meta}>{dayCount === undefined ? '' : `${dayCount} 项日程`}</Text></View>
-    {snapshot && !snapshot.enabled && snapshot.ownerAIId ? <Text style={styles.notice}>主动伴随已关闭，日程已暂停；错过的安排不会补跑。</Text> : null}
+    {snapshot && !snapshot.enabled ? <Text style={styles.notice}>AI 日程已关闭，现有安排已暂停；错过的安排不会补跑。</Text> : null}
     {calendar.error ? <Text style={styles.error} accessibilityRole="alert">{calendar.error}</Text> : null}
   </>;
   const footer = <View style={styles.footer}>
     <View style={styles.footerActions}>
       <Pressable style={styles.footerButton} accessibilityRole="button" onPress={openJump}><CalendarDays size={15} color={light} /><Text style={styles.footerText}>跳转日期</Text></Pressable>
       {calendar.error ? <Pressable style={styles.footerButton} accessibilityRole="button" onPress={calendar.refresh}><Text style={styles.footerText}>重新读取</Text></Pressable> : null}
-      {snapshot?.cursor ? <Pressable style={styles.footerButton} disabled={calendar.loadingMore || calendar.loading} accessibilityRole="button" onPress={() => void calendar.loadMore()}>{calendar.loadingMore ? <ActivityIndicator color={light} size="small" /> : <Text style={styles.footerText}>更多当天日程</Text>}</Pressable> : null}
+      {snapshot?.cursor && !switching ? <Pressable style={styles.footerButton} disabled={calendar.loadingMore || calendar.loading} accessibilityRole="button" onPress={() => void calendar.loadMore()}>{calendar.loadingMore ? <ActivityIndicator color={light} size="small" /> : <Text style={styles.footerText}>更多当天日程</Text>}</Pressable> : null}
     </View>
     <Text style={styles.note}>日程时间为计划时间，AI 会根据届时情况决定行动。</Text>
   </View>;
@@ -95,7 +107,7 @@ export default function ProactiveLifeScreen({ onBack }: { onBack: () => void }) 
   const content = <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <View style={styles.navigation}>
         <Pressable style={styles.iconButton} accessibilityRole="button" accessibilityLabel="返回" onPress={onBack}><ChevronLeft size={23} color={light} /></Pressable>
-        <Text style={styles.navTitle}>主动伴随</Text>
+        <Text style={styles.navTitle} numberOfLines={1}>{ownerName ? ownerName + '的日程' : 'AI 日程'}</Text>
         {/* 「今天」已移到日期导航条中间；这里保留等宽占位，避免标题偏移。 */}
         <View style={styles.navSpacer} />
       </View>
@@ -105,13 +117,13 @@ export default function ProactiveLifeScreen({ onBack }: { onBack: () => void }) 
         onScroll={event => { arcVisibility.current.scrollY = event.nativeEvent.contentOffset.y; updateArcVisibility(); }} scrollEventThrottle={64}
         data={snapshot?.items ?? []} keyExtractor={proactiveLifeCalendarItemKey}
         ListHeaderComponent={header} ListFooterComponent={footer}
-        ListEmptyComponent={calendar.loading ? <View style={styles.loading}><ActivityIndicator color={light} /><Text style={styles.meta}>正在读取时间碎片…</Text></View>
-          : calendar.error ? null : <Text style={styles.empty}>{snapshot?.ownerAIId ? '这块时间碎片，还没有留下安排。' : '选择主理 AI 后，这里会留下你们的日程与足迹。'}</Text>}
-        renderItem={({ item, index }) => <CalendarEntry entry={item} featured={index === 0} styles={styles} onPress={() => setDetail({
+        ListEmptyComponent={!snapshot && calendar.loading ? <View style={styles.loading}><ActivityIndicator color={light} /><Text style={styles.meta}>正在读取时间碎片…</Text></View>
+          : calendar.error ? null : <Text style={styles.empty}>这一天还没有安排。</Text>}
+        renderItem={({ item, index }) => <CalendarEntry entry={item} featured={index === 0} styles={styles} onPress={() => !switching && setDetail({
           scheduleId: item.item.sourceId,
           occurrenceAt: item.kind === 'future' && item.item.isProjected ? item.item.plannedAt : undefined,
         })} />}
-        refreshControl={<RefreshControl tintColor={light} colors={[light]} refreshing={calendar.loading && snapshot !== null} onRefresh={calendar.refresh} />}
+        refreshControl={<RefreshControl tintColor={light} colors={[light]} refreshing={calendar.refreshing} onRefresh={calendar.pullToRefresh} />}
         onEndReached={() => void calendar.loadMore()} onEndReachedThreshold={0.3}
       />
       </View>
@@ -123,10 +135,12 @@ export default function ProactiveLifeScreen({ onBack }: { onBack: () => void }) 
       {theme.effects.glass.enabled ? <GlassBackdrop sceneId={sceneId} style={[styles.screen, StyleSheet.absoluteFill]}>{sky}</GlassBackdrop> : sky}
       {content}
       <ModalSheet visible={detail !== null && focused} onClose={closeDetail} title="日程" onDark={darkSheet}>
-        {detail && snapshot?.ownerAIId ? <AIScheduleDetailContent key={`${snapshot.ownerAIId}:${detail.scheduleId}:${detail.occurrenceAt}`} scheduleId={detail.scheduleId} occurrenceAt={detail.occurrenceAt} ownerAIId={snapshot.ownerAIId} onClose={closeDetail} onCancelled={calendar.refresh} /> : null}
+        {detail ? <AIScheduleDetailContent key={`${ownerAIId}:${detail.scheduleId}:${detail.occurrenceAt}`} scheduleId={detail.scheduleId} occurrenceAt={detail.occurrenceAt} ownerAIId={ownerAIId} onClose={closeDetail} onChanged={calendar.refresh} /> : null}
       </ModalSheet>
       <ModalSheet visible={jumpOpen && focused} onClose={() => setJumpOpen(false)} title="跳转日期" onDark={darkSheet}>
-        <View style={styles.modalBody}><InputField label="日期" value={jumpValue} onChangeText={setJumpValue} placeholder="YYYY-MM-DD" maxLength={10} autoCorrect={false} error={jumpError} onDark={darkSheet} /><Button title="前往这一天" onPress={jump} /></View>
+        <UpcomingSchedules key={ownerAIId} aiId={ownerAIId} onChoose={day => { setSelectedDay(day); setJumpOpen(false); }}>
+          <View style={styles.modalBody}><InputField label="日期" value={jumpValue} onChangeText={setJumpValue} placeholder="YYYY-MM-DD" maxLength={10} autoCorrect={false} error={jumpError} onDark={darkSheet} /><Button title="前往这一天" onPress={jump} /></View>
+        </UpcomingSchedules>
       </ModalSheet>
     </View>
   </GlassSceneProvider>;

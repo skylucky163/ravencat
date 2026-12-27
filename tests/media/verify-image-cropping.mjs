@@ -46,6 +46,7 @@ selection = { canceled: false, assets: [] };
 await assert.rejects(cropping.pickCroppedImage({ aspect: 'screen' }), /未获取到有效图片/);
 
 const react = {
+  Fragment: 'Fragment',
   useState: (initial) => [initial, () => {}],
   useCallback: (callback) => callback,
   useEffect: () => {},
@@ -99,15 +100,18 @@ const { default: ThemePickerView } = load('src/features/miniPrograms/presentatio
     aiText: { color: theme.colors.chat.aiText, defaultColor: theme.colors.chat.aiText, label: '主题默认' },
   }), getCanonicalChatConversation: async () => ({ id: 'conversation' }), listGroupChats: async () => [{ id: 'group' }] },
 });
-function countBubbleSettings(node) {
-  if (Array.isArray(node)) return node.reduce((sum, child) => sum + countBubbleSettings(child), 0);
+function countLabel(node, label) {
+  if (Array.isArray(node)) return node.reduce((sum, child) => sum + countLabel(child, label), 0);
   if (!node || typeof node !== 'object') return 0;
-  return node.type === 'Text' && node.props.children === '气泡编辑' ? 1 : countBubbleSettings(node.props.children);
+  return node.type === 'Text' && node.props.children === label ? 1 : countLabel(node.props.children, label);
 }
 const originalThemeId = theme.id;
 for (const [themeId, expected] of [['default-light', 1], ['default-dark', 1], ['liquid-glass', 0], ['paper-note', 0], ['moon-kimi', 0]]) {
   theme.id = themeId;
-  assert.equal(countBubbleSettings(ThemePickerView({ onBack() {} })), expected, `${themeId} 的气泡装饰设置可见性`);
+  const page = ThemePickerView({ onBack() {} });
+  for (const label of ['气泡编辑', '用户默认气泡底色', 'AI 默认气泡底色']) {
+    assert.equal(countLabel(page, label), expected, `${themeId} 的${label}可见性`);
+  }
 }
 theme.id = originalThemeId;
 const { default: ChatWallpaperSettings } = load('src/features/chat/presentation/messages/components/ChatWallpaperSettings.tsx', {

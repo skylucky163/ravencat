@@ -31,7 +31,7 @@ interface AICommentMomentResult {
  */
 export const definition = {
   name: 'aiCommentMoment',
-  description: '为时刻发表评论。先用 getMomentDetail 读取正文与评论区，再基于真实内容发表评论；结果提供新建 commentId，可直接用于撤回。要回复某条评论请使用 aiReplyMomentComment。',
+  description: '在一条时刻下面留言。先用 getMomentDetail 读完正文和评论区，再说你真的想说的话；想接着某条评论往下说，用 aiReplyMomentComment。',
   parameters: {
     type: 'object' as const,
     properties: {

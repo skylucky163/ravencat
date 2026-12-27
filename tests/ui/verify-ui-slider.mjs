@@ -247,19 +247,28 @@ console.log('公共滑杆及模型字段验证通过：小数步长、实时预�
 // 思考强度：预览不保存，松手提交偏好，同时让读屏获知实际映射结果。
 {
   const reasoning = load('src/platform/ai/reasoning.ts', {});
-  const Section = load('src/features/assistants/presentation/management/AIModelSettings/ReasoningEffortSection.tsx', {
-    'react-native': native, '@shared/theme': themed, '@shared/ui': { Slider }, '@platform/ai': reasoning,
+  const directory = 'src/features/assistants/presentation/management/AIModelSettings/';
+  const deps = {
+    'react-native': native, '@shared/theme': themed, '@shared/ui': { Slider, DropdownField: 'DropdownField' },
+    '@platform/ai': reasoning,
+    './modelSettingsHelpers': load(directory + 'modelSettingsHelpers.ts', {
+      '@platform/ai': reasoning, '@shared/ui/draftValidation': load('src/shared/ui/draftValidation.ts', {}),
+    }),
+  };
+  const Section = load(directory + 'ThinkingModeSection.tsx', {
+    ...deps, './ReasoningEffortSection': load(directory + 'ReasoningEffortSection.tsx', deps),
   }).default;
   const writes = [];
-  function Host({ disabled = false, model = 'deepseek-v4-flash', baseURL = 'https://api.deepseek.com/v1' }) {
+  function Host({ thinkingMode = 'on', model = 'deepseek-v4-flash', baseURL = 'https://api.deepseek.com/v1', thinkingPolicy }) {
     const [value, setValue] = React.useState('auto');
-    return React.createElement(Section, { model, baseURL, value, disabled,
-      onChange: next => { writes.push(next); setValue(next); } });
+    return React.createElement(Section, { model, baseURL, reasoningEffort: value, thinkingMode,
+      thinkingPolicy, policyBusy: false, policyReady: true, sharedConnection: true, onFormatChange() {},
+      onModeChange() {}, onEffortChange: next => { writes.push(next); setValue(next); } });
   }
   await act(async () => { renderer = create(React.createElement(Host)); });
   const field = () => sliderView('思考强度');
   await act(async () => { field().props.onLayout({ nativeEvent: { layout: { width: 300 } } }); });
-  assert.match(field().props.accessibilityValue.text, /自动.*不指定思考强度/);
+  assert.match(field().props.accessibilityValue.text, /服务商默认.*不指定思考强度/);
   const drag = gesture();
   await act(async () => { drag.handlers.onStart({ x: 250 }); });
   assert.deepEqual(writes, []);
@@ -267,9 +276,9 @@ console.log('公共滑杆及模型字段验证通过：小数步长、实时预�
   await act(async () => { drag.handlers.onEnd({ x: 300 }, true); });
   assert.deepEqual(writes, ['max']);
   assert.match(field().props.accessibilityValue.text, /最高.*请求发送「最高」/);
-  await act(async () => { renderer.update(React.createElement(Host, { disabled: true })); });
+  await act(async () => { renderer.update(React.createElement(Host, { thinkingMode: 'off' })); });
   assert.equal(field().props.accessibilityState.disabled, true);
-  assert.match(field().props.accessibilityValue.text, /强度选择会保留/);
+  assert.match(field().props.accessibilityValue.text, /强度偏好会保留/);
   await act(async () => { field().props.onAccessibilityAction({ nativeEvent: { actionName: 'decrement' } }); });
   assert.deepEqual(writes, ['max']);
   await act(async () => { renderer.update(React.createElement(Host, { model: 'kimi-k2.6', baseURL: 'https://api.moonshot.cn/v1' })); });
@@ -282,6 +291,20 @@ console.log('公共滑杆及模型字段验证通过：小数步长、实时预�
   assert.match(field().props.accessibilityValue.text, /最高.*请求发送「极高」/);
   await act(async () => { field().props.onAccessibilityAction({ nativeEvent: { actionName: 'decrement' } }); });
   assert.equal(writes.at(-1), 'xhigh');
+  const interrupted = gesture();
+  await act(async () => { interrupted.handlers.onStart({ x: 50 }); });
+  assert.deepEqual(writes, ['max', 'xhigh']);
+  await act(async () => { interrupted.handlers.onEnd({ x: 300 }, false); });
+  assert.deepEqual(writes, ['max', 'xhigh', 'minimal'], '中断时仅提交最后预览的偏好');
+  const relay = { model: 'alias', baseURL: 'https://relay.example/v1' };
+  await act(async () => { renderer.update(React.createElement(Host, { ...relay, thinkingPolicy: { format: 'none' } })); });
+  assert.equal(field().props.accessibilityState.disabled, true);
+  assert.match(field().props.accessibilityValue.text, /不发送强度字段.*强度偏好会保留/);
+  await act(async () => { field().props.onAccessibilityAction({ nativeEvent: { actionName: 'increment' } }); });
+  assert.equal(writes.length, 3);
+  await act(async () => { renderer.update(React.createElement(Host, { ...relay, thinkingPolicy: { format: 'reasoning_effort' } })); });
+  assert.equal(field().props.accessibilityState.disabled, false);
+  assert.match(field().props.accessibilityValue.text, /极低.*minimal/);
   await act(async () => { renderer.unmount(); });
 }
 console.log('思考强度交互通过：六档预览、松手保存、真实强度映射、关闭保留、模型切换与读屏。');

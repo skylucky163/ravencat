@@ -20,7 +20,6 @@ export interface ImageGenerationRunOptions {
   onProgress?(progress: ImageGenerationProgress): void;
 }
 
-export const IMAGE_GENERATION_PROMPT_MAX_LENGTH = 2_000;
 export class ImageGenerationFailure extends Error {
   constructor(public readonly code: string, message: string, public readonly retryable: boolean) { super(message); }
 }
@@ -35,10 +34,8 @@ export async function prepareGeneratedImage(prompt: string, signal: AbortSignal,
   throwIfAbortSignalAborted(signal);
   const text = prompt.trim();
   if (!text) throw new ImageGenerationFailure('IMAGE_GENERATION_PROMPT_REQUIRED', '请输入生图提示词', false);
-  if (text.length > IMAGE_GENERATION_PROMPT_MAX_LENGTH) throw new ImageGenerationFailure('IMAGE_GENERATION_PROMPT_TOO_LONG', `提示词不能超过 ${IMAGE_GENERATION_PROMPT_MAX_LENGTH} 字`, false);
   const model = modelSnapshot ?? await resolveImageGenerationModel(options.customConnection);
   const capabilities = getImageGenerationCapabilities(model.profile, model.model);
-  if (text.length > capabilities.promptMaxLength) throw new ImageGenerationFailure('IMAGE_GENERATION_PROMPT_TOO_LONG', `当前模型的提示词不能超过 ${capabilities.promptMaxLength} 字`, false);
   const parameterError = validateImageGenerationParameters(capabilities, options.parameters ?? {}, options.reference !== undefined);
   if (parameterError) throw new ImageGenerationFailure('IMAGE_GENERATION_PARAMETERS_UNSUPPORTED', parameterError, false);
   options.onProgress?.({ stage: 'preparing' });

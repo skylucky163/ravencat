@@ -16,6 +16,8 @@ export type AgentRunEvent =
       runId: string;
       stepIndex: number;
       hasToolCalls: boolean;
+      /** 整批未执行，未经工具契约识别的参数只能留在本次模型对话中。 */
+      hasUnexposedTools?: true;
     }
   | {
       type: 'tool_call_proposed';

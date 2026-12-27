@@ -15,7 +15,7 @@ export type NetEaseGetPlaybackStateArgs = Record<string, never>;
 
 export const netEaseGetPlaybackStateDefinition = {
   name: 'netease_get_playback_state',
-  description: '读取网易云当前播放会话的歌曲信息、播放状态与可用控制能力。',
+  description: '看看现在在放什么歌、播到哪了，以及能做哪些操作。',
   parameters: {
     type: 'object',
     properties: {},

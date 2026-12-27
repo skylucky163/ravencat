@@ -1,4 +1,4 @@
-/** 定义本地伴随的 SQLite 事实状态与状态不变量。 */
+/** 定义全体 AI 日程共用的 SQLite 开关状态与状态不变量。 */
 
 export const COMPANION_STATE_ID = 'default';
 
@@ -13,7 +13,6 @@ export interface CompanionState {
   id: string;
   desiredEnabled: boolean;
   activationStatus: CompanionActivationStatus;
-  hostAIId: string | null;
   lastFailureCode: string | null;
   lastFailureAt: string | null;
   createdAt: string;
@@ -31,6 +30,7 @@ export interface CompanionStateRow {
   activation_status: string;
   /** 升级保留的历史列；统一日程不再使用这个单值版本。 */
   schedule_revision: number;
+  /** 早期版本的主理绑定列；当前日程开关不再读取。 */
   host_ai_id: string | null;
   last_failure_code: string | null;
   last_failure_at: string | null;
@@ -54,7 +54,6 @@ export function createCompanionState(
     id: data.id ?? COMPANION_STATE_ID,
     desiredEnabled: data.desiredEnabled ?? false,
     activationStatus: data.activationStatus ?? 'disabled',
-    hostAIId: data.hostAIId ?? null,
     lastFailureCode: data.lastFailureCode ?? null,
     lastFailureAt: data.lastFailureAt ?? null,
     createdAt: data.createdAt ?? now,
@@ -72,7 +71,6 @@ export function createCompanionStateFromRow(
     id: row.id,
     desiredEnabled: parseSQLiteBoolean(row.desired_enabled, 'desired_enabled'),
     activationStatus: parseActivationStatus(row.activation_status),
-    hostAIId: row.host_ai_id,
     lastFailureCode: row.last_failure_code,
     lastFailureAt: row.last_failure_at,
     createdAt: row.created_at,

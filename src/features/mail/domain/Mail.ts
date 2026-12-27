@@ -1,8 +1,6 @@
 export const MAIL_SUBJECT_LIMIT = 120;
 export const MAIL_BODY_LIMIT = 16_000;
 export const MAIL_REPLY_TIMEOUT_MS = 540_000;
-export const MAIL_REPLY_MIN_DELAY_MS = 5 * 60_000;
-export const MAIL_REPLY_MAX_DELAY_MS = 30 * 60_000;
 
 export interface MailMessage {
   id: number;

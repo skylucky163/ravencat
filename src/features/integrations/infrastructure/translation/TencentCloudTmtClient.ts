@@ -76,19 +76,23 @@ export class TencentCloudTmtClient {
       body: payload,
     });
     const responseText = await response.text();
-    const data = responseText
-      ? JSON.parse(responseText) as TencentCloudTmtResponsePayload
-      : {};
+    let data: TencentCloudTmtResponsePayload = {};
+    if (responseText) {
+      try {
+        data = JSON.parse(responseText) as TencentCloudTmtResponsePayload;
+      } catch {
+        throw new Error(`腾讯云翻译请求失败（HTTP ${response.status}）`);
+      }
+    }
     const responsePayload = data.Response;
 
     if (responsePayload?.Error) {
-      const code = responsePayload.Error.Code || 'TencentCloudError';
       const message = responsePayload.Error.Message || '腾讯云翻译请求失败';
-      throw new Error(`${code}: ${message}`);
+      throw new Error(message);
     }
 
     if (!response.ok) {
-      throw new Error(`腾讯云翻译请求失败：HTTP ${response.status}`);
+      throw new Error(`腾讯云翻译请求失败（HTTP ${response.status}）`);
     }
 
     const translatedText = normalizeOptionalText(responsePayload?.TargetText);

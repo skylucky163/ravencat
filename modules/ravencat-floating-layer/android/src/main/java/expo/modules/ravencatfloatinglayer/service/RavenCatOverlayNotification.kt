@@ -17,6 +17,8 @@ internal object RavenCatOverlayNotification {
    * 渠道的显示名与描述已经是悬浮交互语义。
    */
   private const val LEGACY_CHANNEL_ID = "ravencat_companion_mode"
+  private const val TITLE = "RavenCat 悬浮交互"
+  private const val MESSAGE = "RavenCat 悬浮球正在运行"
   private const val SETTINGS_DEEP_LINK = "exp+kimiphone:///raven-cat/floating-interaction"
 
   fun build(context: Context): Notification {
@@ -29,8 +31,8 @@ internal object RavenCatOverlayNotification {
       ?: android.R.drawable.stat_notify_sync
     return Notification.Builder(context, LEGACY_CHANNEL_ID)
       .setSmallIcon(smallIcon)
-      .setContentTitle("KimiPhone 悬浮交互")
-      .setContentText("RavenCat 悬浮球正在运行")
+      .setContentTitle(TITLE)
+      .setContentText(MESSAGE)
       .setOngoing(true)
       .setShowWhen(false)
       .setContentIntent(contentIntent)
@@ -42,10 +44,10 @@ internal object RavenCatOverlayNotification {
     manager.createNotificationChannel(
       NotificationChannel(
         LEGACY_CHANNEL_ID,
-        "RavenCat 悬浮交互",
+        TITLE,
         NotificationManager.IMPORTANCE_LOW,
       ).apply {
-        description = "KimiPhone 悬浮球正在运行"
+        description = MESSAGE
         setShowBadge(false)
       },
     )

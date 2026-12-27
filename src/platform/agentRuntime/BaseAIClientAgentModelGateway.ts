@@ -18,12 +18,9 @@ import type {
 } from './AgentRunLoop';
 
 export class BaseAIClientAgentModelRequestError extends Error {
-  readonly parameterRejected: boolean;
-
   constructor(error: unknown) {
     super(error instanceof Error ? error.message : String(error));
     this.name = 'BaseAIClientAgentModelRequestError';
-    this.parameterRejected = error instanceof Error && 'parameterRejected' in error && error.parameterRejected === true;
   }
 }
 
@@ -46,9 +43,7 @@ export class BaseAIClientAgentModelGateway implements AgentRunModelGateway {
   private nextStepIndex = 1;
   private providerMessageId: string | null = null;
   private modelRequestError: BaseAIClientAgentModelRequestError | null = null;
-  private observedModelOutput = false;
-  private allowImageContentFallback = true;
-  private readonly diagnosticContext: TurnTimelineContext;
+  protected readonly diagnosticContext: TurnTimelineContext;
 
   constructor(params: BaseAIClientAgentModelGatewayParams) {
     const provider: AgentModelProvider = {
@@ -57,9 +52,8 @@ export class BaseAIClientAgentModelGateway implements AgentRunModelGateway {
         if (tools.length === 0) {
           const response = await params.client.chat(messages, {
             includeSystemPrompt: options?.includeSystemPrompt,
-            allowReasoningLengthRetry: options?.allowReasoningLengthRetry,
-            allowImageContentFallback: this.allowImageContentFallback,
             signal: options?.signal,
+            diagnosticContext: options?.diagnosticContext,
           });
           this.providerMessageId = response.messageId;
           return response;
@@ -67,7 +61,7 @@ export class BaseAIClientAgentModelGateway implements AgentRunModelGateway {
 
         const response = await params.client.chatWithTools(messages, tools, {
           ...options,
-          allowImageContentFallback: this.allowImageContentFallback,
+          diagnosticContext: options?.diagnosticContext,
         });
         this.providerMessageId = response.messageId;
         return response;
@@ -75,17 +69,20 @@ export class BaseAIClientAgentModelGateway implements AgentRunModelGateway {
       chatStreamWithTools: async (messages, tools, options) => {
         if (tools.length === 0) {
           const response = await params.client.chatStream(messages, {
-            allowImageContentFallback: this.allowImageContentFallback,
             includeSystemPrompt: options?.includeSystemPrompt,
             signal: options?.signal,
             onDelta: options?.onDelta,
+            diagnosticContext: options?.diagnosticContext,
           });
           logTurnTimeline('model_stream_completed', this.diagnosticContext);
           this.providerMessageId = response.messageId;
           return response;
         }
 
-        const response = await params.client.chatStreamWithTools(messages, tools, { ...options, allowImageContentFallback: this.allowImageContentFallback });
+        const response = await params.client.chatStreamWithTools(messages, tools, {
+          ...options,
+          diagnosticContext: options?.diagnosticContext,
+        });
         logTurnTimeline('model_stream_completed', this.diagnosticContext);
         this.providerMessageId = response.messageId;
         return response;
@@ -103,11 +100,8 @@ export class BaseAIClientAgentModelGateway implements AgentRunModelGateway {
   ): Promise<ModelTurnResult> {
     this.providerMessageId = null;
     this.modelRequestError = null;
-    // 聊天图片可明确降级为未看图的文字回复；工具看图必须真实交付，拒绝时保留失败。
-    this.allowImageContentFallback = !request.history.some(item => item.role === 'tool' && (item.images?.length ?? 0) > 0);
     let firstStreamDeltaLogged = false;
     const forwardModelEvent = async (event: ModelEvent): Promise<void> => {
-      this.observedModelOutput = this.observedModelOutput || isModelOutputEvent(event);
       if (
         request.transport === 'stream'
         && !firstStreamDeltaLogged
@@ -119,6 +113,8 @@ export class BaseAIClientAgentModelGateway implements AgentRunModelGateway {
       await emitModelEvent?.(event);
     };
     logTurnTimeline('model_request_started', this.diagnosticContext);
+    const runId = request.runId ?? this.diagnosticContext.runId;
+    const correlationStepIndex = request.stepIndex ?? this.nextStepIndex;
     try {
       let initialMessages = this.initialMessages;
       const slot = this.toolInstructionsSlot;
@@ -142,6 +138,7 @@ export class BaseAIClientAgentModelGateway implements AgentRunModelGateway {
         tools: request.tools.map(toProviderToolDefinition),
         toolChoice: 'auto' as const,
         signal: request.signal,
+        diagnosticContext: runId ? { runId, stepIndex: correlationStepIndex } : undefined,
       };
       const turn = request.transport === 'complete'
         ? await this.gateway.complete(requestParams, forwardModelEvent)
@@ -184,10 +181,6 @@ export class BaseAIClientAgentModelGateway implements AgentRunModelGateway {
     return this.modelRequestError;
   }
 
-  hasObservedModelOutput(): boolean {
-    return this.observedModelOutput;
-  }
-
   protected createModelRequestError(error: unknown): BaseAIClientAgentModelRequestError {
     return new BaseAIClientAgentModelRequestError(error);
   }
@@ -199,6 +192,13 @@ export function buildAgentModelMessages(
   toolBudget?: AgentModelTurnRequest['toolBudget'],
 ): ChatMessage[] {
   const finalResponseMessage = buildFinalResponseMessage(toolBudget);
+  const promptMessages = initialMessages.flatMap((item): ChatMessage[] => {
+    if (!item.modelReplay) return [item];
+    const { message, results = [] } = item.modelReplay;
+    const { tool_calls, ...reasoningReplay } = message;
+    return [{ role: 'assistant', content: item.content, reasoningReplay,
+      ...(tool_calls ? { tool_calls } : {}) }, ...results];
+  });
   const historyMessages: ChatMessage[] = [];
   let pendingImages: import('@platform/ai').ContentPart[] = [];
   const flushImages = () => {
@@ -222,12 +222,14 @@ export function buildAgentModelMessages(
       flushImages();
       historyMessages.push({ role: 'assistant', content: item.content, reasoning_content: item.reasoningText,
         ...(item.reasoningReplay ? { reasoningReplay: item.reasoningReplay } : {}),
-        tool_calls: item.toolCalls.map(call => ({ id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments } })) });
+        tool_calls: item.toolCalls.map(call => ({ id: call.id, type: 'function',
+          function: { name: call.name, arguments: call.arguments },
+          ...item.reasoningReplay?.toolSignatures?.[call.id] })) });
     }
   }
   flushImages();
   return [
-    ...initialMessages,
+    ...promptMessages,
     ...historyMessages,
     // 正常续轮只追加真实调用记录，只有强制收口才追加完成指令。
     ...(finalResponseMessage ? [finalResponseMessage] : []),
@@ -255,22 +257,6 @@ function toProviderToolDefinition(descriptor: AgentToolDescriptor): ToolDefiniti
       parameters: descriptor.inputSchema,
     },
   };
-}
-
-function isModelOutputEvent(event: ModelEvent): boolean {
-  if (event.type === 'reasoning_delta' || event.type === 'assistant_text_delta') {
-    return event.text.length > 0;
-  }
-  if (event.type === 'assistant_text_completed') {
-    return event.text.length > 0;
-  }
-  if (event.type === 'tool_call_started' || event.type === 'tool_call_arguments_delta') {
-    return true;
-  }
-  if (event.type === 'tool_call_completed') {
-    return true;
-  }
-  return false;
 }
 
 function isRealStreamOutputEvent(event: ModelEvent): boolean {

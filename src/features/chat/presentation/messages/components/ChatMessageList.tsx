@@ -66,7 +66,8 @@ import {
   getAgentTimelineMessageIdentity,
   getAgentTimelineRenderKey,
 } from '@features/chat/messages/application/AgentTransientTimeline';
-import { getChatInteractionProfile, isPaperNoteTheme, useTheme } from '@shared/theme';
+import { getChatInteractionProfile, isPaperNoteTheme, supportsChatBubbleSkins, useTheme } from '@shared/theme';
+import { useChatBubbleSkins } from '../../../appearance/presentation/useChatBubbleSkins';
 import { shouldShowTimeSeparator } from './chatMessageListState';
 import { useChatBottomFollow } from './useChatBottomFollow';
 import PaperNoteChatFooter from './PaperNoteChatFooter';
@@ -329,6 +330,9 @@ function ChatMessageList({
   const theme = useTheme();
   const styles = useMemo(() => createMessageListStyles(theme), [theme]);
   const interactionProfile = getChatInteractionProfile(theme);
+  const supportsBubbleSkins = supportsChatBubbleSkins(theme);
+  const bubbleSkins = useChatBubbleSkins(supportsBubbleSkins);
+  const bubbleSkinsReady = !supportsBubbleSkins || bubbleSkins.ready;
   useEffect(() => sessionId ? retainTurnDisplayHistory(sessionId) : undefined, [sessionId]);
   useEffect(() => {
     if (!sessionId) return;
@@ -641,7 +645,7 @@ function ChatMessageList({
   // anchor 与滚动共用同一个执行入口和 in-flight，但谓词不同：它不要求位于顶部水位，
   // 只看目标消息是否已进入窗口，并受 ANCHOR_MAX_PAGE_ATTEMPTS 限制。
   useEffect(() => {
-    if (anchorMessageId == null || anchorConsumedRef.current || renderedData.length === 0) {
+    if (!bubbleSkinsReady || anchorMessageId == null || anchorConsumedRef.current || renderedData.length === 0) {
       return;
     }
     const anchorSource = messages.find(message => message.id === anchorMessageId);
@@ -666,7 +670,7 @@ function ChatMessageList({
     }
     anchorPageAttemptsRef.current += 1;
     void requestOlderPageRef.current('anchor');
-  }, [anchorMessageId, messages, renderedData, hasMore, isLoadingMore, stopFollowingBottom]);
+  }, [anchorMessageId, bubbleSkinsReady, messages, renderedData, hasMore, isLoadingMore, stopFollowingBottom]);
 
   const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const isUserScrollActive = updateBottomFollowOnScroll(event);
@@ -882,6 +886,12 @@ function ChatMessageList({
     );
   }
 
+  // daylight/night 首次进入非空会话时，若冷启动皮肤仍在读取或解码，等待其就绪后再一次挂载列表，
+  // 避免先按默认气泡高度完成首屏测量与底部定位、随后整屏换肤导致页面内容高度跳变。
+  if (!bubbleSkinsReady) {
+    return <View style={styles.container} />;
+  }
+
   return (
     <View
       style={styles.container}
@@ -906,7 +916,6 @@ function ChatMessageList({
             showsVerticalScrollIndicator
             keyboardDismissMode="none"
             keyboardShouldPersistTaps="handled"
-            scrollEventThrottle={32}
             maintainVisibleContentPosition={{
               // 原生维护阅读锚点和初始底部排布；持续贴底由 useChatBottomFollow 拥有。
               startRenderingFromBottom: true,

@@ -7,6 +7,9 @@
  */
 
 import type { VisionImageSourceMetadata } from '@shared/aiTools';
+import type { PromptThoughtSignatures } from '@shared/prompt';
+import type { AIHttpDiagnosticCorrelation } from './HttpDiagnosticSummary';
+import type { ThinkingMode, ThinkingPolicy } from './reasoning';
 
 // ============================================================================
 // AI 配置类型
@@ -24,7 +27,9 @@ export interface AIClientConfig {
   maxTokensField?: MaxTokensField | null;
   topP?: number | null;
   systemPrompt?: string;
-  omitHttpDiagnosticBodies?: true;
+  thinkingMode?: ThinkingMode;
+  thinkingPolicy?: ThinkingPolicy;
+  /** 旧布尔过渡入参；thinkingMode 存在时以 thinkingMode 为准。 */
   disableThinking?: boolean;
   reasoningEffort?: ReasoningEffort;
   /** 仅声明 content 使用开头 think 标签的接口启用；未声明时只识别已知标签模型。 */
@@ -53,7 +58,8 @@ export interface ChatMessage {
   role: 'user' | 'assistant' | 'system' | 'tool';
   content: string | ContentPart[];
   reasoning_content?: string;
-  /** 本次工具续轮的原始思考载荷，由 Provider 在序列化时展开，不写入历史聊天。 */
+  modelReplay?: import('@shared/prompt').PromptModelReplay;
+  /** 由 Provider 在序列化时展开，内部包装不出站。 */
   reasoningReplay?: OpenAIReasoningReplay;
   name?: string;
   tool_call_id?: string;
@@ -64,7 +70,7 @@ export interface ChatMessage {
 // 工具调用类型
 // ============================================================================
 
-export interface ToolCall {
+export interface ToolCall extends PromptThoughtSignatures {
   id: string;
   type: 'function';
   function: {
@@ -78,8 +84,8 @@ export interface ToolCall {
 // ============================================================================
 
 export interface ChatResponse {
+  rawAssistantMessage?: OpenAIAssistantPayload;
   httpStatus?: number | null;
-  parameterRejected?: boolean;
   usageReported?: boolean;
   text: string;
   reasoningText?: string;
@@ -183,6 +189,7 @@ export interface ErrorDisplayInfo {
 export interface ModelInfo {
   id: string;
   name: string;
+  supportedParameters?: readonly string[];
   description?: string;
 }
 
@@ -205,10 +212,9 @@ export interface ToolDefinition {
 
 export interface ChatOptions {
   includeSystemPrompt?: boolean;
-  allowReasoningLengthRetry?: boolean;
-  allowImageContentFallback?: boolean;
   responseFormat?: 'json_object';
   signal?: AbortSignal;
+  diagnosticContext?: AIHttpDiagnosticCorrelation;
 }
 
 export interface ChatStreamOptions extends ChatOptions {
@@ -216,11 +222,10 @@ export interface ChatStreamOptions extends ChatOptions {
 }
 
 export interface ChatWithToolsOptions {
-  allowImageContentFallback?: boolean;
   includeSystemPrompt?: boolean;
   toolChoice?: 'auto' | 'none' | { type: 'function'; function: { name: string } };
-  allowReasoningLengthRetry?: boolean;
   signal?: AbortSignal;
+  diagnosticContext?: AIHttpDiagnosticCorrelation;
 }
 
 export interface ChatStreamWithToolsOptions extends ChatWithToolsOptions {
@@ -232,6 +237,8 @@ export interface ChatStreamWithToolsOptions extends ChatWithToolsOptions {
 // ============================================================================
 
 export interface ConnectionTestOptions {
+  thinkingMode?: ThinkingMode;
+  thinkingPolicy?: ThinkingPolicy;
   disableThinking?: boolean;
   reasoningEffort?: ReasoningEffort;
   temperature?: number | null;
@@ -264,6 +271,10 @@ export interface OpenAIChatCompletionResponse {
 
 /** 外部字段只在 Provider 边界解释；未知 detail 字段与签名仍完整保留。 */
 export interface OpenAIAssistantPayload {
+  role?: string;
+  thought_signature?: unknown;
+  thoughtSignature?: unknown;
+  extra_content?: unknown;
   content?: unknown;
   reasoning_content?: unknown;
   reasoning?: unknown;
@@ -271,11 +282,12 @@ export interface OpenAIAssistantPayload {
   tool_calls?: unknown[];
 }
 
-/** 仅随现有 ModelHistoryItem 在本次执行内回放，不新增持久化事实。 */
-export interface OpenAIReasoningReplay {
-  content?: string | unknown[];
+/** 执行内工具续轮和已提交的聊天历史共用这一出站载荷。 */
+export interface OpenAIReasoningReplay extends PromptThoughtSignatures {
+  content?: string | unknown[] | null;
   reasoning_content?: string;
   reasoning_details?: Record<string, unknown>[];
+  toolSignatures?: Record<string, PromptThoughtSignatures>;
 }
 
 /** 只记录协议位置和问题类别，不包含模型内容或凭据，不进入用户消息及请求体。 */

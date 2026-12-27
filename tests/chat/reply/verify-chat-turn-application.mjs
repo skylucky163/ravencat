@@ -37,8 +37,6 @@ function transpileToModuleUrl(sourceText) {
   return `data:text/javascript;base64,${Buffer.from(output).toString('base64')}`;
 }
 
-const { CHAT_TOOL_PACKAGE_EXPOSURE_SCHEMA } = await import(transpileToModuleUrl(read('src/platform/persistence/sqlite/chatToolPackageSchema.ts')));
-
 // ============================================================================
 // 提取迁移 55 源码并编译为可执行函数（与第一片脚本同一模式）
 // ============================================================================
@@ -68,6 +66,8 @@ const messageDomainModuleUrl = transpileToModuleUrl(read(`${messageDomain}chatMe
   .replace("from './SharedMoment'", `from '${sharedMomentUrl}'`)
   .replace("from './SharedChatRecord'", `from '${sharedRecordUrl}'`)
   .replaceAll("from './ChatSticker'", `from '${stickerUrl}'`));
+const substantiveUserMessageModuleUrl = transpileToModuleUrl(read('src/features/chat/messages/domain/SubstantiveUserMessage.ts')
+  .replace("from './chatMessageMetadata'", `from '${messageDomainModuleUrl}'`));
 
 const coordinatorStub = `const databaseCoordinator = {
   transaction(meta, task) {
@@ -106,10 +106,18 @@ const turnPresentationModuleUrl = transpileToModuleUrl(read('src/features/chat/r
   .replaceAll("from './ChatReplyVersionSql'", `from '${chatReplyVersionModuleUrl}'`)
   .replaceAll("from '../../messages/infrastructure/SQLiteMessageRepository'", `from '${messageRepoModuleUrl}'`)
   .replaceAll("from '../../messages/domain/chatMessageMetadata'", `from '${messageDomainModuleUrl}'`));
+const turnRepoReplyUtilsStubUrl = transpileToModuleUrl('export function formatMessageTime() { return "00:00"; }');
+const turnRepoMessagePersistenceStubUrl = transpileToModuleUrl('export async function persistChatMessage() { throw new Error("unused"); }');
+const turnRepoUserFacingErrorUrl = transpileToModuleUrl('export function sanitizeUserFacingErrorMessage(e) { return typeof e === "string" ? e : String(e || ""); }');
+const turnRepoReplyErrorsModuleUrl = transpileToModuleUrl(read('src/features/chat/reply/application/ChatReplyErrors.ts')
+  .replace("from '../../messages/application/MessagePersistence'", `from '${turnRepoMessagePersistenceStubUrl}'`)
+  .replace("from '@shared/errors/userFacingError'", `from '${turnRepoUserFacingErrorUrl}'`)
+  .replace("from './ChatReplyUtils'", `from '${turnRepoReplyUtilsStubUrl}'`));
 const { MessageRepository } = await import(messageRepoModuleUrl);
 
-const turnRepoSource = read('src/features/chat/reply/infrastructure/SQLiteConversationTurnRepository.ts').replaceAll("from '../../messages/infrastructure/ChatMessageMutationSql'", `from '${chatMutationModuleUrl}'`).replaceAll("from './ChatReplyVersionSql'", `from '${chatReplyVersionModuleUrl}'`).replaceAll("from './ChatTurnPresentationSql'", `from '${turnPresentationModuleUrl}'`);
+const turnRepoSource = read('src/features/chat/reply/infrastructure/SQLiteConversationTurnRepository.ts').replaceAll("from '../../messages/infrastructure/ChatMessageMutationSql'", `from '${chatMutationModuleUrl}'`).replaceAll("from './ChatReplyVersionSql'", `from '${chatReplyVersionModuleUrl}'`).replaceAll("from './ChatTurnPresentationSql'", `from '${turnPresentationModuleUrl}'`).replaceAll("from '../application/ChatReplyErrors'", `from '${turnRepoReplyErrorsModuleUrl}'`);
 const stubbedTurnRepoSource = turnRepoSource
+  .replace("from '../../messages/domain/SubstantiveUserMessage'", `from '${substantiveUserMessageModuleUrl}'`)
   .replace(
     /import\s*\{[\s\S]*?\}\s*from\s*['"]@platform\/persistence['"];/,
     coordinatorStub,
@@ -243,6 +251,7 @@ const stubbedSingleTransactionTurnCommitSource = singleTransactionTurnCommitSour
   .replace("from '../delivery/AssistantMessageArrival'", `from '${arrivalModuleUrl}'`)
   .replace(/from\s*['"]\.\.\/delivery\/AIMessageEvents['"]/, `from '${aiMessageEventsStubUrl}'`)
   .replace(/from\s*['"]\.\.\/\.\.\/messages\/application\/ChatMessageRuntime['"]/, `from '${chatRuntimeDepsModuleUrl}'`)
+  .replace(/from\s*['"]\.\.\/\.\.\/messages\/application\/AgentTransientTimeline['"]/, `from '${agentTransientTimelineStubUrl}'`)
   .replace(/from\s*['"]\.\.\/\.\.\/messages\/application\/MessagePersistence['"]/, `from '${messagePersistenceStubUrl}'`)
   .replace(/from\s*['"]\.\/ChatReplyAbort['"]/, `from '${chatReplyAbortModuleUrl}'`)
   .replace(/from\s*['"]\.\/AssistantReplyPersistence['"]/, `from '${assistantReplyPersistenceModuleUrl}'`)
@@ -262,8 +271,6 @@ arrival.configureAssistantMessageArrivalRuntime({
 });
 
 const commitCanonicalUserMessageSource = read('src/features/chat/messages/application/CommitCanonicalUserMessage.ts');
-const substantiveUserMessageModuleUrl = transpileToModuleUrl(read('src/features/chat/messages/domain/SubstantiveUserMessage.ts')
-  .replace("from './chatMessageMetadata'", `from '${messageDomainModuleUrl}'`));
 const stubbedCommitCanonicalUserMessageSource = commitCanonicalUserMessageSource
   .replace("from '../domain/SubstantiveUserMessage'", `from '${substantiveUserMessageModuleUrl}'`)
   .replace("from '../domain/chatMessageMetadata'", `from '${messageDomainModuleUrl}'`)
@@ -299,7 +306,6 @@ function createExecutor(db) {
 function createCoordinator(db) {
   installChatTimelineSchema(db);
   db.exec("CREATE TABLE IF NOT EXISTS ai_assistants (id TEXT PRIMARY KEY, deleted_at TEXT); INSERT OR IGNORE INTO ai_assistants(id) VALUES ('ai1');");
-  db.exec(CHAT_TOOL_PACKAGE_EXPOSURE_SCHEMA);
   const executor = createExecutor(db);
   const coordinator = {
     async transaction(_meta, task) {
@@ -549,7 +555,7 @@ async function setupTurnFixture() {
     previewText: '新输入',
   });
 
-  const persistence = createSingleTransactionTurnCommit(staleRun, 'ai1');
+  const persistence = createSingleTransactionTurnCommit(staleRun);
   const beforeCount = countMessages(db, 's1');
   const beforeCursor = getTurnState(db, 's1').reply_cursor;
   let failedPayloadSeen = false;
@@ -607,7 +613,7 @@ async function setupTurnFixture() {
   );
 
   // 行为面：abort 的 run 走到最终落库时抛协作式取消，零事实落库。
-  const persistence = createSingleTransactionTurnCommit(run, 'ai1');
+  const persistence = createSingleTransactionTurnCommit(run);
   const beforeCount = countMessages(db, 's1');
   await assert.rejects(
     persistence.persistCompletedAssistantReply({
@@ -635,12 +641,10 @@ async function setupTurnFixture() {
   const persistedSegments = [];
   const finalReplies = [];
   let replyCommittedCount = 0;
-  const persistence = createSingleTransactionTurnCommit(run, 'ai1');
-  db.prepare('INSERT INTO chat_tool_package_exposure VALUES (?, ?, ?)').run('s1', 'ai1', 'neteaseMusic');
+  const persistence = createSingleTransactionTurnCommit(run);
   const result = await persistence.commitAgentTimeline({
     sessionId: 's1',
     response: { success: true, text: '最终回答' },
-    toolPackageChanges: [{ packageId: 'memory', action: 'open' }, { packageId: 'neteaseMusic', action: 'close' }],
     repository: messages,
     runtimeContext: { triggerSource: 'chat' },
     policy: { bubbleDeliveryMode: 'multi-bubble' },
@@ -678,7 +682,8 @@ async function setupTurnFixture() {
   });
 
   assert.equal(result.outcome, 'committed');
-  assert.deepEqual(await persistence.readOpenToolPackageIds(), ['memory'], '提交接缝同事务保存打开与关闭，并向下一轮提供最终展开状态');
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'chat_tool_package_exposure'").get().n, 0,
+    'Chat 提交不再依赖跨轮工具包持久表');
   assert.deepEqual(persistedSegments.map((payload) => payload.text), ['最终回答'], 'segment delivery 只能处理 assistant');
   assert.deepEqual(finalReplies[0].segments.map((segment) => segment.text), ['最终回答'], 'onFinalReply 只能包含 assistant segment');
   assert.equal(replyCommittedCount, 1, 'assistant 存在时 onReplyCommitted 只触发一次');
@@ -701,6 +706,18 @@ async function setupTurnFixture() {
     ],
     'tool/reasoning 展示项不得制造 unread，只有 assistant 沿用未读语义',
   );
+
+  const background = await turns.claimAutonomousIfIdle('s1', 'background-tools');
+  const autonomous = createSingleTransactionTurnCommit(background);
+  const committed = await autonomous.commitAgentTimeline({
+    sessionId: 's1', response: { success: true, text: '日程回复' },
+    repository: messages, runtimeContext: {}, policy: { bubbleDeliveryMode: 'multi-bubble' },
+    items: [{ message: { sessionId: 's1', text: '日程回复', isMe: false, senderType: 'assistant',
+      time: '12:01', createdAt: '2026-08-01T11:04:00.000Z' } }],
+  });
+  assert.equal(committed.outcome, 'committed');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM messages WHERE turn_run_id = ? AND sender_type = ?')
+    .get(background.runId, 'assistant').n, 1, '自主任务沿用同一正式回复提交出口');
 }
 
 // ============================================================================
@@ -708,7 +725,7 @@ async function setupTurnFixture() {
 {
   const { db, turns, messages } = await setupTurnFixture();
   const run = await turns.claimIfIdle('s1', 'user_reply');
-  const persistence = createSingleTransactionTurnCommit(run, 'ai1');
+  const persistence = createSingleTransactionTurnCommit(run);
   let committed = 0;
   await persistence.persistCompletedAssistantReply({
     sessionId: 's1',
@@ -737,7 +754,7 @@ async function setupTurnFixture() {
   let finalized = 0;
   let discarded = 0;
   const segments = [];
-  const persistence = createSingleTransactionTurnCommit(run, 'ai1');
+  const persistence = createSingleTransactionTurnCommit(run);
   const result = await persistence.commitAgentTimeline({
     sessionId: 's1',
     response: { success: true, text: '' },
@@ -850,7 +867,7 @@ async function setupTurnFixture() {
 {
   const { turns, messages } = await setupTurnFixture();
   const run = await turns.claimIfIdle('s1', 'user_reply');
-  const persistence = createSingleTransactionTurnCommit(run, 'ai1');
+  const persistence = createSingleTransactionTurnCommit(run);
   await assert.rejects(persistence.persistCompletedAssistantReply({
     sessionId: 's1', response: { success: true, text: '已提交回复' }, repository: messages,
     aiConfig: { id: 'ai1', agentId: 'agent1', name: 'AI' },

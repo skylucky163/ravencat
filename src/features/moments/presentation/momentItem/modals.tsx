@@ -1,9 +1,10 @@
 /** 提供朋友圈条目使用的操作、评论输入与 AI 管理弹窗。 */
 import React, { useState, useCallback, useMemo } from 'react';
-import { View, Text, TouchableOpacity, Modal, TextInput, FlatList, Keyboard, StyleSheet } from 'react-native';
+import { View, Text, TouchableOpacity, Modal, FlatList, Keyboard, StyleSheet } from 'react-native';
 import { useTheme, ThemedSurface } from '@shared/theme';
 import type { PresentationTheme } from '@shared/theme';
-import { Button, ModalSheet, showAppDialog } from '@shared/ui';
+import { MomentMentions, useMomentMentions } from '../MomentMentions';
+import { AppTextInput, Button, ModalSheet, showAppDialog } from '@shared/ui';
 import type { MomentComment } from '../useMoments';
 import { canManageMomentAIComments } from './permissions';
 import {
@@ -205,6 +206,7 @@ export function MoreMenuModal({
 }
 
 interface CommentInputModalProps {
+  momentId: string;
   visible: boolean;
   commentText: string;
   placeholder?: string;
@@ -214,12 +216,13 @@ interface CommentInputModalProps {
   onClose: () => void;
   onCancel: () => void;
   /** 真实写入；只有 resolve 后才允许上层清空草稿并关闭弹窗。 */
-  onSubmit: () => Promise<void>;
+  onSubmit: (mentions: readonly string[]) => Promise<void>;
 }
 
 export function CommentInputModal({
   visible,
   commentText,
+  momentId,
   placeholder = '评论...',
   submitLabel = '发表',
   onChangeText,
@@ -230,6 +233,7 @@ export function CommentInputModal({
   const theme = useTheme();
   const modalStyles = useMemo(() => createModalStyles(theme), [theme]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const mentions = useMomentMentions(commentText, onChangeText);
   const hasText = !!commentText.trim();
   const handleClose = useCallback(() => {
     Keyboard.dismiss();
@@ -249,14 +253,14 @@ export function CommentInputModal({
     if (!hasText || isSubmitting) return;
     setIsSubmitting(true);
     try {
-      await onSubmit();
+      await onSubmit(mentions.ids);
     } catch (error) {
       console.error('发表评论失败:', error);
       showAppDialog({ title: '发表失败', message: describeMomentCommentFailure(error), tone: 'error' });
     } finally {
       setIsSubmitting(false);
     }
-  }, [hasText, isSubmitting, onSubmit]);
+  }, [hasText, isSubmitting, onSubmit, mentions.ids]);
 
   return (
     <ModalSheet
@@ -265,17 +269,20 @@ export function CommentInputModal({
       style={modalStyles.commentInputContainer}
     >
       <View style={modalStyles.commentInputRow}>
-        <TextInput
+        <AppTextInput
           style={modalStyles.commentInput}
           placeholder={placeholder}
           placeholderTextColor={theme.colors.text.secondary}
           value={commentText}
-          onChangeText={onChangeText}
+          onChangeText={mentions.change}
+          onSelectionChange={event => mentions.setCursor(event.nativeEvent.selection.end)}
+          editable={!isSubmitting}
           multiline
           autoFocus
           submitBehavior="newline"
         />
       </View>
+      {visible && <MomentMentions mentions={mentions} momentId={momentId} disabled={isSubmitting} />}
       <View style={modalStyles.commentButtonRow}>
         <TouchableOpacity
           style={modalStyles.cancelButton}

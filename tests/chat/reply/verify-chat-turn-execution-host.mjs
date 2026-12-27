@@ -73,6 +73,7 @@ import { emitChatTurnExecutionChanged, setChatEventBus } from '${chatEventsModul
 const conversationTurnRepository = null;
 const executeUserReplyTurn = null;
 const sessionRepository = null;
+const buildAssistantReplyModelConfig = (assistant) => assistant;
 const emitChatMessagesReloadRequested = () => {};
 const interruptChatRunPresentation = async () => {};
 const recoverTurnPresentationDisplays = async () => {};
@@ -751,7 +752,7 @@ assert.deepEqual(bootstrapState.execution, [], '初始化失败不开放业务�
 delete globalThis.__HEADLESS_BOOTSTRAP_TEST__; delete globalThis.__HEADLESS_RESTORE_RUNNER__;
 
 // 日程等待只由真实终态/所有权事件推进；不猜测用户是否在聊天，不轮询。
-function autonomousScenario() {
+function autonomousScenario(manualInputId = 0) {
   let active = null;
   let pendingUser = false;
   let sequence = 0;
@@ -765,10 +766,10 @@ function autonomousScenario() {
   const turns = {
     getActiveRun: async () => active,
     interruptAbandonedAutonomousRuns: async () => [],
-    claimAutonomousIfIdle: async (sessionId, runId) => {
+    claimAutonomousIfIdle: async (sessionId, runId, includePendingInput) => {
       claims.push(runId);
       if (active || pendingUser) return null;
-      return active = make(sessionId, runId, 'autonomous');
+      return active = { ...make(sessionId, runId, 'autonomous'), inputHighWatermark: includePendingInput ? manualInputId : 0 };
     },
     finishAutonomous: async run => {
       finished.push(run.runId);
@@ -798,6 +799,34 @@ function autonomousScenario() {
 }
 
 const priority = (minute, scheduleId, triggerKind = 'scheduled') => ({ plannedAt: `2026-10-28T09:${minute}:00.000Z`, updatedAt: '2026-10-28T08:00:00.000Z', scheduleId, triggerKind });
+{
+  const state = autonomousScenario(7);
+  for (const triggerKind of ['scheduled', 'unanswered', 'longing', 'longing_follow_up']) {
+    const result = await state.coordinator.runAutonomousFromHost('schedule-chat', triggerKind,
+      priority('00', triggerKind, triggerKind), async ({ run }) => run.inputHighWatermark);
+    assert.deepEqual(result, { status: 'ran', value: 7 });
+  }
+  const immediate = await state.coordinator.runAutonomousFromHost('schedule-chat', 'direct-event', undefined,
+    async ({ run }) => run.inputHighWatermark);
+  assert.deepEqual(immediate, { status: 'ran', value: 0 }, '独立事件保留原有空输入边界');
+}
+{
+  const state = autonomousScenario();
+  const gate = deferred();
+  let longingContext;
+  const longing = state.coordinator.runAutonomousFromHost('schedule-chat', 'longing-follow',
+    priority('02', 'longing-follow', 'longing_follow_up'), async context => {
+      longingContext = context;
+      await gate.promise;
+    });
+  await flush();
+  const schedule = await state.coordinator.runAutonomousFromHost('schedule-chat', 'schedule-follow',
+    priority('01', 'schedule-follow', 'unanswered'), async context => context.displacedRunId);
+  assert.deepEqual(schedule, { status: 'ran', value: 'longing-follow' });
+  assert.equal(longingContext.signal.aborted, true, '日程续轮优先于思念续轮，与两条续轮的时间新旧无关');
+  gate.resolve();
+  await longing;
+}
 {
   const state = autonomousScenario();
   const gate = deferred(); let continuationContext;

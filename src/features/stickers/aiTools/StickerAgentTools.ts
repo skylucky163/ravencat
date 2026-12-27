@@ -113,9 +113,9 @@ export interface ListStickersInGroupArgs {
 export const searchStickersDefinition = {
   name: 'search_stickers',
   description: [
-    '用自然语言搜索当前 Sticker 库，支持描述使用场景或情绪（例如“被发现做坏事以后装无辜”），不要求关键词精确命中名称或标签。',
-    '先用本工具搜索；结果不合适或要按分组浏览时，再用 list_sticker_groups / list_stickers_in_group。',
-    '返回用户可发送的表情与自己的收藏，自己的识别失败项也可按名称查到并修正。缺向量仍可按词面检索及发送；只有自己的收藏可以维护。mediaAssetId 可供 view_image 查看，stickerId 供 select_sticker 或 maintain_own_sticker 使用。',
+    '从表情包里找一张符合此刻心情或情境的表情。直接描述想表达的感觉就可以；没有语义标注的表情也能按词面找到。',
+    '想按分组翻一翻时用 list_sticker_groups / list_stickers_in_group。',
+    '结果里是对方可发送的表情和你自己的收藏。stickerId 用来发送或维护，mediaAssetId 可以交给 view_image 先看一眼。',
   ].join(''),
   parameters: {
     type: 'object',
@@ -156,8 +156,8 @@ export const searchStickersDefinition = {
 export const listStickerGroupsDefinition = {
   name: 'list_sticker_groups',
   description: [
-    '浏览当前 Sticker 库的分组列表及每个分组的可用表情包数量。',
-    '找到目标后用 select_sticker 发送。',
+    '看看表情包都有哪些分组、每组里有多少张，想随便翻翻的时候用。',
+    '看中哪张就用 select_sticker 发送。',
   ].join(''),
   parameters: {
     type: 'object',
@@ -170,8 +170,8 @@ export const listStickerGroupsDefinition = {
 export const listStickersInGroupDefinition = {
   name: 'list_stickers_in_group',
   description: [
-    '按分组浏览表情包列表；结果较多时使用返回的 cursor 继续翻页。',
-    '找到目标后用 select_sticker 发送。',
+    '翻看某个分组里的表情。还没看完就按返回的 cursor 接着翻。',
+    '看中哪张就用 select_sticker 发送。',
   ].join(''),
   parameters: {
     type: 'object',
@@ -202,8 +202,8 @@ export const listStickersInGroupDefinition = {
 export const selectStickerDefinition = {
   name: 'select_sticker',
   description: [
-    '选择一张 Sticker 作为本轮 assistant 回复的一部分；stickerId 可以来自 search_stickers 或 list_stickers_in_group 的结果。',
-    '表情包本身可以构成完整回复。失败会返回错误供你处理。',
+    '把选中的表情发给对方。有时候一张表情就足以表达你的意思，不用再配文字。',
+    'stickerId 来自 search_stickers 或 list_stickers_in_group 的结果。',
   ].join(''),
   parameters: {
     type: 'object',

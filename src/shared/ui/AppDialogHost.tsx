@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Check, CircleAlert, Info, TriangleAlert } from 'lucide-react-native';
 import { ThemedSurface, useTheme, useThemedStyles } from '@shared/theme';
 import type { PresentationTheme } from '@shared/theme';
+import { sanitizeUserFacingErrorMessage } from '@shared/errors/userFacingError';
 import {
   clearAppDialogs,
   finishAppDialog,
@@ -79,6 +80,9 @@ export default function AppDialogHost() {
   const buttons = dialog.buttons ?? DEFAULT_BUTTONS;
   const dismissible = dialog.dismissible ?? true;
   const close = () => { if (dismissible) finishAppDialog(dialog); };
+  const displayMessage = dialog.message
+    ? (tone === 'error' ? sanitizeUserFacingErrorMessage(dialog.message) : dialog.message)
+    : undefined;
 
   return <Modal
     transparent
@@ -109,8 +113,8 @@ export default function AppDialogHost() {
             {dialog.title}
           </Text>
         </View>
-        {dialog.message ? <ScrollView style={styles.scroll} showsVerticalScrollIndicator>
-          <Text style={styles.message} selectable>{dialog.message}</Text>
+        {displayMessage ? <ScrollView style={styles.scroll} showsVerticalScrollIndicator>
+          <Text style={styles.message} selectable>{displayMessage}</Text>
         </ScrollView> : null}
         <View style={styles.buttons}>
           {buttons.map((button, index) => {

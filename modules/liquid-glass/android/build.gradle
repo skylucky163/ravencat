@@ -13,7 +13,3 @@ android {
     versionName "0.1.0"
   }
 }
-
-dependencies {
-  implementation 'com.qmdeve.liquidglass:core:1.0.3'
-}

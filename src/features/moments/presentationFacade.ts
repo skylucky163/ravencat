@@ -1,4 +1,6 @@
 /** 朋友圈界面使用的查询与写入门面。 */
+import { postApplicationExecution } from '@platform/device';
+import { MENTION_TIMEOUT_MS } from './domain/MomentRepository';
 import { getAssistantDisplayName, listAIAssistants } from '@features/assistants';
 import {
   getCurrentUserProfile,
@@ -33,6 +35,8 @@ import {
 import type { MomentAudienceCandidate } from './presentation/MomentAudienceDraft';
 import { createMomentShareSnapshot } from './application/ShareMoment';
 import { editOwnMomentAsUser, loadUserMomentEditDraft, type MomentEditDraft } from './application/EditMoment';
+
+export { subscribeMomentChanges } from './infrastructure/SQLiteMomentRepository';
 
 export function createUserMomentShare(momentId: string) {
   return createMomentShareSnapshot(momentRepository, momentId);
@@ -184,6 +188,7 @@ function projectMomentRecords(moments: import('./domain/MomentRepository').Momen
 
 /** 用户发布所需的完整 draft；结构化传参避免参数顺序陷阱。 */
 export interface CreateUserMomentRecordInput {
+  mentionAgentIds?: readonly string[];
   content: string;
   audience?: MomentAudience;
   media?: readonly MomentMediaDraft[];
@@ -199,11 +204,24 @@ export function editUserMomentRecord(momentId: string, expectedRevision: number,
 }
 
 /** 用户发布：作者固定为当前用户资料身份，可见范围默认对全部 AI。 */
+const publishedListeners = new Set<() => void>();
+export function subscribeUserMomentPublished(listener: () => void) {
+  publishedListeners.add(listener);
+  return () => { publishedListeners.delete(listener); };
+}
 export async function createUserMomentRecord(input: CreateUserMomentRecordInput) {
+  const moment = await publishUserMoment(input);
+  if (input.mentionAgentIds?.length) await dispatchMentions(moment.id, null);
+  for (const listener of publishedListeners) listener();
+  return moment;
+}
+
+async function publishUserMoment(input: CreateUserMomentRecordInput) {
   const media = input.media ?? [];
   const directory = { listAgentIds: listKnownAudienceAgentIds };
   if (media.length > 0) {
     return createUserMomentWithMedia(directory, {
+      mentionAgentIds: input.mentionAgentIds,
       content: input.content,
       audience: input.audience,
       locationLabel: input.locationLabel,
@@ -211,6 +229,7 @@ export async function createUserMomentRecord(input: CreateUserMomentRecordInput)
     });
   }
   return createUserMomentCommand(momentRepository, directory, {
+    mentionAgentIds: input.mentionAgentIds,
     content: input.content,
     audience: input.audience,
     locationLabel: input.locationLabel,
@@ -229,9 +248,12 @@ export function saveMomentMediaAnalysis(mediaId: string, text: string) {
 export async function createUserMomentComment(
   momentId: string,
   content: string,
-  parentCommentId: string | null = null
+  parentCommentId: string | null = null,
+  mentionAgentIds?: readonly string[],
 ) {
-  return commentMomentAsUser(momentRepository, momentId, content, parentCommentId);
+  const comment = await commentMomentAsUser(momentRepository, momentId, content, parentCommentId, undefined, mentionAgentIds);
+  if (mentionAgentIds?.length) await dispatchMentions(momentId, comment.id);
+  return comment;
 }
 
 export async function createUserMomentLike(momentId: string) {
@@ -276,4 +298,56 @@ export async function listMomentAudienceCandidates(): Promise<MomentAudienceCand
     });
   }
   return candidates;
+}
+
+async function wakeMention(request: { deliveryId: string; attempt: number }) {
+  const accepted = await postApplicationExecution('moment_mention', request, MENTION_TIMEOUT_MS).catch(() => false);
+  if (!accepted) await momentRepository.failMention(request.deliveryId, request.attempt);
+}
+
+async function dispatchMentions(momentId: string, commentId: string | null) {
+  try {
+    const requests = await momentRepository.pendingMentions(momentId, commentId);
+    await Promise.all(requests.map(wakeMention));
+  } catch (error) {
+    // 原帖或评论已经提交，不能让用户重复发布。过期请求可在详情中重试。
+    console.error('[Moments] 无法唤起被点名的 AI', error);
+  }
+}
+
+export async function retryMomentMention(deliveryId: string) {
+  const request = await momentRepository.retryMention(deliveryId);
+  if (request) await wakeMention(request);
+}
+
+export function failedMomentMentions(momentId: string) {
+  return momentRepository.failedMentions(momentId);
+}
+
+export async function listMentionCandidates(momentId?: string) {
+  const [candidates, allowed] = await Promise.all([listMomentAudienceCandidates(), momentRepository.listMentionCandidates(momentId)]);
+  const ids = new Set(allowed.map(item => item.agentId));
+  return candidates.filter(item => ids.has(item.agentId));
+}
+
+export async function previewUserInbox() {
+  const rows = await momentRepository.previewUserInbox();
+  if (!rows.length) return null;
+  const directory = await loadMomentActorDirectory(undefined, 'user');
+  const actors = rows.map(row => directory.resolve({ actorType: 'ai', actorId: row.actorId, nameSnapshot: row.nameSnapshot }));
+  const { total, posts } = rows[0];
+  return { actors, total, label: total === posts
+    ? actors[0].displayName + (actors.length > 1 ? '等' : '') + '发布了新动态'
+    : total + ' 条新消息' };
+}
+
+export async function loadUserInbox() {
+  const [items, directory] = await Promise.all([momentRepository.listUserInbox(), loadMomentActorDirectory(undefined, 'user')]);
+  return items.map(item => ({
+    ...item, actor: directory.resolve({ actorType: 'ai', actorId: item.actorId, nameSnapshot: item.nameSnapshot }),
+  }));
+}
+
+export function consumeUserInbox(sequences: number[]) {
+  return momentRepository.consumeUserInbox(sequences);
 }

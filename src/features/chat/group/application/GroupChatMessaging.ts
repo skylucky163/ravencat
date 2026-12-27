@@ -49,16 +49,16 @@ function lostActivation(planId: string): GroupInvocationResult {
   return { success: false, error: null, planId, outcome: 'already_running' };
 }
 
-export async function invokeGroupChat(groupId: string): Promise<GroupInvocationResult> {
+export async function invokeGroupChat(groupId: string, supportsMultipleBubbles: boolean): Promise<GroupInvocationResult> {
   const releaseOwner = registerGroupSpeechInvocation(groupId);
   try {
-    return await executeGroupInvocation(groupId);
+    return await executeGroupInvocation(groupId, supportsMultipleBubbles);
   } finally {
     releaseOwner();
   }
 }
 
-async function executeGroupInvocation(groupId: string): Promise<GroupInvocationResult> {
+async function executeGroupInvocation(groupId: string, supportsMultipleBubbles: boolean): Promise<GroupInvocationResult> {
   const groups = getChatGroupRuntimeDependencies().groups;
   const details = await groups.getById(groupId);
   if (!details) {
@@ -168,6 +168,7 @@ async function executeGroupInvocation(groupId: string): Promise<GroupInvocationR
     emitChatTypingStatusChanged(groupId, true);
     typingStarted = true;
     await executeGroupSpeechTasks({
+      supportsMultipleBubbles,
       planId: plan.id,
       details,
       currentUserMessages: invocationContext.currentUserMessages,

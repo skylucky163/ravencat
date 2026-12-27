@@ -3,8 +3,12 @@ package expo.modules.modalwindow
 import android.app.Activity
 import android.app.Dialog
 import android.graphics.Insets
+import android.graphics.Rect
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.widget.EditText
+import android.widget.LinearLayout
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.JavaOnlyMap
 import com.facebook.react.bridge.ReadableNativeMap
@@ -36,8 +40,14 @@ class ModalWindowTest {
         override val stateData: ReadableNativeMap? = null
         override val stateDataMapBuffer: ReadableMapBuffer? = null
         override fun updateState(map: WritableMap) {
-          val height = (map.getDouble("height") * view.resources.displayMetrics.density).roundToInt()
-          view.layout(0, 0, 1080, height)
+          val density = view.resources.displayMetrics.density
+          val width = (map.getDouble("width") * density).roundToInt()
+          val height = (map.getDouble("height") * density).roundToInt()
+          view.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
+          )
+          view.layout(0, 0, width, height)
         }
         override fun destroyState() = Unit
       }
@@ -85,6 +95,24 @@ class ModalWindowTest {
       view.dispatchApplyWindowInsets(ime(0))
       assertEquals(2400, view.height)
     }
+  }
+
+  @Test fun keyboardResizePreservesFocusedChildUntilFabricPositionsIt() = withDialog { _, view ->
+    val backdrop = View(view.context)
+    val input = EditText(view.context)
+    view.addView(backdrop, LinearLayout.LayoutParams(1080, 2400))
+    view.addView(input)
+    // 模拟 Fabric 已提交的全屏遮罩和表单输入框位置。
+    backdrop.layout(0, 0, 1080, 2400)
+    val inputBounds = Rect(24, 120, 424, 216)
+    input.layout(inputBounds.left, inputBounds.top, inputBounds.right, inputBounds.bottom)
+    assertTrue(input.requestFocus())
+
+    view.dispatchApplyWindowInsets(ime(906))
+
+    assertEquals(1494, view.height)
+    assertEquals(inputBounds, Rect(input.left, input.top, input.right, input.bottom))
+    assertTrue(input.hasFocus())
   }
 
   @Test fun nativeWindowResizeUsesNewBoundsAndPreservesOtherInsets() = withDialog { dialog, view ->

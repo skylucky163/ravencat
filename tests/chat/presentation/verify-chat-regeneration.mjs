@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import ts from 'typescript';
 import { installChatTimelineSchema } from '../../helpers/chat-timeline-fixture.mjs';
+import { loadTypeScriptModule } from '../../helpers/load-typescript-module.mjs';
 
 
 const require = createRequire(import.meta.url);
@@ -64,12 +65,14 @@ function load(relative) {
   new Function('require', 'module', 'exports', code)((id) => {
     if (Object.hasOwn(mocks, id)) return mocks[id];
     if (id === '@shared/runtime/RuntimeSlot') return load('src/shared/runtime/RuntimeSlot.ts');
+    if (id === '@shared/errors/userFacingError') return load('src/shared/errors/userFacingError.ts');
     assert.ok(id.startsWith('.'), `缺少环境依赖 ${id}`);
     return load(path.resolve(path.dirname(file), id));
   }, module, module.exports);
   return module.exports;
 }
 const override = (relative, value) => overrides.set(path.resolve(root, relative), value);
+mocks['@shared/prompt'] = load('src/shared/prompt/messageTimestamp.ts');
 const { SCHEMAS, INDEXES } = load('src/platform/persistence/sqlite/schema.ts');
 db.exec(`PRAGMA foreign_keys = ON;
   CREATE TABLE chat_conversations(id TEXT PRIMARY KEY, kind TEXT NOT NULL);
@@ -81,7 +84,6 @@ db.exec(`PRAGMA foreign_keys = ON;
 `);
 db.exec(SCHEMAS.messages);
 installChatTimelineSchema(db);
-db.exec(SCHEMAS.chatToolPackageExposure);
 db.exec(INDEXES.idxTurnRunsSingleActive);
 db.exec(INDEXES.idxMessagesTurnItem);
 const { migrateChatRegeneration } = load('src/platform/persistence/sqlite/chatRegenerationSchema.ts');
@@ -100,7 +102,7 @@ const ai = { id: 'ai', agentId: 'agent-ai', name: 'AI', model: 'current-model', 
 const makeMessage = (sessionId, text, extra = {}) => ({
   sessionId, text, senderType: 'assistant', isMe: false, createdAt: time, time: '18:00', status: 'sent', ...extra,
 });
-const commit = (run, values) => turns.commitTurn(run, values.map((message) => ({ message })), { assistantId: 'ai', changes: [] });
+const commit = (run, values) => turns.commitTurn(run, values.map((message) => ({ message })));
 async function initial(sessionId) {
   db.prepare('INSERT INTO chat_conversations VALUES (?, ?)').run(sessionId, 'direct');
   db.prepare('INSERT INTO sessions(id, last_message, last_time, updated_at) VALUES (?, ?, ?, ?)').run(sessionId, '', time, time);
@@ -783,16 +785,24 @@ const versionEditSession = 'edit-delete-candidate';
 const versionEdit = await initial(versionEditSession);
 await turns.requestRegeneration(versionEditSession, versionEdit.target.id);
 const editedRun = await turns.claimIfIdle(versionEditSession, 'user_reply');
-const editable = await commit(editedRun, ['保留第一段', '删除中间段', '保留末段'].map(text => makeMessage(versionEditSession, text)));
+const firstReplay = JSON.stringify({ stepIndex: 1, message: { content: '删除开头段\n\n保留第一段' } });
+const lastReplay = JSON.stringify({ stepIndex: 2, message: { content: '保留末段' } });
+const editable = await commit(editedRun, [
+  makeMessage(versionEditSession, '删除开头段', { logicalMessageId: 'edit-step', segmentIndex: 0, segmentTotal: 2 }),
+  makeMessage(versionEditSession, '保留第一段', { logicalMessageId: 'edit-step', segmentIndex: 1, segmentTotal: 2, modelReplayJson: firstReplay }),
+  makeMessage(versionEditSession, '保留末段', { modelReplayJson: lastReplay }),
+]);
+assert.equal(editable.messages[1].modelReplayJson, firstReplay);
 const deleteCurrentItems = ids => databaseCoordinator.transaction({}, tx =>
   messages.deleteMessagesWithMediaCandidatesInTransaction(tx, ids, { replyVersions: 'selected' }));
-await deleteCurrentItems([editable.messages[1].id]);
+await deleteCurrentItems([editable.messages[0].id]);
 let editHistory = await turns.getReplyVersionHistory(versionEditSession, editedRun.runId);
 assert.deepEqual(editHistory.versions.map(version => version.id), [versionEdit.source.runId, editedRun.runId]);
 await turns.adoptReplyVersion(versionEditSession, editedRun.runId, versionEdit.source.runId, editedRun.runId);
 await turns.adoptReplyVersion(versionEditSession, editedRun.runId, editedRun.runId, versionEdit.source.runId);
 let editedRows = await messages.listTurnMessagesInTransaction(executor, editedRun.runId);
 assert.deepEqual(editedRows.map(message => message.text), ['保留第一段', '保留末段']);
+assert.deepEqual(editedRows.map(message => message.modelReplayJson), [undefined, lastReplay], '切回该版本时保留未修改步骤的原文');
 await databaseCoordinator.transaction({}, tx => messages.editMessageTextInTransaction(tx, {
   messageId: editedRows[1].id, text: '末段改写', previewText: '末段改写',
 }));
@@ -800,6 +810,7 @@ await turns.adoptReplyVersion(versionEditSession, editedRun.runId, versionEdit.s
 await turns.adoptReplyVersion(versionEditSession, editedRun.runId, editedRun.runId, versionEdit.source.runId);
 editedRows = await messages.listTurnMessagesInTransaction(executor, editedRun.runId);
 assert.deepEqual(editedRows.map(message => message.text), ['保留第一段', '末段改写']);
+assert.equal(editedRows[1].modelReplayJson, undefined, '编辑使旧原文失效，版本切换不能恢复已改写内容');
 await deleteCurrentItems(editedRows.map(message => message.id));
 editHistory = await turns.getReplyVersionHistory(versionEditSession, editedRun.runId);
 assert.deepEqual(editHistory.versions[1].messages, []);
@@ -1028,6 +1039,242 @@ assert.deepEqual(sortChatTimelineMessages(orderedLegacy).map(message => message.
   await load('src/features/chat/conversation/infrastructure/SQLiteSessionRepository.ts').sessionRepository.clearConversationHistory(sessionId);
   assert.equal(await turns.getSessionTurnSnapshot(sessionId), null, '清空历史同时撤销尚未领取的陪伴召唤');
   assert.equal(await turns.claimIfIdle(sessionId, 'user_reply'), null, '迟到宿主不得在清空后重新发起旧召唤');
+}
+
+// 多次 roll 回归：撤销重写必须与展示收口一致，已交付正文归入历史版本且不出现新旧上下两条。
+const regenerationPresentations = load('src/features/chat/reply/infrastructure/SQLiteChatTurnPresentationRepository.ts').chatTurnPresentationRepository;
+const { mergeTimelineRenderMessages } = loadTypeScriptModule(
+  'src/features/chat/presentation/messages/components/useAgentTransientTimeline.ts',
+  {
+    react: require('react'),
+    '@features/chat/messages/domain/ChatTimelineOrdering': load('src/features/chat/messages/domain/ChatTimelineOrdering.ts'),
+    '../../../reply/delivery/AssistantMessageArrival': {
+      getAssistantMessageArrivalSnapshot: () => [], projectArrivedAssistantMessages: messages => messages,
+      subscribeAssistantMessageArrival: () => () => {},
+    },
+    '@features/chat/messages/application/AgentTransientTimeline': transient,
+  },
+);
+const clearSessionTransient = sessionId => {
+  for (const runId of transient.getLiveAgentTimelineRunIds(sessionId)) transient.clearAgentTransientTimelineRun(runId, sessionId);
+};
+const streamVersionItem = (runId, sequence, kind, text) => ({ version: 1, snapshot: {
+  runId, sequence, stepIndex: sequence, kind, status: kind === 'assistant' ? 'streaming' : 'sent', text,
+  clientMessageId: `agent-timeline:${runId}:${sequence}:0`, createdAt: time, time: '18:00',
+} });
+const unboundCount = runId => db.prepare('SELECT COUNT(*) n FROM chat_turn_display_items WHERE run_id = ? AND message_id IS NULL').get(runId).n;
+const reloadCleanHistory = async (sessionId, includeRunIds = []) => {
+  clearSessionTransient(sessionId);
+  const page = sortChatTimelineMessages((await messages.getMessages(sessionId, { limit: 100 })).messages);
+  await display.reloadTurnDisplayHistory(sessionId, page, includeRunIds);
+  return { page, storeItems: transient.snapshotAgentTransientTimelineWithReplacements(sessionId) };
+};
+
+for (const mode of ['edit-other', 'delete-other', 'bypass-assistant']) {
+  const sessionId = `roll-cancel-delivered-${mode}`;
+  const fixture = await initial(sessionId);
+  await turns.requestRegeneration(sessionId, fixture.target.id);
+  const run = await turns.claimIfIdle(sessionId, 'user_reply');
+  await regenerationPresentations.open(run);
+  const r1 = streamVersionItem(run.runId, 1, 'reasoning', '已展示的新思考');
+  const a1 = streamVersionItem(run.runId, 2, 'assistant', '已交付的新正文');
+  const unpublished = streamVersionItem(run.runId, 3, 'assistant', '仅落库未发布的草稿');
+  await regenerationPresentations.checkpoint(run.runId, [r1, a1, unpublished]);
+  await regenerationPresentations.publishVersions(run.runId, [r1, a1]);
+  // 模拟流式期间内存里已有 execution 来源投影，中断撤销后也不能与正式消息重复。
+  transient.applyAgentTransientTimelineSnapshots({ sessionId, snapshots: [r1.snapshot, a1.snapshot] });
+
+  if (mode === 'edit-other') {
+    await databaseCoordinator.transaction({}, tx => messages.editMessageTextInTransaction(tx, {
+      messageId: fixture.users[1].id, text: '改写另一条输入', previewText: '改写另一条输入',
+    }));
+  } else if (mode === 'delete-other') {
+    await messages.deleteMessagesWithMediaCandidates([fixture.users[0].id]);
+  } else {
+    await messages.commitMessage({ message: makeMessage(sessionId, '旁路主动消息'), previewText: '旁路主动消息' });
+  }
+
+  assert.equal(db.prepare('SELECT status FROM conversation_turn_runs WHERE run_id = ?').get(run.runId).status, 'cancelled', mode);
+  assert.equal(db.prepare('SELECT state FROM chat_turn_presentations WHERE run_id = ?').get(run.runId).state, 'interrupted', `${mode} 展示态必须离开 open`);
+  assert.equal(db.prepare('SELECT active_run_id FROM conversation_turn_state WHERE session_id = ?').get(sessionId).active_run_id, null);
+  assert.equal(unboundCount(run.runId), 0, `${mode} 不留未绑定孤儿展示项`);
+  assert.equal((await regenerationPresentations.listHistory(sessionId)).find(item => item.runId === run.runId)?.items.length ?? 0, 0);
+
+  const versionHistory = await turns.getReplyVersionHistory(sessionId, run.runId);
+  assert.equal(versionHistory.selectedVersionId, run.runId, mode);
+  assert.deepEqual(versionHistory.versions.map(version => version.id), [fixture.source.runId, run.runId], mode);
+  if (mode === 'bypass-assistant') {
+    assert.equal(db.prepare('SELECT locked FROM chat_reply_version_sets WHERE current_run_id = ?').get(run.runId).locked, 1,
+      '旁路回复落地后新转正的版本集必须立即锁定');
+  }
+  assert.ok(versionHistory.versions[0].messages.some(message => message.text === '旧前言'), '原回复进入历史版本');
+  const { page, storeItems } = await reloadCleanHistory(sessionId, [run.runId]);
+  assert.ok(!storeItems.some(message => message.text === '已交付的新正文' || message.text === '仅落库未发布的草稿'),
+    '已绑定正式消息后历史回填不残留瞬态副本');
+  const merged = mergeTimelineRenderMessages({ persistedMessages: page, transientMessages: storeItems });
+  assert.equal(merged.filter(message => message.text === '已交付的新正文').length, 1, `${mode} 新正文只出现一次`);
+  assert.ok(!merged.some(message => message.text === '旧前言' || message.text === '仅落库未发布的草稿'), `${mode} 旧版与未交付草稿不同时出现`);
+}
+
+// roll 仅展示行动步骤未交付正文就被编辑撤销：原回复保留、未绑定过程清理、内存 execution 投影回收，但不误删群聊实时 run。
+{
+  const sessionId = 'roll-cancel-reasoning-only';
+  const fixture = await initial(sessionId);
+  await turns.requestRegeneration(sessionId, fixture.target.id);
+  const run = await turns.claimIfIdle(sessionId, 'user_reply');
+  await regenerationPresentations.open(run);
+  const reasoningOnly = streamVersionItem(run.runId, 1, 'reasoning', '仅有思考的尝试过程');
+  await regenerationPresentations.checkpoint(run.runId, [reasoningOnly]);
+  await regenerationPresentations.publishVersions(run.runId, [reasoningOnly]);
+  transient.applyAgentTransientTimelineSnapshots({ sessionId, snapshots: [reasoningOnly.snapshot] });
+  await databaseCoordinator.transaction({}, tx => messages.editMessageTextInTransaction(tx, {
+    messageId: fixture.users[1].id, text: '无关编辑', previewText: '无关编辑',
+  }));
+  assert.equal(unboundCount(run.runId), 0);
+  assert.ok(await messages.getMessageById(fixture.target.id), '未交付正文时原回复不被替换');
+  assert.equal(await turns.getReplyVersionHistory(sessionId, run.runId), null);
+  transient.applyAgentTransientTimelineSnapshots({ sessionId, snapshots: [{
+    ...streamVersionItem('group-live-unregistered', 1, 'reasoning', '群聊实时过程').snapshot, runId: 'group-live-unregistered',
+    clientMessageId: 'agent-timeline:group-live-unregistered:1:0',
+  }] });
+  const page = sortChatTimelineMessages((await messages.getMessages(sessionId, { limit: 100 })).messages);
+  await display.reloadTurnDisplayHistory(sessionId, page, [run.runId]);
+  const storeItems = transient.snapshotAgentTransientTimelineWithReplacements(sessionId);
+  assert.ok(!storeItems.some(message => message.text === '仅有思考的尝试过程'), 'execution 来源的失败过程残片随展示收口清理');
+  assert.ok(storeItems.some(message => message.text === '群聊实时过程'), '未登记到单聊展示表的实时 run 不被误删');
+  transient.clearAgentTransientTimelineRun('group-live-unregistered', sessionId);
+}
+
+// roll 已展示行动步骤与正文后删除原回复本身：事务正常提交，不崩溃也不留孤儿展示行。
+{
+  const sessionId = 'roll-cancel-delete-original';
+  const fixture = await initial(sessionId);
+  await turns.requestRegeneration(sessionId, fixture.target.id);
+  const run = await turns.claimIfIdle(sessionId, 'user_reply');
+  await regenerationPresentations.open(run);
+  const r1 = streamVersionItem(run.runId, 1, 'reasoning', '删除原版前的思考');
+  const a1 = streamVersionItem(run.runId, 2, 'assistant', '删除原版前的半截正文');
+  await regenerationPresentations.checkpoint(run.runId, [r1, a1]);
+  await regenerationPresentations.publishVersions(run.runId, [r1, a1]);
+  await messages.deleteMessagesWithMediaCandidates(fixture.old.map(message => message.id));
+  assert.equal(db.prepare('SELECT state FROM chat_turn_presentations WHERE run_id = ?').get(run.runId).state, 'interrupted',
+    '删除原回复本身也必须关闭 presentation，不能把会话锁死在 open');
+  assert.equal(unboundCount(run.runId), 0);
+  for (const row of fixture.old) assert.equal(await messages.getMessageById(row.id), null);
+  const { page } = await reloadCleanHistory(sessionId, [run.runId]);
+  assert.ok(!page.some(message => message.text === a1.snapshot.text || message.text === '旧前言'),
+    '原回复已删时不从孤儿残片复活草稿正文');
+  const autonomousAfterDelete = await turns.claimAutonomousIfIdle(sessionId, 'auto-after-delete-original');
+  assert.ok(autonomousAfterDelete !== null, '删除原回复撤销重写后会话展示已收口，自主执行不被永久阻断');
+  await turns.finishAutonomous(autonomousAfterDelete);
+}
+
+// roll 活跃期单条删除多气泡原回复中的一条：不把残缺原版归档替换，只关闭展示并清理草稿。
+{
+  const sessionId = 'roll-cancel-partial-delete-original';
+  const fixture = await initial(sessionId);
+  await turns.requestRegeneration(sessionId, fixture.target.id);
+  const run = await turns.claimIfIdle(sessionId, 'user_reply');
+  await regenerationPresentations.open(run);
+  const a1 = streamVersionItem(run.runId, 1, 'assistant', '单条删原版前的半截正文');
+  await regenerationPresentations.checkpoint(run.runId, [a1]);
+  await regenerationPresentations.publishVersions(run.runId, [a1]);
+  await databaseCoordinator.transaction({}, tx => messages.deleteMessagesWithMediaCandidatesInTransaction(
+    tx, [fixture.old[1].id], { replyVersions: 'selected' },
+  ));
+  assert.equal(db.prepare('SELECT state FROM chat_turn_presentations WHERE run_id = ?').get(run.runId).state, 'interrupted');
+  assert.equal(unboundCount(run.runId), 0);
+  assert.equal(await turns.getReplyVersionHistory(sessionId, run.runId), null, '部分删除原回复不归档残缺版本');
+}
+
+// 先失败 roll 只展示行动步骤 → 再次 roll 成功：过期失败未绑定尝试与本轮未提交残片一起清理，重启读回仍干净。
+{
+  const sessionId = 'roll-failed-then-success-clean';
+  const fixture = await initial(sessionId);
+  await turns.requestRegeneration(sessionId, fixture.target.id);
+  const failedRun = await turns.claimIfIdle(sessionId, 'user_reply');
+  await regenerationPresentations.open(failedRun);
+  const failedReasoning = streamVersionItem(failedRun.runId, 1, 'reasoning', '第一次失败的行动步骤');
+  await regenerationPresentations.checkpoint(failedRun.runId, [failedReasoning]);
+  await regenerationPresentations.publishVersions(failedRun.runId, [failedReasoning]);
+  await turns.revoke(failedRun, 'failed', 'network_error');
+  assert.equal(unboundCount(failedRun.runId), 1, '单次失败且未再次 roll 成功前仍可查看失败思考过程');
+
+  await turns.requestRegeneration(sessionId, fixture.target.id);
+  const successRun = await turns.claimIfIdle(sessionId, 'user_reply');
+  await regenerationPresentations.open(successRun);
+  const successReasoning = streamVersionItem(successRun.runId, 1, 'reasoning', '第二次思考');
+  const successBody = streamVersionItem(successRun.runId, 2, 'assistant', '第二次成功正文');
+  const staleItem = streamVersionItem(successRun.runId, 3, 'assistant', '本轮未进入提交的过期残片');
+  await regenerationPresentations.checkpoint(successRun.runId, [successReasoning, successBody, staleItem]);
+  await regenerationPresentations.publishVersions(successRun.runId, [successReasoning, successBody]);
+  await commit(successRun, [
+    makeMessage(sessionId, '第二次思考', { senderType: 'reasoning', clientMessageId: successReasoning.snapshot.clientMessageId,
+      metadataJson: '{"timelineSequence":1,"stepIndex":1}' }),
+    makeMessage(sessionId, '第二次成功正文', { clientMessageId: successBody.snapshot.clientMessageId,
+      metadataJson: '{"timelineSequence":2,"stepIndex":2}' }),
+  ]);
+  assert.equal(unboundCount(failedRun.runId), 0, '新 roll 替换成功后清理先前失败 run 的未绑定行');
+  assert.equal(unboundCount(successRun.runId), 0, 'T3 绑定后清理同 run 多余未绑定展示行');
+  const { page, storeItems } = await reloadCleanHistory(sessionId, [failedRun.runId, successRun.runId]);
+  assert.ok(!storeItems.some(message => ['第一次失败的行动步骤', '本轮未进入提交的过期残片'].includes(message.text)),
+    '重启历史回填不复活前次失败过程或同 run 孤儿残片');
+  const merged = mergeTimelineRenderMessages({ persistedMessages: page, transientMessages: storeItems });
+  assert.deepEqual(merged.filter(message => message.senderType === 'assistant').map(message => message.text), ['第二次成功正文']);
+}
+
+// 延迟 acknowledge 连续多次 roll：T3 显式清理被替换 sourceRunId 的内存瞬态，正式 canonical 不被合成 transient 降级。
+configureWithCoordinator(coordinator);
+{
+  const sessionId = 'multi-roll-delayed-ack';
+  await initial(sessionId);
+  const { createSingleTransactionTurnCommit } = load('src/features/chat/reply/application/SingleTransactionTurnCommit.ts');
+  const commitPresentation = {
+    flush: async () => {}, isClosed: () => false, publishSegment: async () => true, hasNotifiedSegment: () => true,
+  };
+  const initialSourceRunId = db.prepare("SELECT run_id FROM conversation_turn_runs WHERE session_id = ? AND kind = 'user_reply' ORDER BY created_at, rowid LIMIT 1")
+    .get(sessionId).run_id;
+  let previousRunId = initialSourceRunId;
+  for (let round = 1; round <= 3; round++) {
+    const current = (await messages.getMessages(sessionId, { limit: 100 })).messages
+      .filter(message => message.senderType === 'assistant').at(-1);
+    if (round === 1) {
+      // 原版本留下的 committed replacement overlay 在旧消息删除后无法靠 acknowledge 匹配回收。
+      transient.reconcileAgentTransientTimelineCommit(sessionId, initialSourceRunId, [{
+        ...current, turnRunId: initialSourceRunId,
+        clientMessageId: `agent-timeline:${initialSourceRunId}:1:0`, id: current.id,
+      }]);
+    }
+    await turns.requestRegeneration(sessionId, current.id);
+    const run = await turns.claimIfIdle(sessionId, 'user_reply');
+    assert.equal(run.regenerationSourceRunId, previousRunId, '再次 roll 追踪上一轮已采用 run');
+    transient.applyAgentTransientTimelineSnapshots({ sessionId, snapshots: [
+      streamVersionItem(run.runId, 1, 'reasoning', `第${round}次 roll 思考`).snapshot,
+      streamVersionItem(run.runId, 2, 'assistant', `第${round}次 roll 正文`).snapshot,
+    ] });
+    const items = [
+      { message: makeMessage(sessionId, `第${round}次 roll 思考`, { senderType: 'reasoning',
+        clientMessageId: `agent-timeline:${run.runId}:1:0`, metadataJson: '{"timelineSequence":1,"stepIndex":1}' }) },
+      { message: makeMessage(sessionId, `第${round}次 roll 正文`, {
+        clientMessageId: `agent-timeline:${run.runId}:2:0`, metadataJson: '{"timelineSequence":2,"stepIndex":2}' }) },
+    ];
+    const port = createSingleTransactionTurnCommit(run, commitPresentation);
+    const result = await port.commitAgentTimeline({ sessionId, response: { text: `第${round}次 roll 正文` },
+      aiConfig: ai, callbacks: {}, runtimeContext: { replyRunId: run.runId, suppressAIMessageReceivedEvent: true }, items });
+    assert.equal(result.outcome, 'committed');
+    transient.reconcileAgentTransientTimelineCommit(sessionId, run.runId, result.messages);
+    const inMemory = transient.snapshotAgentTransientTimelineWithReplacements(sessionId);
+    assert.equal(inMemory.length, 2, `第${round}次 roll 后内存只剩当前 run 投影`);
+    assert.ok(inMemory.every(message => message.turnRunId === run.runId), '旧 sourceRunId 瞬态在 T3 交接时已清空');
+    previousRunId = run.runId;
+  }
+  const canonical = sortChatTimelineMessages((await messages.getMessages(sessionId, { limit: 100 })).messages);
+  const beforeAck = mergeTimelineRenderMessages({
+    persistedMessages: canonical, transientMessages: transient.snapshotAgentTransientTimelineWithReplacements(sessionId),
+  });
+  assert.equal(beforeAck.length, canonical.length, 'DB 读回后、acknowledge 前合并也不重复气泡');
+  transient.acknowledgeAgentTransientTimelineCommitted(sessionId, canonical);
+  assert.equal(transient.snapshotAgentTransientTimelineWithReplacements(sessionId).length, 0, 'canonical 读回后 acknowledge 清干净');
 }
 
 console.log('Chat 重写与候选版本：原子替换、原输入、截断正文封存与完整操作资格、失败回滚、候选采用、上下文隔离及恢复幂等验证通过');

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { loadTypeScriptModule as loadModule } from '../helpers/load-typescript-module.mjs';
-import { loadSqliteModule } from '../helpers/sqlite-bootstrap-fixture.mjs';
+import { loadSqliteModule, SCHEMAS } from '../helpers/sqlite-bootstrap-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
@@ -37,13 +37,14 @@ const schema = loadSqliteModule('ravenCatCompanionSchema');
 
 await importTypeScriptModule('src/features/companion/domain/CompanionState.ts');
 const db = new DatabaseSync(':memory:');
-db.exec("CREATE TABLE ai_assistants (id TEXT PRIMARY KEY); INSERT INTO ai_assistants VALUES ('host-ai')");
+db.exec("CREATE TABLE ai_assistants (id TEXT PRIMARY KEY, deleted_at TEXT DEFAULT NULL); INSERT INTO ai_assistants VALUES ('host-ai', NULL)");
 db.exec(schema.RAVEN_CAT_COMPANION_STATE_SCHEMA);
 db.exec("INSERT INTO raven_cat_companion_state (id, desired_enabled, activation_status, host_ai_id, created_at, updated_at) VALUES ('default', 1, 'enabled', 'host-ai', '2026-09-01', '2026-09-01')");
 db.exec(schema.RAVEN_CAT_AI_SCHEDULES_SCHEMA);
 db.exec(schema.RAVEN_CAT_AI_SCHEDULE_CONTEXT_SCHEMA);
 db.exec(schema.RAVEN_CAT_AI_SCHEDULE_WAIT_SCHEMA);
-db.exec("CREATE TABLE raven_cat_contact_settings(id TEXT PRIMARY KEY, follow_up_enabled INTEGER DEFAULT 0, follow_up_interval_minutes INTEGER DEFAULT 10); INSERT INTO raven_cat_contact_settings(id) VALUES ('default');");
+db.exec(SCHEMAS.ravenCatLonging);
+db.exec("CREATE TABLE raven_cat_contact_settings(id TEXT PRIMARY KEY, follow_up_enabled INTEGER DEFAULT 0, follow_up_interval_minutes INTEGER DEFAULT 10, follow_up_max_silent_count INTEGER DEFAULT 3); INSERT INTO raven_cat_contact_settings(id) VALUES ('default');");
 db.exec(schema.RAVEN_CAT_AI_SCHEDULES_OWNER_STATUS_TIME_INDEX);
 db.exec(schema.RAVEN_CAT_AI_SCHEDULES_OWNER_TIME_INDEX);
 
@@ -71,10 +72,12 @@ fs.writeFileSync(path.join(tmpDir, 'TestPersistence.mjs'), `
 
 await importTypeScriptModule('src/features/companion/infrastructure/AIScheduleTimingPersistence.ts', source => source
   .replace("'../domain/AISchedule'", "'./AISchedule.mjs'"));
+await importTypeScriptModule('src/features/companion/infrastructure/LongingContactPersistence.ts');
 const repositoryModule = await importTypeScriptModule(
   'src/features/companion/infrastructure/SQLiteAIScheduleRepository.ts',
   (source) => source
     .replace("'@platform/persistence'", "'./TestPersistence.mjs'")
+    .replace("'./LongingContactPersistence'", "'./LongingContactPersistence.mjs'")
     .replace("'../domain/AISchedule'", "'./AISchedule.mjs'")
     .replace("'../domain/CompanionState'", "'./CompanionState.mjs'"),
 );
@@ -90,6 +93,7 @@ const baseSchedule = {
   sourceMessageIds: null,
   sourceExcerpt: null,
   status: 'scheduled',
+  triggerKind: 'scheduled',
   claimedByRunId: null,
   claimedAt: null,
   consumedAt: null,
@@ -185,7 +189,7 @@ fs.writeFileSync(path.join(tmpDir, 'TestAIScheduleApplication.mjs'), `
       summary: input.summary,
       details: input.details, systemCalendar: input.systemCalendar ?? false,
       sourceConversationId: null, sourceMessageIds: null, sourceExcerpt: null,
-      status: 'scheduled', claimedByRunId: null, claimedAt: null,
+      status: 'scheduled', triggerKind: 'scheduled', claimedByRunId: null, claimedAt: null,
       consumedAt: null, completionDisposition: null,
       cancelledAt: null, cancelledReason: null,
       createdAt: '2026-09-09T08:00:00.000Z', updatedAt: 'tok-1',
@@ -198,7 +202,7 @@ fs.writeFileSync(path.join(tmpDir, 'TestAIScheduleApplication.mjs'), `
       remindAt: input.remindAt ?? '2026-09-13T09:00:00.000Z',
       summary: 's', details: 'd', systemCalendar: input.systemCalendar ?? globalThis.__aiScheduleProjectionTruth.get(input.scheduleId)?.systemCalendar ?? false,
       sourceConversationId: null, sourceMessageIds: null, sourceExcerpt: null,
-      status: 'scheduled', claimedByRunId: null, claimedAt: null,
+      status: 'scheduled', triggerKind: 'scheduled', claimedByRunId: null, claimedAt: null,
       consumedAt: null, completionDisposition: null,
       cancelledAt: null, cancelledReason: null,
       createdAt: '2026-09-09T08:00:00.000Z', updatedAt: 'tok-2',
@@ -274,12 +278,15 @@ const ownerModule = await importTypeScriptModule(
 const fakeNativeCalls = [];
 
 // 暂停保留计划；开启只恢复未来投影，错过的机会不补跑。
-let switchState = { desiredEnabled: true, activationStatus: 'enabled', hostAIId: 'host-ai' };
+let switchState = { desiredEnabled: true, activationStatus: 'enabled' };
+let longingEnabled = false;
 const switchTruth = new Map([
   ['future', { ...baseSchedule, scheduleId: 'future' }],
   ['missed', { ...baseSchedule, scheduleId: 'missed', remindAt: '2026-09-08T08:00:00.000Z' }],
 ]);
 const switchNative = new Map();
+const registering = Promise.withResolvers();
+const registration = Promise.withResolvers();
 const switchOwner = new ownerModule.AIScheduleProjectionOwner({
   calendar: noCalendar,
   companionState: {
@@ -287,6 +294,7 @@ const switchOwner = new ownerModule.AIScheduleProjectionOwner({
     update: async (changes) => (switchState = { ...switchState, ...changes }),
   },
   schedules: {
+    getAvailability: async () => ({ scheduled: switchState.desiredEnabled, unanswered: switchState.desiredEnabled || longingEnabled }),
     expireScheduled: async () => {},
     listAllScheduled: async () => [...switchTruth.values()],
     getByScheduleId: async (id) => switchTruth.get(id),
@@ -296,21 +304,40 @@ const switchOwner = new ownerModule.AIScheduleProjectionOwner({
     listAIScheduleTriggerProjections: async () => [...switchNative.values()],
     cancelAIScheduleTrigger: async (id) => { switchNative.delete(id); },
     scheduleAIScheduleTrigger: async (request) => {
+      if (request.scheduleId === 'answered') {
+        registering.resolve();
+        await registration.promise;
+      }
       switchNative.set(request.scheduleId, { ...request, expectedRemindAtEpochMs: request.remindAtEpochMs });
     },
   },
-  getCurrentHostAIId: async () => 'host-ai',
+  listActiveAIIds: async () => db.prepare('SELECT id FROM ai_assistants WHERE deleted_at IS NULL').all().map(row => row.id),
   now: () => new Date('2026-09-09T08:00:00.000Z'),
 });
 await switchOwner.reconcile();
 assert.deepEqual([...switchNative.keys()], ['future']);
-await switchOwner.disableCompanion({ clearHostAI: false, failureCode: null });
+await switchOwner.disableCompanion({ failureCode: null });
 assert.equal(switchTruth.size, 2);
 assert.equal(switchNative.size, 0);
 await switchOwner.reconcile();
 assert.equal(switchNative.size, 0);
-await switchOwner.activateCompanion('host-ai');
+await switchOwner.activateCompanion();
 assert.deepEqual([...switchNative.keys()], ['future']);
+switchTruth.set('answered', { ...baseSchedule, scheduleId: 'answered', triggerKind: 'unanswered' });
+const pendingRegistration = switchOwner.reconcileNow();
+await registering.promise;
+switchTruth.delete('answered');
+const cancellation = switchOwner.cancelFollowUpProjections(['answered']);
+registration.resolve();
+await Promise.all([pendingRegistration, cancellation]);
+assert.deepEqual([...switchNative.keys()], ['future'], '在途登记不能复活已撤销的续轮，独立日程保留');
+switchTruth.set('follow-up', { ...baseSchedule, scheduleId: 'follow-up', triggerKind: 'unanswered' });
+longingEnabled = true;
+await switchOwner.disableCompanion({ failureCode: null });
+assert.deepEqual([...switchNative.keys()], ['follow-up'], '仅思念开启时保留续轮投影，撤销普通日程投影');
+longingEnabled = false;
+await switchOwner.reconcile();
+assert.equal(switchNative.size, 0);
 
 const fakeNative = {
   scheduleAIScheduleTrigger: async (request) => {
@@ -330,6 +357,7 @@ const projectionTruth = new Map();
 globalThis.__aiScheduleProjectionTruth = projectionTruth;
 const projectionRepository = {
   ...repository,
+  getAvailability: async () => ({ scheduled: true, unanswered: false }),
   expireScheduled: async () => {},
   getByScheduleId: async (scheduleId) => projectionTruth.get(scheduleId) ?? null,
 };
@@ -340,7 +368,7 @@ const owner = new ownerModule.AIScheduleProjectionOwner({
   schedules: projectionRepository,
   companionState: { ensureDefault: async () => ({ desiredEnabled: true }) },
   native: { ...fakeNative, setCompanionSchedulingEnabled: async () => {} },
-  getCurrentHostAIId: async () => 'host-ai',
+  listActiveAIIds: async () => db.prepare('SELECT id FROM ai_assistants WHERE deleted_at IS NULL').all().map(row => row.id),
   now: () => new Date('2026-09-09T08:00:00.000Z'),
 });
 const createOutcome = await owner.create({
@@ -363,9 +391,9 @@ assert.equal(fakeNativeCalls.at(-1)[1].projectionToken, 'tok-2');
 await owner.cancel({ scheduleId: 's-1', ownerAIId: 'host-ai' });
 assert.deepEqual(fakeNativeCalls.at(-1), ['cancel', 's-1']);
 
-// reconcile：owner 不再是当前 host → terminalize + cancel native。
+// 主理换届不影响普通 owner；只有 owner 真正离开有效身份池才终结并撤销投影。
 const staleOwnerNative = {
-  scheduleAIScheduleTrigger: async () => { throw new Error('unused'); },
+  scheduleAIScheduleTrigger: async (request) => fakeNativeCalls.push(['schedule', request]),
   cancelAIScheduleTrigger: async (id) => fakeNativeCalls.push(['cancel', id]),
   listAIScheduleTriggerProjections: async () => [{
     scheduleId: 'orphan', ownerAIId: 'old-owner',
@@ -377,15 +405,18 @@ const reconcileOwner = new ownerModule.AIScheduleProjectionOwner({
   schedules: repository,
   companionState: { ensureDefault: async () => ({ desiredEnabled: true }) },
   native: { ...staleOwnerNative, setCompanionSchedulingEnabled: async () => {} },
-  getCurrentHostAIId: async () => 'host-ai',
+  listActiveAIIds: async () => db.prepare('SELECT id FROM ai_assistants WHERE deleted_at IS NULL').all().map(row => row.id),
   now: () => new Date('2026-09-09T08:00:00.000Z'),
 });
-// 在 repository 里种入一条 old-owner 的 scheduled（但 current host 是 host-ai）。
-db.exec("INSERT INTO ai_assistants VALUES ('old-owner'); UPDATE raven_cat_companion_state SET host_ai_id = 'old-owner'");
+db.exec("INSERT INTO ai_assistants (id, deleted_at) VALUES ('old-owner', NULL)");
 await repository.createScheduled(domain.createAISchedule({
   ...baseSchedule, scheduleId: 'orphan', ownerAIId: 'old-owner',
 }), '2026-09-09T08:00:00.000Z');
 db.exec("UPDATE raven_cat_companion_state SET host_ai_id = 'host-ai'");
+await reconcileOwner.reconcile();
+assert.equal((await repository.getByScheduleId('orphan')).status, 'scheduled', '主理变化不取消普通 AI 的日程');
+assert.equal(fakeNativeCalls.some(([kind, id]) => kind === 'cancel' && id === 'orphan'), false);
+db.exec("UPDATE ai_assistants SET deleted_at = '2026-09-09T09:00:00.000Z' WHERE id = 'old-owner'");
 await reconcileOwner.reconcile();
 assert.equal((await repository.getByScheduleId('orphan')).status, 'cancelled');
 assert.equal((await repository.getByScheduleId('orphan')).cancelledReason, 'owner_revoked');
@@ -416,7 +447,7 @@ const overdueOwner = new ownerModule.AIScheduleProjectionOwner({
   schedules: repository,
   companionState: { ensureDefault: async () => ({ desiredEnabled: true }) },
   native: { ...overdueNative, setCompanionSchedulingEnabled: async () => {} },
-  getCurrentHostAIId: async () => 'host-ai',
+  listActiveAIIds: async () => db.prepare('SELECT id FROM ai_assistants WHERE deleted_at IS NULL').all().map(row => row.id),
   now: () => new Date('2026-09-10T00:00:00.000Z'),
 });
 await overdueOwner.reconcile();
@@ -465,7 +496,7 @@ const repairOwner = new ownerModule.AIScheduleProjectionOwner({
   schedules: repairRepository,
   companionState: { ensureDefault: async () => ({ desiredEnabled: true }) },
   native: { ...repairNative, setCompanionSchedulingEnabled: async () => {} },
-  getCurrentHostAIId: async () => 'host-ai',
+  listActiveAIIds: async () => db.prepare('SELECT id FROM ai_assistants WHERE deleted_at IS NULL').all().map(row => row.id),
   now: () => new Date('2026-09-09T08:00:00.000Z'),
 });
 
@@ -523,7 +554,7 @@ const serialOwner = new ownerModule.AIScheduleProjectionOwner({
   schedules: repairRepository,
   companionState: { ensureDefault: async () => ({ desiredEnabled: true }) },
   native: { ...serialNative, setCompanionSchedulingEnabled: async () => {} },
-  getCurrentHostAIId: async () => 'host-ai',
+  listActiveAIIds: async () => db.prepare('SELECT id FROM ai_assistants WHERE deleted_at IS NULL').all().map(row => row.id),
   now: () => new Date('2026-09-09T08:00:00.000Z'),
 });
 const v1Create = serialOwner.create({
@@ -560,7 +591,7 @@ const calendarOwner = new ownerModule.AIScheduleProjectionOwner({
   calendar, schedules: repairRepository,
   companionState: { ensureDefault: async () => ({ desiredEnabled: true }) },
   native: { ...fakeNative, setCompanionSchedulingEnabled: async () => {} },
-  getCurrentHostAIId: async () => 'host-ai',
+  listActiveAIIds: async () => db.prepare('SELECT id FROM ai_assistants WHERE deleted_at IS NULL').all().map(row => row.id),
   now: () => new Date('2026-09-09T08:00:00.000Z'),
 });
 const calendarInput = { scheduleId: 'calendar', ownerAIId: 'host-ai',
@@ -605,10 +636,10 @@ projectionTruth.set('repair-calendar', { ...projectionTruth.get('repair-calendar
 await calendarOwner.reconcile();
 assert.equal(calendarEvents.size, 1, 'AI 已执行不撤销系统事件');
 const pausedCalendarOwner = new ownerModule.AIScheduleProjectionOwner({
-  calendar, schedules: repairRepository,
+  calendar, schedules: { ...repairRepository, getAvailability: async () => ({ scheduled: false, unanswered: false }) },
   companionState: { ensureDefault: async () => ({ desiredEnabled: false }) },
   native: { ...fakeNative, setCompanionSchedulingEnabled: async () => {} },
-  getCurrentHostAIId: async () => 'host-ai',
+  listActiveAIIds: async () => db.prepare('SELECT id FROM ai_assistants WHERE deleted_at IS NULL').all().map(row => row.id),
   now: () => new Date('2026-09-09T08:00:00.000Z'),
 });
 await pausedCalendarOwner.reconcile();
@@ -711,20 +742,12 @@ let runResult = terminal('COMPLETED');
 let runError = null;
 let dispatchAvailable = true;
 let consumeOutcome = { status: 'consumed' };
-let currentHostAIId = 'host-ai';
 const runnerCalls = [];
+const conversationTargets = [];
 let admissionGate = null;
 
 const runnerMocks = {
   '@platform/ai': loadModule('src/platform/ai/errorMapping.ts'),
-  '@features/assistants': {
-    runAsCurrentHostAuthority: async (actorAIId, action) => {
-      runnerCalls.push(['authority', actorAIId]);
-      return actorAIId === currentHostAIId
-        ? { status: 'authorized', value: await action() }
-        : { status: 'not_current_host' };
-    },
-  },
   './AutonomousRunDiagnostic': {
     summarizeAutonomousAgentRun: (result) => ({ terminalCode: result.terminalCode }),
   },
@@ -739,7 +762,10 @@ const runnerMocks = {
       } },
       chat: {
         listAgentActivityEvidence: async () => [],
-        resolveCanonicalConversation: async () => ({ id: 'canonical-session' }),
+        resolveCanonicalConversation: async input => {
+          conversationTargets.push(input);
+          return { id: `canonical-session-${input.aiId}` };
+        },
         runInConversation: async (_sessionId, _runId, _priority, execute, signal) => {
           if (admissionGate) await admissionGate;
           return { status: 'ran', value: await execute({ signal: signal ?? new AbortController().signal }) };
@@ -777,6 +803,10 @@ const runnerMocks = {
       return { ...runResult, runId: input.runId };
     },
   },
+  './AutonomousRunFacts': loadModule('src/features/companion/application/AutonomousRunFacts.ts', {
+    '@features/chat': loadModule('src/features/chat/reply/application/AutonomousReplyContract.ts'),
+  }),
+  './LongingEngine': { refreshLongingAfterSchedule: async aiId => runnerCalls.push(['longing-review', aiId]) },
 };
 const runnerModule = loadModule(
   'src/features/companion/application/RunHeadlessAISchedule.ts',
@@ -788,7 +818,7 @@ const callback = {
   triggerKind: 'ai_schedule',
   source: 'work-manager',
   eventId: 'schedule-x',
-  hostAIId: 'host-ai',
+  ownerAIId: 'host-ai',
   expectedRemindAtEpochMs: Date.parse('2026-09-13T09:00:00.000Z'),
   projectionToken: 'tok',
   createdAtEpochMs: Date.parse('2026-09-13T09:00:05.000Z'),
@@ -829,6 +859,29 @@ assert.deepEqual(runnerCalls.find(([kind]) => kind === 'complete'), [
   'complete', 'generated-run', 'agent_terminal',
 ]);
 
+// 使用实际 Agent 终态分类，尤其要区分工具失败后明确静默、成功查看资料和仅有思考。
+const silence = '[[NO_MESSAGE]]\n这次先不打扰。';
+for (const [code, statuses, finalText, action, counts] of [
+  ['COMPLETED', ['success'], silence, true, false],
+  ['COMPLETED', ['error'], silence, false, false],
+  ['COMPLETED', ['error', 'success'], silence, true, false],
+  ['COMPLETED', [], '', false, true],
+  ['COMPLETED', [], '正常私聊', false, false],
+  ['CANCELLED_BY_USER', [], silence, false, false],
+  ['MODEL_REQUEST_FAILED', [], '', false, false],
+  ['COMPLETED', [], silence, false, true],
+]) {
+  runnerCalls.length = 0;
+  claimOutcomes.push(claimedOutcome);
+  runResult = { ...terminal(code), finalText,
+    steps: [{ stepIndex: 1, toolCalls: statuses.map(status => ({ outcome: { status } })) }] };
+  assert.equal((await runHeadlessAISchedule(callback)).status, 'ran');
+  const consumed = runnerCalls.find(([kind]) => kind === 'consume')[1];
+  assert.equal(consumed.hadAction, action);
+  assert.equal(consumed.countsAsSilence, counts);
+  assert.equal(runnerCalls.filter(([kind]) => kind === 'longing-review').length, 1, '日程收口后重排思念，不要求日程结束未回复周期');
+}
+consumeOutcome = { status: 'consumed' };
 runnerCalls.length = 0;
 claimOutcomes.push(claimedOutcome);
 runResult = { ...terminal('MODEL_REQUEST_FAILED'), error: new Error('Network request failed: Software caused connection abort') };
@@ -857,20 +910,8 @@ const admittedAt = Date.now();
 releaseAdmission();
 assert.equal((await delayed).status, 'ran');
 assert.ok(Date.parse(runnerCalls.find(([kind]) => kind === 'claim')[1].claimedAt) >= admittedAt);
-assert.equal(runnerCalls.find(([kind]) => kind === 'run')[1].sessionId, 'canonical-session');
+assert.equal(runnerCalls.find(([kind]) => kind === 'run')[1].sessionId, 'canonical-session-host-ai');
 admissionGate = null;
-
-// 等待期间被撤销主理身份，不能沿用等待前的授权去领取执行机会。
-runnerCalls.length = 0;
-admissionGate = new Promise(resolve => { releaseAdmission = resolve; });
-const revokedWhileWaiting = runHeadlessAISchedule(callback);
-await new Promise(resolve => setImmediate(resolve));
-currentHostAIId = 'replacement-host';
-releaseAdmission();
-assert.deepEqual(await revokedWhileWaiting, { status: 'ignored', reason: 'not_current_host' });
-assert.equal(runnerCalls.some(([kind]) => kind === 'claim'), false);
-admissionGate = null;
-currentHostAIId = 'host-ai';
 
 // 5/4/6：claim 拒绝（not_due / stale_projection）→ ignored，不启动 run。
 runnerCalls.length = 0;
@@ -901,14 +942,15 @@ assert.equal(v2Ran.status, 'ran', 'v2 callback 必须能成功进入 claim/run')
 assert.equal(runnerCalls.find(([kind]) => kind === 'claim')[1].projectionToken, 'tok-v2');
 assert.equal(runnerCalls.filter(([kind]) => kind === 'run').length, 1);
 
-// 8：not_current_host → ignored，不 run / 不 claim。
+// 普通 AI 的回调进入自己的 canonical 会话，不再读取当前主理身份。
 runnerCalls.length = 0;
-currentHostAIId = 'other-ai';
-const wrongHost = await runHeadlessAISchedule(callback);
-assert.deepEqual(wrongHost, { status: 'ignored', reason: 'not_current_host' });
-assert.equal(runnerCalls.some(([kind]) => kind === 'claim'), false);
-assert.equal(runnerCalls.some(([kind]) => kind === 'run'), false);
-currentHostAIId = 'host-ai';
+claimOutcomes.push(claimedOutcome);
+const ordinaryCallback = { ...callback, ownerAIId: 'ordinary-ai' };
+const ordinaryRan = await runHeadlessAISchedule(ordinaryCallback);
+assert.equal(ordinaryRan.status, 'ran');
+assert.equal(conversationTargets.at(-1).aiId, 'ordinary-ai');
+assert.equal(runnerCalls.find(([kind]) => kind === 'claim')[1].ownerAIId, 'ordinary-ai');
+assert.equal(runnerCalls.find(([kind]) => kind === 'run')[1].sessionId, 'canonical-session-ordinary-ai');
 
 // 12：run 抛错，仍必须 consume。
 runnerCalls.length = 0;
@@ -916,6 +958,7 @@ claimOutcomes.push(claimedOutcome);
 runError = new Error('model failed');
 await assert.rejects(runHeadlessAISchedule(callback), /model failed/);
 assert.equal(runnerCalls.filter(([kind]) => kind === 'consume').length, 1);
+assert.equal(runnerCalls.at(-1)[0], 'longing-review', '日程异常也在交还会话后恢复思念复核');
 assert.equal(runnerCalls.find(([kind]) => kind === 'consume')[1].failureCode, 'execution_failed');
 assert.deepEqual(runnerCalls.find(([kind]) => kind === 'complete'), [
   'complete', 'generated-run', 'interrupted',
@@ -938,14 +981,14 @@ assert.equal(runnerCalls.filter(([kind]) => kind === 'consume').length, 1);
 consumeOutcome = { status: 'consumed' };
 
 // ---------------------------------------------------------------------------
-// Part D：Headless router 按 triggerKind 区分 Self Wake / AI Schedule，且
-// completion/delivery dedupe identity 使用 deliveryEventId（scheduleId@token）。
+// Part D：日程回执用 deliveryEventId（scheduleId@token）区分投递版本。
 // ---------------------------------------------------------------------------
 const cancellationRegistryModule = loadModule(
   'src/features/companion/application/CompanionExecutionCancellation.ts',
   {},
 );
 const routerMocks = {
+  './LongingEngine': {},
   './CompanionExecutionCancellation': cancellationRegistryModule,
   './CompanionRuntimeDependencies': {
     getCompanionRuntimeDependencies: () => ({
@@ -958,7 +1001,7 @@ const routerMocks = {
     }),
   },
   './RunHeadlessAISchedule': {
-    runHeadlessAISchedule: async () => ({ status: 'ignored', reason: 'not_current_host' }),
+    runHeadlessAISchedule: async () => ({ status: 'ignored', reason: 'expired_or_merged' }),
   },
 };
 const routerModule = loadModule(
@@ -966,14 +1009,15 @@ const routerModule = loadModule(
   routerMocks,
 );
 runnerCalls.length = 0;
-await routerModule.runCompanionWake(callback);
+await routerModule.runCompanionWake(callback, new AbortController().signal, Infinity);
 assert.deepEqual(runnerCalls.at(-1), ['completion', {
-  deliveryEventId: 'schedule-x@tok', succeeded: true, error: 'ai_schedule_ignored:not_current_host',
+  deliveryEventId: 'schedule-x@tok', succeeded: true, error: 'ai_schedule_ignored:expired_or_merged',
 }], 'AI Schedule completion 必须用 deliveryEventId，避免 stale v1 毒死 v2');
 
 const throwRouter = loadModule(
   'src/features/companion/application/ExecuteCompanionWake.ts',
   {
+    './LongingEngine': {},
     './CompanionExecutionCancellation': cancellationRegistryModule,
     './CompanionRuntimeDependencies': {
       getCompanionRuntimeDependencies: () => ({
@@ -992,7 +1036,7 @@ const throwRouter = loadModule(
 );
 runnerCalls.length = 0;
 await assert.rejects(
-  throwRouter.runCompanionWake(callback),
+  throwRouter.runCompanionWake(callback, new AbortController().signal, Infinity),
   /boom/,
 );
 assert.equal(runnerCalls.filter(([kind]) => kind === 'completion').length, 1);

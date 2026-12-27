@@ -319,6 +319,8 @@ const builtInTools = [
   { module: '@features/phoneTools', symbol: 'XiaohongshuPublishPreparedNoteTool', name: 'xiaohongshu_publish_prepared_note', owner: 'phoneTools', ...EXTERNAL_SIDE_EFFECT },
   { module: '@features/screenCapture', symbol: 'ReadScreenAccessibilityTool', name: 'read_screen_accessibility', owner: 'screenCapture', ...PRIVATE_READ },
   { module: '@features/screenCapture', symbol: 'ReadScreenOcrTool', name: 'read_screen_ocr', owner: 'screenCapture', ...PRIVATE_READ },
+  { module: '@features/companion', symbol: 'ManageLongingTool', name: 'manage_longing', owner: 'companion', ...REVERSIBLE_WRITE },
+  { module: '@features/companion', symbol: 'StopFollowUpTool', name: 'stop_follow_up', owner: 'companion', ...REVERSIBLE_WRITE },
   { module: '@features/companion', symbol: 'CreateAIScheduleTool', name: 'create_ai_schedule', owner: 'companion', ...REVERSIBLE_ACTION },
   { module: '@features/companion', symbol: 'ListAISchedulesTool', name: 'list_ai_schedules', owner: 'companion', ...PRIVATE_READ },
   { module: '@features/companion', symbol: 'GetAIScheduleTool', name: 'get_ai_schedule', owner: 'companion', ...PRIVATE_READ },
@@ -382,6 +384,10 @@ function createAgentNativeBuiltInTool(name) {
 const featureMocks = Object.fromEntries(
   [...new Set(builtInTools.map((tool) => tool.module))].map((module) => [module, {}])
 );
+let longingEnabled = true;
+let followUpAvailable = true;
+featureMocks['@features/companion'].getLongingSettings = async id => ({ enabled: longingEnabled && id !== 'paused-assistant' });
+featureMocks['@features/companion'].isFollowUpAvailable = async id => followUpAvailable && id !== 'paused-assistant';
 featureMocks['@platform/ai'] = loadTypeScriptModule('src/platform/ai/officialToolsEndpoint.ts', {});
 featureMocks['@shared/aiTools'] = loadTypeScriptModule('src/shared/aiTools/ToolCompletionIntent.ts');
 for (const tool of builtInTools) {
@@ -544,6 +550,16 @@ const {
   },
 );
 const allToolNames = builtInTools.map((tool) => tool.name);
+assert.ok((await resolveAllowedToolNames('ordinary')).includes('manage_longing'));
+assert.ok(!(await resolveAllowedToolNames('paused-assistant')).includes('manage_longing'));
+longingEnabled = false;
+assert.ok(!(await resolveAllowedToolNames('ordinary')).includes('manage_longing'));
+longingEnabled = true;
+assert.ok((await resolveAllowedToolNames('ordinary')).includes('stop_follow_up'));
+assert.ok(!(await resolveAllowedToolNames('paused-assistant')).includes('stop_follow_up'));
+followUpAvailable = false;
+assert.ok(!(await resolveAllowedToolNames('ordinary')).includes('stop_follow_up'));
+followUpAvailable = true;
 
 // 总开关、单项偏好与拆包/星标经过生产授权链验证，不能靠 UI 隐藏工具。
 const appPackageRegistry = loadTypeScriptModule('src/host/composition/agent/createAgentToolRegistry.ts', {
@@ -565,12 +581,12 @@ async function appPackageExposure(directToolNames = allAppNames) {
   });
   const exposure = exposeAppPackages({ registry, allowedToolNames,
     bindings: appPackageRegistry.getToolPackageRuntimeBindings(registry),
-    openPackageIds: appPackages.map(entry => entry.id), directToolNames,
+    directToolNames,
   });
   return { registry, exposure, allowedToolNames };
 }
 let appState = await appPackageExposure();
-assert.ok(allAppNames.every(name => !appState.allowedToolNames.includes(name)), '默认关闭时特批和已展开包都不得提供应用工具');
+assert.ok(allAppNames.every(name => !appState.allowedToolNames.includes(name)), '默认关闭时特批和拆包都不得提供应用工具');
 assert.doesNotMatch(appState.exposure.instructions().catalog, /xiaohongshu|netease_|小红书|网易云音乐包/u);
 assert.ok(allAppNames.every(name => !appState.exposure.visibleToolNames().includes(name)));
 assert.ok(!appState.registry.get('open_tool_package').descriptor.inputSchema.properties.package_id.enum.includes('xiaohongshu'));
@@ -578,25 +594,34 @@ appState = await appPackageExposure([]);
 assert.doesNotMatch(appState.exposure.instructions().catalog, /xiaohongshu|netease_|小红书|网易云音乐包/u);
 appToolPackages.xiaohongshu = true;
 appState = await appPackageExposure();
-assert.ok(appPackages[0].tools.every(({ toolName }) => appState.exposure.visibleToolNames().includes(toolName)), '开启后沿用单项授权与星标');
+assert.ok(appPackages[0].tools.every(({ toolName }) => appState.exposure.visibleToolNames().includes(toolName)), '开启后星标沿用单项授权直接暴露');
 assert.ok(appPackages[1].tools.every(({ toolName }) => !appState.allowedToolNames.includes(toolName)), '各应用包开关互不影响');
+appState = await appPackageExposure([]);
+assert.deepEqual(appState.exposure.visibleToolNames(), [], '未星标时开启总开关仍需本轮拆包');
+await appState.registry.get('open_tool_package').execute({ package_id: 'xiaohongshu' });
+assert.ok(appPackages[0].tools.every(({ toolName }) => appState.exposure.visibleToolNames().includes(toolName)), '拆包后只暴露已授权工具');
 appToolPackages.neteaseMusic = true;
-appState = await appPackageExposure();
-assert.ok(allAppNames.every(name => appState.exposure.visibleToolNames().includes(name)));
+appState = await appPackageExposure([]);
+assert.deepEqual(appState.exposure.visibleToolNames(), [], '新运行默认收起');
+await appState.registry.get('open_tool_package').execute({ package_id: 'xiaohongshu' });
+await appState.registry.get('open_tool_package').execute({ package_id: 'neteaseMusic' });
+assert.ok(allAppNames.every(name => appState.exposure.visibleToolNames().includes(name)), '本轮可累计展开多个工具包');
 const nonHostNames = appPackageRegistry.getRuntimeAllowedToolNamesForAI({ enableTools: true, isHostAI: false,
   triggerSource: 'chat', allowedToolNames: appState.allowedToolNames });
 assert.ok(allAppNames.every(name => !nonHostNames.includes(name)), '全局总开关开启仍只供主理 AI 使用');
 defaultToolPermissions.xiaohongshu_add_topic = false;
-appState = await appPackageExposure();
+appState = await appPackageExposure([]);
 assert.ok(!appState.allowedToolNames.includes('xiaohongshu_add_topic'), '总开关开启不能越过单项关闭');
+await appState.registry.get('open_tool_package').execute({ package_id: 'xiaohongshu' });
+assert.ok(!appState.exposure.visibleToolNames().includes('xiaohongshu_add_topic'), '拆包不能越过单项关闭');
 delete defaultToolPermissions.xiaohongshu_add_topic;
 appToolPackages.xiaohongshu = false;
 appState = await appPackageExposure();
-assert.ok(appPackages[0].tools.every(({ toolName }) => !appState.exposure.visibleToolNames().includes(toolName)), '关闭后已展开与特批偏好不能恢复 schema');
+assert.ok(appPackages[0].tools.every(({ toolName }) => !appState.exposure.visibleToolNames().includes(toolName)), '关闭后拆包与特批偏好不能恢复 schema');
 assert.doesNotMatch(appState.exposure.instructions().catalog, /xiaohongshu|小红书/u);
 appState = await appPackageExposure([]);
 assert.doesNotMatch(appState.exposure.instructions().catalog, /xiaohongshu|小红书/u);
-assert.match(appState.exposure.instructions().catalog, /netease_search_songs/u);
+assert.match(appState.exposure.instructions().catalog, /网易云音乐/u);
 delete appToolPackages.xiaohongshu;
 delete appToolPackages.neteaseMusic;
 
@@ -607,6 +632,18 @@ const availableNames = (config) => getRuntimeAllowedToolNamesForAI({
 });
 
 const regularChatNames = availableNames({ triggerSource: 'chat' });
+const mailNames = availableNames({ triggerSource: 'mail', memoryParticipation: 'read_only' });
+for (const name of ['web_search', 'searchProtocols', 'send_in_app_mail', 'view_image', 'generate_image']) {
+  assert.ok(mailNames.includes(name), `邮件可使用已授权且支持该场景的工具：${name}`);
+}
+for (const name of ['send_image', 'send_voice_message', 'reply_to_message', 'requestVideoCall',
+  'search_chat_messages', 'remember_memory', 'set_private_chat_block', 'read_clipboard']) {
+  assert.ok(!mailNames.includes(name), `邮箱回合须遵守交付、历史与身份边界：${name}`);
+}
+assert.deepEqual(availableNames({ triggerSource: 'mail', allowedToolNames: ['send_in_app_mail'] }), ['send_in_app_mail']);
+assert.deepEqual(availableNames({ triggerSource: 'mail', enableTools: false }), []);
+assert.deepEqual(availableNames({ triggerSource: 'mail', assistantBlockedUser: true,
+  allowedToolNames: ['set_private_chat_block'] }), ['set_private_chat_block']);
 const callNames = availableNames({ triggerSource: 'call', memoryParticipation: 'read_write' });
 for (const name of ['lookAtUser', 'web_search', 'recall_memory', 'searchProtocols']) {
   assert.ok(callNames.includes(name), `通话保留已授权的业务工具：${name}`);
@@ -618,7 +655,7 @@ for (const name of settingsNames) {
   const entry = builtInTools.find(entry => entry.name === name);
   assert.equal(regularChatNames.includes(name), !entry.hostOnly, `设置工具遵守当前主理身份：${name}`);
 }
-for (const triggerSource of ['call', 'ledger', 'internal_feature', 'raven_cat_wake']) {
+for (const triggerSource of ['call', 'ledger', 'internal_feature', 'raven_cat_ai_schedule']) {
   assert.ok(availableNames({ triggerSource }).includes('set_ai_name'), '设置独立提交，不依赖 Chat 消息 intent');
   assert.ok(!availableNames({ triggerSource }).includes('set_user_avatar'), '其他宿主同样遵守主理边界');
 }
@@ -629,7 +666,7 @@ const { registerToolPackagesForHostRun } = loadTypeScriptModule('src/host/compos
 const mailRegistry = createAgentToolRegistry({ createLegacyContext: () => legacyContext });
 const mailToolNames = ['search_in_app_mail', 'read_in_app_mail', 'send_in_app_mail'];
 const mailExposure = registerToolPackagesForHostRun({ registry: mailRegistry,
-  allowedToolNames: mailToolNames, bindings: getToolPackageRuntimeBindings(mailRegistry), openPackageIds: [],
+  allowedToolNames: mailToolNames, bindings: getToolPackageRuntimeBindings(mailRegistry),
 });
 assert.deepEqual(mailExposure.visibleToolNames(), []);
 await mailRegistry.get('open_tool_package').execute({ package_id: 'mail' }, executionContext);
@@ -637,7 +674,7 @@ assert.deepEqual(new Set(mailExposure.visibleToolNames()), new Set(mailToolNames
 const chatRegistry = createAgentToolRegistry({ createLegacyContext: () => legacyContext });
 const chatToolNames = ['reply_to_message', 'send_voice_message', 'set_private_chat_block'];
 const chatExposure = registerToolPackagesForHostRun({ registry: chatRegistry,
-  allowedToolNames: chatToolNames, bindings: getToolPackageRuntimeBindings(chatRegistry), openPackageIds: [],
+  allowedToolNames: chatToolNames, bindings: getToolPackageRuntimeBindings(chatRegistry),
 });
 assert.match(chatExposure.instructions().catalog, /解除.*拉黑/, '收起聊天包也应说明 AI 可以解除拉黑');
 assert.deepEqual(chatExposure.visibleToolNames(), []);
@@ -648,13 +685,13 @@ const imageToolNames = ['download_image', 'generate_image', 'query_downloaded_im
   'rename_own_image', 'delete_own_image', 'view_image', 'send_image'];
 const imageExposure = registerToolPackagesForHostRun({ registry: imageRegistry,
   allowedToolNames: imageToolNames,
-  bindings: getToolPackageRuntimeBindings(imageRegistry), openPackageIds: [],
+  bindings: getToolPackageRuntimeBindings(imageRegistry),
 });
 assert.deepEqual(imageExposure.visibleToolNames(), []);
 await imageRegistry.get('open_tool_package').execute({ package_id: 'media' }, executionContext);
 assert.deepEqual(new Set(imageExposure.visibleToolNames()), new Set(imageToolNames),
   '展开图片包后可使用已授权的查询、维护和发送工具');
-for (const scenario of [{ triggerSource: 'chat' }, { triggerSource: 'group_chat' }, { triggerSource: 'raven_cat_wake', capabilities: ['raven_cat.autonomous'] }]) {
+for (const scenario of [{ triggerSource: 'chat' }, { triggerSource: 'group_chat' }, { triggerSource: 'raven_cat_ai_schedule', capabilities: ['raven_cat.autonomous'] }]) {
   assert.deepEqual(availableNames({ ...scenario, allowedToolNames: ['generate_image'] }), ['generate_image']);
   assert.deepEqual(availableNames({ ...scenario, allowedToolNames: ['query_generated_images'] }), ['query_generated_images']);
   for (const name of ['rename_own_image', 'delete_own_image']) {
@@ -666,18 +703,32 @@ assert.equal(availableNames({ triggerSource: 'call', allowedToolNames: ['generat
 assert.equal(availableNames({ triggerSource: 'call', allowedToolNames: ['query_generated_images'] }).length, 0);
 const cooldownRegistry = createAgentToolRegistry({ createLegacyContext: () => legacyContext });
 const cooldownExposure = registerToolPackagesForHostRun({ registry: cooldownRegistry,
-  allowedToolNames: ['release_host_cooldown'], bindings: getToolPackageRuntimeBindings(cooldownRegistry),
-  openPackageIds: [], directToolNames: [],
+  allowedToolNames: ['release_host_cooldown'], bindings: getToolPackageRuntimeBindings(cooldownRegistry), directToolNames: [],
 });
 assert.equal(cooldownExposure.visibleToolNames().length, 0, '冷静期工具沿用正常拆包');
-assert.match(cooldownExposure.instructions().catalog, /release_host_cooldown/);
+assert.match(cooldownExposure.instructions().catalog, /解除冷静期/);
 await cooldownRegistry.get('open_tool_package').execute({ package_id: 'assistants' }, executionContext);
 assert.deepEqual(cooldownExposure.visibleToolNames(), ['release_host_cooldown'], '展开 AI 管理不能恢复其他主理工具');
 assert.ok(!availableNames({ triggerSource: 'chat', isHostAI: true }).includes('release_host_cooldown'), '正常主理任期不暴露解除工具');
 assert.ok(!regularChatNames.includes('release_host_cooldown'), '普通 AI 不暴露解除工具');
+const listeningRegistry = createAgentToolRegistry({ createLegacyContext: () => legacyContext });
+const listeningBindings = getToolPackageRuntimeBindings(listeningRegistry);
+assert.deepEqual(listeningBindings.filter(({ packageId }) => packageId === 'togetherListening').map(({ tool }) => tool.descriptor.name), [
+  'invite_listening_together', 'respond_to_listening_invitation', 'leave_listening_together',
+]);
+const listeningExposure = registerToolPackagesForHostRun({
+  registry: listeningRegistry, bindings: listeningBindings,
+  allowedToolNames: ['invite_listening_together', 'respond_to_listening_invitation'],
+  directToolNames: ['respond_to_listening_invitation'],
+});
+const listeningCatalog = listeningExposure.instructions().catalog;
+assert.match(listeningCatalog, /togetherListening：一起听、发起邀请/u);
+assert.doesNotMatch(listeningCatalog, /接受或拒绝邀请|退出一起听/u, '用途目录只提示当次仍需拆包的已授权动作');
+await listeningRegistry.get('open_tool_package').execute({ package_id: 'togetherListening' }, executionContext);
+assert.deepEqual(new Set(listeningExposure.visibleToolNames()), new Set(['invite_listening_together', 'respond_to_listening_invitation']));
+
 const settingsExposure = registerToolPackagesForHostRun({ registry: settingsRegistry,
-  allowedToolNames: regularChatNames.filter(name => settingsNames.includes(name)), bindings: settingsBindings,
-  openPackageIds: [], directToolNames: ['set_ai_name'],
+  allowedToolNames: regularChatNames.filter(name => settingsNames.includes(name)), bindings: settingsBindings, directToolNames: ['set_ai_name'],
 });
 assert.ok(settingsExposure.visibleToolNames().includes('set_ai_name'), '设置工具支持既有星标特批');
 assert.ok(!settingsExposure.visibleToolNames().includes('set_user_avatar'), '拆包与特批不能扩大普通 AI 权限');
@@ -708,10 +759,16 @@ assert.ok(regularChatNames.includes('select_sticker'), '普通单聊必须暴露
 assert.ok(regularChatNames.includes('send_voice_message'), '普通单聊必须暴露语音消息工具');
 assert.ok(regularChatNames.includes('reply_to_message'), '普通单聊可引用回复');
 assert.ok(regularChatNames.includes('send_image'), '普通单聊必须暴露图片消息工具');
-const autonomousNames = availableNames({ triggerSource: 'raven_cat_wake', capabilities: ['raven_cat.autonomous'] });
+const autonomousNames = availableNames({ triggerSource: 'raven_cat_ai_schedule', capabilities: ['raven_cat.autonomous'] });
 assert.ok(autonomousNames.includes('send_voice_message'), '自主执行已接入同事务媒体存档，必须使用正常授权的语音工具');
 assert.ok(autonomousNames.includes('select_sticker'), '自主执行必须使用正常授权的贴纸工具');
 assert.ok(autonomousNames.includes('send_image'), '自主执行必须使用正常授权的图片消息工具');
+assert.ok(autonomousNames.includes('stop_follow_up'), '自主执行必须暴露已授权的停止跟进工具');
+assert.ok(availableNames({ triggerSource: 'raven_cat_longing', capabilities: ['raven_cat.autonomous'] }).includes('stop_follow_up'), '思念自主唤醒同样暴露停止跟进工具');
+assert.ok(!regularChatNames.includes('stop_follow_up'), '普通单聊不暴露停止跟进工具');
+assert.ok(!availableNames({ triggerSource: 'group_chat', memoryParticipation: 'read_write' }).includes('stop_follow_up'), '群聊不暴露停止跟进工具');
+assert.ok(!availableNames({ triggerSource: 'call' }).includes('stop_follow_up'), '通话不暴露停止跟进工具');
+assert.ok(!availableNames({ triggerSource: 'mail' }).includes('stop_follow_up'), '邮件不暴露停止跟进工具');
 const groupNames=availableNames({triggerSource:'group_chat',memoryParticipation:'read_write'});
 assert.ok(groupNames.includes('send_image'), '群聊必须提供已授权的图片消息工具');
 assert.ok(!availableNames({ triggerSource: 'chat', allowedToolNames: [] }).includes('send_image'), '图片发送不能绕过工具授权');
@@ -722,7 +779,7 @@ assert.ok(!groupNames.includes('requestVideoCall'),'群聊不能发起视频通�
 assert.ok(!groupNames.includes('get_current_location'),'群聊不绕过主理身份');
 assert.ok(availableNames({triggerSource:'group_chat',isHostAI:true,memoryParticipation:'read_write'}).includes('get_current_location'));
 assert.deepEqual(availableNames({triggerSource:'group_chat',allowedToolNames:[]}),[],'群聊不绕过原授权');
-for (const triggerSource of ['call', 'ledger', 'internal_feature', 'raven_cat_wake']) {
+for (const triggerSource of ['call', 'ledger', 'internal_feature', 'raven_cat_ai_schedule']) {
   const names = availableNames({ triggerSource });
   assert.ok(!names.includes('search_stickers'), `${triggerSource} 不得暴露 Sticker 搜索工具`);
   assert.ok(!names.includes('select_sticker'), `${triggerSource} 不得暴露 Sticker 选择工具`);
@@ -740,7 +797,6 @@ for (const forbiddenName of [
   'get_foreground_app',
   'read_screen_accessibility',
   'read_screen_ocr',
-  'create_ai_schedule',
   'lookAtUser',
   'recall_memory',
   'update_memory',
@@ -898,20 +954,27 @@ assert.deepEqual(
     triggerSource: 'chat',
     allowedToolNames: ['create_ai_schedule'],
   }),
-  [],
-  '普通 AI 即使 allowlist 包含 create_ai_schedule 也不得获得授权',
+  ['create_ai_schedule'],
+  '普通 AI 也可通过单项授权获得 create_ai_schedule',
 );
-assert.deepEqual(
-  getRuntimeAllowedToolNamesForAI({
-    enableTools: true,
-    isHostAI: true,
-    triggerSource: 'raven_cat_wake',
-    allowedToolNames: ['getProtocols'],
-  }),
-  ['getProtocols'],
-  'autonomous Self Wake 必须能通过普通 Registry 与 allowlist 获得 Host Tool 授权',
-);
+for (const isHostAI of [true, false]) {
+  assert.deepEqual(
+    getRuntimeAllowedToolNamesForAI({
+      enableTools: true,
+      isHostAI,
+      triggerSource: 'raven_cat_ai_schedule',
+      allowedToolNames: ['getProtocols', 'search_installed_apps'],
+    }),
+    isHostAI ? ['getProtocols', 'search_installed_apps'] : ['getProtocols'],
+    '日程唤醒沿用当前 AI 的权限，只有主理 AI 能获得查询已安装应用的工具',
+  );
+}
 const descriptors = getToolPermissionDescriptors();
+assert.deepEqual(
+  descriptors.map(({ name, packageId }) => ({ name, packageId })),
+  getToolPackageRuntimeBindings(productionRegistry).map(({ packageId, tool }) => ({ name: tool.descriptor.name, packageId })),
+  '权限编辑器的工具包归属必须与模型拆包一致',
+);
 assert.deepEqual(
   descriptors.map(({ name, owner, defaultEnabled, callOnly, memoryParticipation }) => ({
     name,

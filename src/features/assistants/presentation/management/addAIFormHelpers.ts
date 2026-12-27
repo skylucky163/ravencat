@@ -13,7 +13,7 @@ export function getAddAIFormError({ name, apiBaseUrl, apiKey, selectedModel }: {
   if (!name.trim()) return '请填写 AI 名称。';
   if (!apiBaseUrl.trim()) return '请填写 API 地址。';
   if (!apiKey.trim()) return '请填写 API Key。';
-  if (!selectedModel) return '请选择模型。';
+  if (!selectedModel.trim()) return '请填写或选择模型。';
   return null;
 }
 
@@ -22,7 +22,7 @@ export function getCurrentAddAIStep({ apiBaseUrl, apiKey, selectedModel }: { api
     return 1;
   }
 
-  if (!selectedModel) {
+  if (!selectedModel.trim()) {
     return 2;
   }
 
@@ -51,7 +51,7 @@ export function buildNewAI({
     agentId: `agent_${id}`,
     name: name.trim(),
     avatar: null,
-    model: selectedModel,
+    model: selectedModel.trim(),
     apiKey: apiKey.trim(),
     apiBaseUrl: apiBaseUrl.trim(),
     systemPrompt: systemPrompt.trim() || null,

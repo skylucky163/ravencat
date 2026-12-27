@@ -89,7 +89,30 @@ export type MomentSocialDeliveryEventType =
   | 'moment_published'
   | 'comment_on_your_moment'
   | 'like_on_your_moment'
-  | 'reply_to_your_comment';
+  | 'reply_to_your_comment'
+  | 'mentioned_in_comment';
+
+export interface UserMomentNotice {
+  seq: number;
+  eventType: Exclude<MomentSocialDeliveryEventType, 'mentioned_in_comment'>;
+  actorId: string;
+  nameSnapshot: string;
+  momentId: string;
+  commentId: string | null;
+  content: string | null;
+  quote: string;
+  createdAt: string;
+}
+
+export const MENTION_TIMEOUT_MS = 9 * 60 * 1000;
+
+export interface MomentMention {
+  deliveryId: string;
+  attempt: number;
+  agentId: string;
+  momentId: string;
+  commentId: string | null;
+}
 
 /** Moments 自有的社交投递事实；deliverySeq 只用于严格单调的读取 cutoff。 */
 export interface MomentSocialDelivery {
@@ -141,12 +164,15 @@ export interface CreateMomentInput {
   /** 已经 canonical 的显示地点；调用方负责归一化，仓储不再猜默认值。 */
   locationLabel: string | null;
   audience: MomentAudience;
+  mentionAgentIds?: readonly string[];
   /** 发布瞬间的可见 AI 快照；Repository 只负责在同一事务中 fanout。 */
   deliveryRecipientAgentIds: readonly string[];
   media?: readonly CreateMomentMediaReferenceInput[];
 }
 
 export interface InsertMomentCommentInput {
+  mentionAgentIds?: readonly string[];
+  responseTo?: MomentMention;
   id: string;
   momentId: string;
   authorType: MomentActorType;
@@ -308,6 +334,8 @@ export interface IMomentRepository {
     actorId: string
   ): Promise<boolean>;
 
+  claimMention(deliveryId: string, attempt: number): Promise<MomentMention | null>;
+  failMention(deliveryId: string, attempt: number): Promise<void>;
   listUnreadSocialDeliveries(
     recipientAgentId: string,
     options?: { limit?: number }

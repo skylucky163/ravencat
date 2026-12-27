@@ -172,7 +172,6 @@ const flowRuntimeModules = new Map([
   }],
   ['./ChatAgentModelGateway', {
     ChatAgentModelGateway: class {
-      hasObservedModelOutput() { return false; }
       requireModelRequestError() { return new Error('unexpected model failure'); }
       takeCompletedTurn() { throw new Error('unexpected completed model turn'); }
     },
@@ -261,9 +260,21 @@ const hostEvents = {
   emitChatRegenerationChanged() {}, emitChatTypingStatusChanged() {},
   emitChatMessagesReloadRequested() {}, emitChatTurnExecutionChanged() {},
 };
+const { buildAssistantReplyModelConfig } = loadTypeScriptModule(
+  'src/features/chat/reply/application/ChatReplyRuntime.ts',
+  name => ({
+    '@platform/ai': { resolveThinkingDisabled: () => undefined },
+    '@shared/prompt': { DEFAULT_PRIVATE_CONTEXT_PRIMARY_LIMIT: 20 },
+    './ChatReplyRuntimeDependencies': { getChatReplyRuntimeDependencies: () => ({}) },
+    './ChatReplyErrors': { saveErrorMessage() {} },
+    './ChatReplyMetadata': { deriveRuntimeCapabilities: () => [] },
+    './ReplyPolicy': { canUseToolsInRuntimeContext: () => false },
+  })[name],
+);
 const { getConversationTurnCoordinator } = loadTypeScriptModule('src/host/runtime/ConversationTurnCoordinator.ts', name => ({
   '@features/chat/composition': {
     ...hostEvents,
+    buildAssistantReplyModelConfig,
     conversationTurnRepository: { claimIfIdle: async sessionId => ({ sessionId, runId: 'preference-run', kind: 'user_reply' }) },
     sessionRepository: { getSession: async () => ({ aiAssistantId: currentAssistant.id }) },
     executeUserReplyTurn: params => {

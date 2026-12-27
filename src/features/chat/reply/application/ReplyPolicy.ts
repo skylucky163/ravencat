@@ -37,6 +37,16 @@ export function canUseToolsInRuntimeContext(
   );
 }
 
+/**
+ * 角色模型传输偏好本身，不含场景执行限制。
+ * 角色 streamingReply 三态已在配置装配中与主题默认合并为 enableStreamingReply。
+ */
+export function resolveRoleModelTransport(
+  aiConfig: Pick<AIReplyConfig, 'enableStreamingReply'>,
+): ModelTransportMode {
+  return aiConfig.enableStreamingReply ? 'stream' : 'complete';
+}
+
 export function shouldUseStreamingReply(
   aiConfig: AIReplyConfig,
   runtimeContext: AIReplyRuntimeContext
@@ -51,7 +61,6 @@ export function shouldUseStreamingReply(
     requestedStreaming &&
     !runtimeContext.allowSilentReply &&
     runtimeContext.inputSource !== 'application' &&
-    (triggerSource === 'chat' || triggerSource === 'mail') &&
-    !runtimeContext.groupChat
+    (triggerSource === 'chat' || triggerSource === 'mail' || triggerSource === 'group_chat')
   );
 }

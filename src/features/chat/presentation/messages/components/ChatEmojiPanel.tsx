@@ -4,16 +4,14 @@ import { showAppDialog } from '@shared/ui';
 import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, FlatList, Image, ScrollView, Text, TouchableOpacity, View, type ListRenderItemInfo } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import * as FileSystem from 'expo-file-system/legacy';
 import { Ionicons } from '@expo/vector-icons';
 
 import {
-  completeStickerAnnotationManually,
   createStickerGroup,
   deleteStickerFromLibrary,
   deleteStickerGroup,
   editStickerMetadata,
-  importSticker,
+  importPickedStickers,
   listStickerGroups,
   listStickers,
   moveStickerToGroup,
@@ -30,7 +28,6 @@ import {
   type StickerListMode,
 } from '@features/stickers';
 import type { StickerMessageSnapshot } from '@features/chat/messages/domain';
-import { inspectImageAnimation } from '@platform/device';
 import { useTheme, useThemedStyles } from '@shared/theme';
 import {
   createChatEmojiPanelStyles,
@@ -69,44 +66,6 @@ interface ChatEmojiPanelProps {
   onStickerPress?: (sticker: StickerMessageSnapshot) => void;
 }
 
-function inferFileName(uri: string): string {
-  const cleanUri = String(uri || '').split('?')[0].split('#')[0];
-  return cleanUri.split('/').pop()?.trim() || `sticker_${Date.now()}.jpg`;
-}
-
-function inferMimeType(fileName: string, mimeType?: string | null): string {
-  const normalizedMimeType = mimeType?.trim().toLowerCase();
-  if (normalizedMimeType) {
-    return normalizedMimeType;
-  }
-  switch (fileName.split('.').pop()?.toLowerCase()) {
-    case 'gif':
-      return 'image/gif';
-    case 'webp':
-      return 'image/webp';
-    case 'apng':
-      return 'image/apng';
-    case 'png':
-      return 'image/png';
-    default:
-      return 'image/jpeg';
-  }
-}
-
-async function resolveStickerFileSize(
-  uri: string,
-  providedSize?: number | null,
-): Promise<number> {
-  if (providedSize !== null && providedSize !== undefined) {
-    return providedSize;
-  }
-  const info = await FileSystem.getInfoAsync(uri);
-  if (!info.exists || info.size === undefined) {
-    throw new Error('无法读取表情包文件大小');
-  }
-  return info.size;
-}
-
 /** 发送时复制 Sticker 字段，历史消息不跟随收藏库后续编辑。 */
 function toStickerMessageSnapshot(sticker: Sticker): StickerMessageSnapshot {
   return {
@@ -128,7 +87,7 @@ function StickerGridItem({
   sticker,
   annotationStatus,
   vectorStatus,
-  automaticRecognitionEnabled,
+  recognitionEnabled,
   manuallyRequested,
   selectionMode,
   selected,
@@ -139,7 +98,7 @@ function StickerGridItem({
   sticker: Sticker;
   annotationStatus: Sticker['annotationStatus'];
   vectorStatus?: StickerVectorStatus;
-  automaticRecognitionEnabled: boolean | null;
+  recognitionEnabled: boolean | null;
   manuallyRequested: boolean;
   selectionMode: boolean;
   selected: boolean;
@@ -202,7 +161,7 @@ function StickerGridItem({
       <Text style={styles.gridName} numberOfLines={1}>{sticker.name}</Text>
       <StickerAnnotationStatus
         status={annotationStatus}
-        automaticRecognitionEnabled={automaticRecognitionEnabled}
+        recognitionEnabled={recognitionEnabled}
         manuallyRequested={manuallyRequested}
         style={[
           styles.annotationStatus,
@@ -283,7 +242,7 @@ export default function ChatEmojiPanel({ height, onStickerPress }: ChatEmojiPane
       sticker={item}
       annotationStatus={processing?.sticker.annotationStatus ?? item.annotationStatus}
       vectorStatus={processing?.vectorStatus}
-      automaticRecognitionEnabled={progress?.automaticRecognitionEnabled ?? null}
+      recognitionEnabled={progress?.recognitionEnabled ?? null}
       manuallyRequested={processing?.manuallyRequested ?? false}
       selectionMode={isSelectionMode}
       selected={selectedStickerIds.has(item.id)}
@@ -299,10 +258,6 @@ export default function ChatEmojiPanel({ height, onStickerPress }: ChatEmojiPane
     }
     setIsImporting(true);
     try {
-      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!permission.granted) {
-        throw new Error('未获得相册权限，无法导入表情包');
-      }
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
         allowsEditing: false,
@@ -310,50 +265,20 @@ export default function ChatEmojiPanel({ height, onStickerPress }: ChatEmojiPane
         selectionLimit: 0,
         quality: 1,
       });
-      if (result.canceled || !result.assets?.length) {
-        return;
-      }
-
-      let importedCount = 0;
-      let pendingCount = 0;
-      let manualCount = 0;
-      const failedFiles: string[] = [];
-      for (const asset of result.assets) {
-        const fileName = asset.fileName?.trim() || inferFileName(asset.uri);
-        try {
-          const fileSize = await resolveStickerFileSize(asset.uri, asset.fileSize);
-          // 文件头检查在 Sticker 事务外完成，并把明确结果交给 import 命令。
-          const isAnimated = await inspectImageAnimation(asset.uri);
-          const imported = await importSticker({
-            sourceUri: asset.uri,
-            fileName,
-            mimeType: inferMimeType(fileName, asset.mimeType),
-            fileSize,
-            width: asset.width || null,
-            height: asset.height || null,
-            isAnimated,
-            groupId: filter.type === 'group' ? filter.groupId : null,
-          });
-          importedCount += 1;
-          if (imported.sticker.annotationStatus === 'manual_required') {
-            manualCount += 1;
-          } else if (imported.sticker.annotationStatus === 'pending') {
-            pendingCount += 1;
-          }
-        } catch (error) {
-          failedFiles.push(`${fileName}：${error instanceof Error ? error.message : '导入失败'}`);
-        }
-      }
+      if (result.canceled) return;
+      const summary = await importPickedStickers(result.assets, filter.type === 'group' ? filter.groupId : null);
       await refresh();
-      if (importedCount > 0) {
-        const messages = [`已导入 ${importedCount} 个表情包`];
-        if (pendingCount > 0) messages.push(`${pendingCount} 个静态图片待识别`);
-        if (manualCount > 0) messages.push(`${manualCount} 个 GIF/动态 WebP/APNG 需要手动补充含义`);
-        if (failedFiles.length > 0) messages.push(`${failedFiles.length} 个文件导入失败`);
-        showAppDialog({ title: '导入完成', message: messages.join('；'), tone: 'success' });
-      } else if (failedFiles.length > 0) {
-        showAppDialog({ title: '导入失败', message: failedFiles.join('\n'), tone: 'error' });
+      const messages = [`新增 ${summary.added} · 重复 ${summary.duplicated} · 失败 ${summary.failed}`];
+      if (summary.annotation.pending > 0) messages.push(`${summary.annotation.pending} 张静态图尚未标注，可手填名称或开启视觉识别`);
+      if (summary.annotation.manualRequired > 0) messages.push(`${summary.annotation.manualRequired} 张动图需要手动填写名称`);
+      for (const item of summary.items) {
+        if (item.status === 'failed') messages.push(`${item.label}：${item.reason}`);
       }
+      showAppDialog({
+        title: summary.failed === summary.total ? '导入失败' : '导入完成',
+        message: messages.join('\n'),
+        tone: summary.failed ? 'error' : 'success',
+      });
     } catch (error) {
       showAppDialog({ title: '导入失败', message: error instanceof Error ? error.message : '导入表情包失败', tone: 'error' });
     } finally {
@@ -365,18 +290,14 @@ export default function ChatEmojiPanel({ height, onStickerPress }: ChatEmojiPane
     if (!managedSticker) {
       return;
     }
-    const metadata = {
-      name: input.name,
-      description: input.description,
-      tags: input.tags,
-      emotion: input.emotion,
+    // 只提交实际修改的字段，避免仅移动分组时把预填的文件名当成人工标注。
+    const changes = {
+      ...(input.name.trim() !== managedSticker.name && { name: input.name }),
+      ...(input.description !== (managedSticker.description ?? '') && { description: input.description }),
+      ...(input.tags.join(' ') !== managedSticker.tags.join(' ') && { tags: input.tags }),
+      ...(input.emotion !== (managedSticker.emotion ?? '') && { emotion: input.emotion }),
     };
-    if (managedSticker.annotationStatus === 'manual_required' || managedSticker.annotationStatus === 'failed') {
-      // 动态媒体或失败项必须完成手动标注，不能只改字段而继续停留在不可用状态。
-      await completeStickerAnnotationManually(managedSticker.id, metadata);
-    } else {
-      await editStickerMetadata(managedSticker.id, metadata);
-    }
+    if (Object.keys(changes).length > 0) await editStickerMetadata(managedSticker.id, changes);
     if (input.groupId !== managedSticker.groupId) {
       await moveStickerToGroup(managedSticker.id, input.groupId);
     }

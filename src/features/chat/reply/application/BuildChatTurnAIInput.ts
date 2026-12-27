@@ -19,7 +19,7 @@ export interface ChatTurnAIInput {
   /** 逐条展示文本的联接，供 prompt 组装与审计字段使用。 */
   displayText: string;
   /** 用户原文与应用附加的独立执行资料，按原输入位置保持顺序。 */
-  turnInputMessages: ChatContextMessage[];
+  turnInputMessages: (ChatContextMessage & { role: 'user' })[];
 }
 
 export async function buildChatTurnAIInput(params: {
@@ -39,7 +39,7 @@ export async function buildChatTurnAIInput(params: {
   );
 
   const displayLines: string[] = [];
-  const turnInputMessages: ChatContextMessage[] = [];
+  const turnInputMessages: ChatTurnAIInput['turnInputMessages'] = [];
   const interrupted = params.isRegeneration || userMessages.length === 0 ? []
     : await getChatInterruptedTurnContext(params.sessionId, params.replyCursorAtClaim + 1, params.inputHighWatermark + 1);
   const contextByInput = new Map<number, typeof interrupted>();

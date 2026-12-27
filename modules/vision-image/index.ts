@@ -10,6 +10,10 @@ interface EncodedVisionImage {
 
 declare class VisionImageNative extends NativeModule {
   validateImageFile(uri: string): Promise<void>;
+  /** 输出的 PNG 缓存由调用方在使用完成后回收。 */
+  resizeStaticPng(uri: string, maxEdge: number, maxBytes: number): Promise<{
+    uri: string; width: number; height: number; byteSize: number;
+  }>;
   readFirstFrame(uri: string): Promise<EncodedVisionImage>;
   resizeForVision(base64: string, format: 'jpeg' | 'png', maxEdge: number, maxPixels: number): Promise<EncodedVisionImage>;
 }

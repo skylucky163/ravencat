@@ -1,6 +1,5 @@
-/** 向界面暴露本地伴随设置与启停事实，隐藏具体仓储实现。 */
+/** 向界面暴露全体 AI 日程的设置与启停事实，隐藏具体仓储实现。 */
 
-import type { AIAssistantSummary } from '@features/assistants';
 import {
   extractUserProtectedPackages,
 } from '@features/phoneTools';
@@ -16,37 +15,27 @@ import {
   disableCompanionScheduling,
   reconcileAIScheduleProjections,
 } from './AIScheduleProjectionOwner';
+import { refreshLongingAfterSchedule } from './LongingEngine';
 
 export interface CompanionProductState {
   settings: CompanionSettings;
   state: CompanionState;
-  hostAI: AIAssistantSummary | null;
 }
 
 export async function loadCompanionProductState(): Promise<CompanionProductState> {
   const dependencies = getCompanionRuntimeDependencies();
   const repositories = dependencies.repositories;
-  const [settings, persistedState, hostAI] = await Promise.all([
+  const [settings, persistedState] = await Promise.all([
     repositories.companionSettings.ensureDefault(),
     repositories.companionState.ensureDefault(),
-    repositories.assistants.getHostSummary(),
   ]);
   let state = persistedState;
-  if (persistedState.activationStatus === 'disabling') {
-    const outcome = await disableCompanionScheduling({
-      clearHostAI: persistedState.hostAIId === null,
+  if (state.activationStatus === 'disabling') {
+    state = await disableCompanionScheduling({
       failureCode: persistedState.lastFailureCode,
     });
-    state = outcome;
   }
-  if (state.hostAIId && hostAI?.id !== state.hostAIId) {
-    state = await disableCompanionProductState({
-      failureCode: 'host_ai_missing',
-      clearHostAI: true,
-      expectedHostAIId: state.hostAIId,
-    });
-  }
-  return { settings, state, hostAI };
+  return { settings, state };
 }
 
 export async function updateCompanionProductSettings(
@@ -64,6 +53,9 @@ export async function updateCompanionProductSettings(
   );
   if (updates.followUpEnabled !== undefined || updates.followUpIntervalMinutes !== undefined) {
     await reconcileAIScheduleProjections();
+    if (updates.followUpEnabled === false) {
+      await refreshLongingAfterSchedule();
+    }
   }
   return settings;
 }
@@ -86,26 +78,19 @@ export async function updateCompanionUserScreenCaptureBlacklist(
 }
 
 /** 开启只提交用户意图。 */
-export async function activateCompanionProductState(
-  hostAIId: string,
-): Promise<CompanionState> {
-  return activateCompanionScheduling(hostAIId);
+export async function activateCompanionProductState(): Promise<CompanionState> {
+  return activateCompanionScheduling();
 }
 
 export interface DisableCompanionInput {
   failureCode?: CompanionErrorCode | null;
-  clearHostAI?: boolean;
-  expectedHostAIId?: string;
 }
 
 /** 关闭时暂停日程投影，保留计划和历史；开启后不补跑错过的机会。 */
 export async function disableCompanionProductState(
   input: DisableCompanionInput = {},
 ): Promise<CompanionState> {
-  const outcome = await disableCompanionScheduling({
-    expectedOwnerAIId: input.expectedHostAIId,
-    clearHostAI: input.clearHostAI ?? false,
+  return disableCompanionScheduling({
     failureCode: input.failureCode ?? null,
   });
-  return outcome;
 }

@@ -1,16 +1,11 @@
 /**
  * Sticker 语义搜索：有可用向量时按语义相似度为主做 hybrid rerank，
  * 否则完全退回词面匹配。embedding 是增强能力，不是可用性的单点依赖——
- * 未配置模型、模型失效、query embedding 请求失败或当前没有有效向量时，
+ * 向量化关闭、未配置模型、模型失效、查询向量请求失败或当前没有有效向量时，
  * 都必须退回 lexical 结果而不是让搜索整体失败。
  *
  * 候选集方面：语义召回扫描过滤条件下的全部 ready Sticker（数量由收藏库上限
  * 决定），词面候选只取较小的池用于排名归一，最终 observation 只返回 limit 条。
- *
- * 退回词面的四类边界必须逐条兑现：未配置 embedding 模型、模型失效、query
- * embedding 请求失败，以及候选里一条有效向量都没有（缺失 / 全部 stale /
- * 维度不匹配）。最后一条不能靠“缺省语义分 = 0”来近似，否则 hybrid 排序里
- * 只剩 lexical / favorite / usage，结果既不是语义排序也不是词面 fallback。
  */
 
 import {
@@ -23,7 +18,8 @@ import {
 } from '../domain/StickerSearch';
 import type { SearchStickersInput, Sticker } from '../domain/Sticker';
 import { getStickersRuntimeDependencies } from './StickerRuntime';
-import { resolveStickerEmbeddingModel } from './StickerSystemModels';
+import { resolveStickerEmbeddingModel, withStickerModelRequest } from './StickerSystemModels';
+import { StickerCapabilityDisabledError } from '../domain/StickerSystemConfig';
 import { throwIfAbortSignalAborted } from '@shared/runtime/abortSignal';
 
 export const STICKER_AI_SEARCH_DEFAULT_LIMIT = 10;
@@ -55,6 +51,29 @@ async function lexicalFallback(
   return runtime.repository.searchStickers({ ...input, readyOnly: true, includeOwnUnannotated: true, limit });
 }
 
+/** 查询文本也会发往向量服务，关闭向量化时只在本地匹配。 */
+async function embedSearchQuery(query: string, caller?: AbortSignal) {
+  try {
+    return await withStickerModelRequest('vectorization', caller, async (signal, config) => {
+      const model = await resolveStickerEmbeddingModel(config);
+      if (!model) return null;
+      throwIfAbortSignalAborted(signal);
+      try {
+        const [queryVector] = await getStickersRuntimeDependencies().embeddings.embedTexts([query], model, signal);
+        throwIfAbortSignalAborted(signal);
+        return { model, queryVector };
+      } catch (error) {
+        throwIfAbortSignalAborted(signal);
+        console.warn('[Sticker] 查询向量生成失败，退回词面搜索：', error);
+        return null;
+      }
+    });
+  } catch (error) {
+    if (error instanceof StickerCapabilityDisabledError) return null;
+    throw error;
+  }
+}
+
 export async function searchStickersForAI(
   input: SearchStickersInput = {},
   options: SearchStickersOptions = {},
@@ -73,21 +92,9 @@ export async function searchStickersForAI(
     return lexical.slice(0, limit);
   }
 
-  const model = await resolveStickerEmbeddingModel();
-  if (!model) return lexical.slice(0, limit);
-
-  const signal = options.signal ?? new AbortController().signal;
-  let queryVector: number[] | undefined;
-  try {
-    [queryVector] = await runtime.embeddings.embedTexts([input.query.trim()], model, signal);
-  } catch (error) {
-    throwIfAbortSignalAborted(signal);
-    console.warn('[Sticker] 查询向量生成失败，退回词面搜索：', error);
-    return lexical.slice(0, limit);
-  }
-  if (!Array.isArray(queryVector) || queryVector.length === 0) {
-    return lexical.slice(0, limit);
-  }
+  const result = await embedSearchQuery(input.query.trim(), options.signal);
+  if (!result) return lexical.slice(0, limit);
+  const { model, queryVector } = result;
 
   // 语义候选必须覆盖当前结构化过滤条件下的全部 ready Sticker：STICKER_LIST_LIMIT
   // 是 UI / 普通列表分页上限，用它截断语义召回会让排在后面的有效向量永远参与不到

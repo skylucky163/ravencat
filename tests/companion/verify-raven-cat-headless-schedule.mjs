@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { loadTypeScriptModule as loadModule } from '../helpers/load-typescript-module.mjs';
 
-const callback = { eventId: 'wake-old', deliveryEventId: 'wake-old', triggerKind: 'ai_schedule', source: 'work-manager' };
+const callback = { eventId: 'schedule-a', deliveryEventId: 'schedule-a@v1', triggerKind: 'ai_schedule', source: 'work-manager' };
 const runnerCompletions = [];
-const routedSelfWakes = [];
 const routedSignals = [];
 // 取消事实的 native 侧替身：mark 过就被 runner 消费一次（一次性，与 SharedPreferences 语义一致）。
 const cancellationMarkers = new Set();
@@ -11,9 +10,8 @@ const cancellationMarkers = new Set();
 let consumeGate = null;
 let consumeThrows = false;
 const consumeCalls = [];
-let releaseSelfWakeRun = null;
-// 每个用例共用的 delivery identity（与上面的 callback 一致）。
-const deliveryEventId = 'wake-old';
+let scheduleRunGate = null;
+const { deliveryEventId } = callback;
 const cancellationRegistryModule = loadModule(
   'src/features/companion/application/CompanionExecutionCancellation.ts',
   {},
@@ -24,6 +22,7 @@ const companionWakeTask = loadModule(
     './CompanionExecutionCancellation': cancellationRegistryModule,
     './CompanionRuntimeDependencies': {
       getCompanionRuntimeDependencies: () => ({
+        initializeDatabase: async () => {},
         native: {
           companion: {
             recordRunnerCompletion: async (completion) => {
@@ -41,26 +40,35 @@ const companionWakeTask = loadModule(
         },
       }),
     },
+    './LongingEngine': {
+      executeLongingReview: async (id, signal, deadline) => {
+        assert.equal(id, 'a');
+        assert.equal(deadline, 42000);
+        routedSignals.push(signal);
+        await scheduleRunGate;
+      },
+    },
     './RunHeadlessAISchedule': {
       runHeadlessAISchedule: async (data, signal) => {
-        routedSelfWakes.push(data);
+        assert.equal(data.triggerKind, 'ai_schedule');
         routedSignals.push(signal ?? null);
-        if (releaseSelfWakeRun) await releaseSelfWakeRun;
+        if (scheduleRunGate) await scheduleRunGate;
         return {
           status: 'ignored',
-          reason: 'not_current_host',
+          reason: 'expired_or_merged',
         };
       },
     },
 
   },
 );
-await companionWakeTask.runCompanionWake(callback);
+const runSchedule = () => companionWakeTask.runCompanionWake(callback, new AbortController().signal, Infinity);
+await runSchedule();
 assert.deepEqual(runnerCompletions, [{
-  deliveryEventId: 'wake-old',
+  deliveryEventId,
   succeeded: true,
-  error: 'ai_schedule_ignored:not_current_host',
-}], '过期 Host callback 必须作为 handled completion，不得抛错触发 WorkManager 重试');
+  error: 'ai_schedule_ignored:expired_or_merged',
+}], '失效日程回调必须作为 handled completion，不得抛错触发 WorkManager 重试');
 
 async function waitUntil(predicate, message) {
   for (let attempt = 0; attempt < 200; attempt += 1) {
@@ -77,7 +85,7 @@ async function waitUntil(predicate, message) {
 runnerCompletions.length = 0;
 routedSignals.length = 0;
 cancellationMarkers.add(deliveryEventId);
-await companionWakeTask.runCompanionWake(callback);
+await runSchedule();
 assert.equal(
   routedSignals.at(-1)?.aborted,
   true,
@@ -93,11 +101,11 @@ assert.equal(
 //    且 runner 到达终态后注册表必须释放，不再被取消入口命中。
 runnerCompletions.length = 0;
 routedSignals.length = 0;
-let resolveSelfWakeRun;
-releaseSelfWakeRun = new Promise((resolve) => {
-  resolveSelfWakeRun = resolve;
+let releaseScheduleRun;
+scheduleRunGate = new Promise((resolve) => {
+  releaseScheduleRun = resolve;
 });
-const inFlightTask = companionWakeTask.runCompanionWake(callback);
+const inFlightTask = runSchedule();
 await waitUntil(() => routedSignals.length === 1, 'in-flight runner 必须已经在跑');
 assert.equal(routedSignals[0].aborted, false, '未收到取消前 autonomous run 不得被 abort');
 assert.equal(
@@ -106,9 +114,9 @@ assert.equal(
   '在跑的 runner 必须能通过取消入口被叫醒',
 );
 assert.equal(routedSignals[0].aborted, true, '取消入口必须 abort 当前 autonomous run 的 signal');
-resolveSelfWakeRun();
+releaseScheduleRun();
 await inFlightTask;
-releaseSelfWakeRun = null;
+scheduleRunGate = null;
 assert.equal(
   companionWakeTask.cancelCompanionWakeExecution(deliveryEventId),
   false,
@@ -125,7 +133,7 @@ let releaseConsume;
 consumeGate = new Promise((resolve) => {
   releaseConsume = resolve;
 });
-const racingTask = companionWakeTask.runCompanionWake(callback);
+const racingTask = runSchedule();
 await waitUntil(() => consumeCalls.length === 1, 'runner 必须已经进入 native consume');
 assert.equal(routedSignals.length, 0, 'native consume 未返回前 runner 不得开始执行');
 assert.equal(
@@ -150,7 +158,7 @@ routedSignals.length = 0;
 runnerCompletions.length = 0;
 consumeThrows = true;
 await assert.rejects(
-  companionWakeTask.runCompanionWake(callback),
+  runSchedule(),
   /native consume 不可用/,
 );
 consumeThrows = false;
@@ -185,4 +193,19 @@ assert.equal(registry.cancel('absent'), false);
 registry.release('live');
 assert.equal(registry.cancel('live'), false, '释放后不得再被取消入口命中');
 
+// 思念共用同一取消与回执通道，Worker 不能提前完成。
+const review = { eventId: 'longing-review', deliveryEventId: 'longing-review@version', triggerKind: 'longing',
+  ownerAIId: 'a', source: 'work-manager', projectionToken: 'version' };
+runnerCompletions.length = 0;
+let finishReview;
+scheduleRunGate = new Promise(resolve => { finishReview = resolve; });
+const runningReview = companionWakeTask.runCompanionWake(review, new AbortController().signal, 42000);
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(runnerCompletions.length, 0);
+assert.equal(companionWakeTask.cancelCompanionWakeExecution(review.deliveryEventId), true);
+assert.equal(routedSignals.at(-1).aborted, true);
+finishReview();
+await runningReview;
+assert.deepEqual(runnerCompletions.map(item => item.deliveryEventId), [review.deliveryEventId]);
+assert.equal(companionWakeTask.cancelCompanionWakeExecution(review.deliveryEventId), false);
 console.log("Companion Headless cancellation and completion verified.");

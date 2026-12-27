@@ -75,7 +75,7 @@ assert.ok(!off.additionalBlocks.some((block) => block.key === 'device_battery'))
 const on = await resolvedAssembler.assembleResolvedChatPromptPack({ aiConfig: { id: 'ai-on' } });
 assert.equal(batteryReads, readsBefore + 1);
 assert.match(on.additionalBlocks[0].content, /42%，正在充电/);
-await resolvedAssembler.assembleResolvedChatPromptPack({ aiConfig: { id: 'ai-off' }, runtimeContext: { triggerSource: 'raven_cat_wake' } });
+await resolvedAssembler.assembleResolvedChatPromptPack({ aiConfig: { id: 'ai-off' }, runtimeContext: { triggerSource: 'raven_cat_ai_schedule' } });
 assert.equal(batteryReads, readsBefore + 1, '自主任务也遵守同一电量开关');
 
 const fixedTime = new Date(2026, 9, 7, 12).getTime();

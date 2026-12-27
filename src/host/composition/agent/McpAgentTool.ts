@@ -109,7 +109,7 @@ const MCP_CALL_TOOL_SCHEMA: JsonSchema = {
 
 const MCP_LIST_TOOLS_DESCRIPTOR: AgentToolDescriptor = {
   name: 'mcp_list_tools',
-  description: '列出 MCP 服务摘要或指定服务的工具名、简介与参数 schema。',
+  description: '看看有哪些 MCP 服务可用，或者某个服务里有哪些工具、怎么用。',
   inputSchema: MCP_LIST_TOOLS_SCHEMA,
   owner: 'mcp:meta',
   source: 'mcp',
@@ -119,7 +119,7 @@ const MCP_LIST_TOOLS_DESCRIPTOR: AgentToolDescriptor = {
 
 const MCP_CALL_TOOL_DESCRIPTOR: AgentToolDescriptor = {
   name: 'mcp_call_tool',
-  description: '按服务名和远端工具名调用已授权的 MCP 工具。',
+  description: '调用一个已经授权的 MCP 工具，用服务名和工具名。',
   inputSchema: MCP_CALL_TOOL_SCHEMA,
   owner: 'mcp:meta',
   source: 'mcp',

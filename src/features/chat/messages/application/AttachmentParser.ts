@@ -1,8 +1,9 @@
-/** 新上传文件必须完整读取；长度超限明确拒绝，预览摘要独立截短。 */
-import { persistentMediaStore } from '@platform/device';
-import { CHAT_TEXT_ATTACHMENT_MAX_LENGTH, isChatTextDocumentFileName } from '../domain/ChatAttachment';
+/** 新上传文件必须完整校验编码与 15 MB 字节上限；正文留在持久化文件中按需读取，metadata 只存摘要。 */
+import { MAX_CHAT_FILE_SIZE, persistentMediaStore } from '@platform/device';
+import { isChatTextDocumentFileName, measureUtf8ByteLength } from '../domain/ChatAttachment';
 
 const MAX_PREVIEW_LENGTH = 240;
+const MAX_PREVIEW_SCAN_SLICE = 2_048;
 // 导入的 HTML 走纯文字预览，保留源码，不在应用内执行。
 const PREVIEWABLE_TEXT_FILE_EXTENSIONS = new Set(['txt', 'md', 'json', 'csv', 'html', 'htm']);
 const SUPPORTED_TEXT_FILE_LABEL = 'TXT 和 MD';
@@ -54,10 +55,20 @@ function getExtension(fileName: string): string {
   return match?.[1] || '';
 }
 
-function normalizeTextContent(text: string): string {
-  return String(text || '')
-    .replace(/\r\n/g, '\n')
-    .trim();
+/** 仅扫描正文前缀提取摘要，避免为 15 MB 文件做整串正则替换。 */
+function extractPreviewText(rawText: string): string {
+  let firstNonWhitespace = 0;
+  while (firstNonWhitespace < rawText.length && /\s/.test(rawText[firstNonWhitespace])) {
+    firstNonWhitespace += 1;
+  }
+  if (firstNonWhitespace >= rawText.length) return '';
+  const slice = rawText.slice(firstNonWhitespace, firstNonWhitespace + MAX_PREVIEW_SCAN_SLICE);
+  const collapsed = slice.replace(/\r\n/g, '\n').trim().replace(/\n+/g, ' ');
+  const hasRemainder = firstNonWhitespace + MAX_PREVIEW_SCAN_SLICE < rawText.length;
+  if (collapsed.length <= MAX_PREVIEW_LENGTH && hasRemainder) {
+    return `${collapsed}…`;
+  }
+  return truncateText(collapsed, MAX_PREVIEW_LENGTH);
 }
 
 class AttachmentParser implements AttachmentParserService {
@@ -69,16 +80,26 @@ class AttachmentParser implements AttachmentParserService {
     const extension = getExtension(input.fileName);
     const parserName = extension || input.mimeType || 'unknown';
 
-    // 选择边界已确认 TXT/MD；这里只负责读取文件字节与完整正文，不重复验证类型。
+    // 选择边界已确认 TXT/MD；这里只负责校验 15 MB 字节上限、无 NUL 字节并提取预览摘要。
     try {
+      const info = typeof persistentMediaStore.getInfo === 'function'
+        ? await persistentMediaStore.getInfo(input.localUri)
+        : null;
+      if (info?.size != null && info.size > MAX_CHAT_FILE_SIZE) {
+        throw new Error('文件不能超过 15MB');
+      }
       const rawText = await persistentMediaStore.readAsText(input.localUri);
       if (rawText.includes('\u0000')) throw new Error('文件包含无法读取的内容，请使用 UTF-8 编码的 TXT/MD 文件');
-      const parsedText = normalizeTextContent(rawText);
-      if (parsedText.length > CHAT_TEXT_ATTACHMENT_MAX_LENGTH) {
-        throw new Error(`文件正文不能超过 ${CHAT_TEXT_ATTACHMENT_MAX_LENGTH.toLocaleString('zh-CN')} 个字符，请拆分后发送`);
+      if (info?.size == null && measureUtf8ByteLength(rawText) > MAX_CHAT_FILE_SIZE) {
+        throw new Error('文件不能超过 15MB');
       }
-      return { parseStatus: 'success', parsedText,
-        previewText: truncateText(parsedText.replace(/\n+/g, ' '), MAX_PREVIEW_LENGTH), parserName, parseError: null };
+      return {
+        parseStatus: 'success',
+        parsedText: null,
+        previewText: extractPreviewText(rawText),
+        parserName,
+        parseError: null,
+      };
     } catch (error) {
       return {
         parseStatus: 'failed',

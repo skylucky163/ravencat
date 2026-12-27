@@ -1,30 +1,30 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
+import { CalendarClock, ChevronDown, ChevronUp } from 'lucide-react-native';
 import { useTheme, useThemedStyles } from '@shared/theme';
 import { Button, showAppDialog } from '@shared/ui';
 import { cancelAIScheduleWithProjection, getProactiveLifeScheduleDetail, removeAIScheduleCalendarEvents } from '../application';
 import type { AISchedule } from '../domain/AISchedule';
 import type { ProactiveLifeScheduleDetail } from '../domain/ProactiveLifeReadRepository';
-import { canCancelAISchedule, describeProactiveLifeScheduleResult, formatProactiveLifeFullDateTime, resolveAIScheduleCommandErrorMessage } from './proactiveLifeViewModel';
+import {
+  canCancelAISchedule, describeProactiveLifeScheduleResult, formatProactiveLifeClock, formatProactiveLifeDate,
+  formatProactiveLifeFullDateTime, proactiveLifeRecurrenceLabel, resolveAIScheduleCommandErrorMessage,
+} from './proactiveLifeViewModel';
 import { createStyles } from './AIScheduleDetail.styles';
-import { AIScheduleRecurrenceEditor } from './AIScheduleRecurrenceEditor';
+import { AIScheduleEditor } from './AIScheduleEditor';
 
-/**
- * AI Schedule 轻量详情：读取完整 durable detail；
- * 取消必须走 projection-aware command，业务失败（如已到点）原样展示 Domain 错误。
- */
 export default function AIScheduleDetailContent({
   scheduleId,
   occurrenceAt,
   ownerAIId,
   onClose,
-  onCancelled,
+  onChanged,
 }: {
   scheduleId: string;
   occurrenceAt?: string;
   ownerAIId: string;
   onClose: () => void;
-  onCancelled: () => void;
+  onChanged: () => void;
 }) {
   const theme = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -34,6 +34,9 @@ export default function AIScheduleDetailContent({
   const [cancelling, setCancelling] = useState(false);
   const [removingCalendar, setRemovingCalendar] = useState(false);
   const [calendarNotice, setCalendarNotice] = useState<string | null>(null);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [showRecords, setShowRecords] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -51,31 +54,39 @@ export default function AIScheduleDetailContent({
   }, [scheduleId, ownerAIId]);
 
   const confirmCancel = useCallback((scheduleToCancel: AISchedule) => {
-    showAppDialog({ title: scheduleToCancel.recurrence ? '停止这条日程的后续重复？' : scheduleToCancel.triggerKind === 'unanswered' ? '停止本次未回复跟进？' : '取消这条日程？', message: scheduleToCancel.summary, buttons: [
-      { text: '再想想', style: 'cancel' },
-      {
-        text: '取消日程',
-        style: 'destructive',
-        onPress: () => void (async () => {
-          setCancelling(true);
-          setActionError(null);
-          try {
-            const outcome = await cancelAIScheduleWithProjection({ scheduleId, ownerAIId });
-            if (outcome.status === 'cancelled') {
-              onCancelled();
-              onClose();
-            } else {
-              setActionError(resolveAIScheduleCommandErrorMessage(outcome.code));
+    showAppDialog({
+      title: scheduleToCancel.recurrence
+        ? '停止这条日程的后续重复？'
+        : scheduleToCancel.triggerKind === 'unanswered'
+          ? '停止本次未回复跟进？'
+          : '终止这条日程？',
+      message: scheduleToCancel.summary,
+      buttons: [
+        {
+          text: '终止日程',
+          style: 'destructive',
+          onPress: () => void (async () => {
+            setCancelling(true);
+            setActionError(null);
+            try {
+              const outcome = await cancelAIScheduleWithProjection({ scheduleId, ownerAIId });
+              if (outcome.status === 'cancelled') {
+                onChanged();
+                onClose();
+              } else {
+                setActionError(resolveAIScheduleCommandErrorMessage(outcome.code));
+              }
+            } catch (error) {
+              setActionError(toMessage(error, '操作失败，请稍后重试。'));
+            } finally {
+              setCancelling(false);
             }
-          } catch (error) {
-            setActionError(toMessage(error, '操作失败，请稍后重试。'));
-          } finally {
-            setCancelling(false);
-          }
-        })(),
-      },
-    ] });
-  }, [scheduleId, ownerAIId, onCancelled, onClose]);
+          })(),
+        },
+        { text: '再想想', style: 'cancel' },
+      ],
+    });
+  }, [scheduleId, ownerAIId, onChanged, onClose]);
 
   const removeCalendar = useCallback(async (selected: AISchedule) => {
     setRemovingCalendar(true);
@@ -88,14 +99,14 @@ export default function AIScheduleDetailContent({
         setActionError(resolveAIScheduleCommandErrorMessage(outcome.code));
       } else {
         setDetail(current => current && { ...current, schedule: { ...current.schedule, systemCalendar: false } });
-        onCancelled();
+        onChanged();
         setCalendarNotice(outcome.calendar === 'synced'
           ? '系统日历提醒已移除，应用内日程和后续重复仍保留。'
           : '已关闭系统日历同步，应用内日程仍保留；旧系统事件尚未全部移除，请恢复日历权限或服务后回到应用同步。');
       }
     } catch (error) { setActionError(toMessage(error, '系统日历提醒移除失败。')); }
     finally { setRemovingCalendar(false); }
-  }, [ownerAIId, onCancelled]);
+  }, [ownerAIId, onChanged]);
 
   if (loadError) {
     return (
@@ -113,52 +124,96 @@ export default function AIScheduleDetailContent({
   }
 
   const { schedule, resultReason } = detail;
+  const canCancel = canCancelAISchedule(schedule, new Date());
+  const canEdit = canCancel && schedule.triggerKind === 'scheduled';
+  const busy = cancelling || removingCalendar;
+  const plannedAt = occurrenceAt ?? schedule.remindAt;
+  const recurrence = schedule.recurrence;
+  const iconColor = theme.effects.glass.enabled ? theme.colors.text.inverse : theme.colors.icon.secondary;
   const resultMessage = occurrenceAt
     ? schedule.status === 'scheduled' ? null : '日程状态已变化，请刷新后查看后续安排。'
     : describeProactiveLifeScheduleResult(schedule, resultReason, Date.now());
+
+  if (editing) {
+    return <AIScheduleEditor schedule={schedule} projected={Boolean(occurrenceAt)}
+      onCancel={() => setEditing(false)} onSaved={(value, pending) => {
+        setEditing(false);
+        setDetail({ schedule: value, resultReason: null });
+        setSaveNotice(pending ? '日程已保存，后台提醒尚未同步。请检查日历权限后回到应用。' : null);
+        onChanged();
+        if (occurrenceAt) onClose();
+      }} />;
+  }
+
   return (
-    <ScrollView style={styles.detailScroll} contentContainerStyle={styles.detailBody}>
-      <Text style={styles.detailTime}>计划时间：{formatProactiveLifeFullDateTime(occurrenceAt ?? schedule.remindAt)}</Text>
-      {occurrenceAt ? <Text style={styles.detailDetails}>这是固定重复日程在所选日期的安排。修改重复规则或停止重复会作用于后续系列。最近一次安排：{formatProactiveLifeFullDateTime(schedule.remindAt)}</Text> : null}
-      <Text style={styles.detailDetails}>创建时间：{formatProactiveLifeFullDateTime(schedule.createdAt)}</Text>
-      <Text style={styles.detailDetails}>实际开始时间：{!occurrenceAt && schedule.claimedAt
-        ? formatProactiveLifeFullDateTime(schedule.claimedAt) : '尚未开始'}</Text>
-      <Text style={styles.detailSummary}>{schedule.summary}</Text>
-      {resultMessage ? <>
-        <Text style={styles.detailSourceLabel}>执行情况</Text>
-        <Text style={styles.detailDetails}>{resultMessage}</Text>
-      </> : null}
-      {schedule.triggerKind === 'unanswered' ? <Text style={styles.detailDetails}>未回复续轮：承接此前尚未收到回复的日程。</Text> : null}
-      {canCancelAISchedule(schedule, new Date()) && schedule.triggerKind === 'scheduled'
-        ? <AIScheduleRecurrenceEditor key={schedule.scheduleId} schedule={schedule} onSaved={value => { setDetail({ schedule: value, resultReason: null }); onCancelled(); if (occurrenceAt) onClose(); }} />
-        : schedule.recurrence ? <Text style={styles.detailDetails}>本期重复规则：{schedule.recurrence.frequency === 'daily' ? '每天' : schedule.recurrence.frequency === 'weekly' ? '每周' : '每月'}</Text> : null}
-      {schedule.details && schedule.details !== schedule.summary ? (
-        <Text style={styles.detailDetails}>{schedule.details}</Text>
-      ) : null}
-      {schedule.sourceExcerpt ? (
-        <>
-          <Text style={styles.detailSourceLabel}>来源对话</Text>
-          <Text style={styles.detailSourceExcerpt}>{schedule.sourceExcerpt}</Text>
-        </>
-      ) : null}
-      {actionError ? <Text style={styles.detailError}>{actionError}</Text> : null}
-      {calendarNotice ? <Text style={styles.detailDetails}>{calendarNotice}</Text> : null}
-      {schedule.systemCalendar ? <View style={styles.detailActions}>
-        {schedule.recurrence ? <Text style={styles.detailDetails}>将移除整个重复系列的系统日历提醒，应用内日程与后续重复仍保留。</Text> : null}
-        <Button title={removingCalendar ? '正在移除系统日历提醒…' : '移除系统日历提醒，保留应用内日程'}
-          variant="outline" disabled={cancelling || removingCalendar} onPress={() => void removeCalendar(schedule)} />
-      </View> : null}
-      {canCancelAISchedule(schedule, new Date()) ? (
-        <View style={styles.detailActions}>
+    <View style={styles.detailScroll}>
+      <ScrollView keyboardShouldPersistTaps="handled" style={styles.detailScroll} contentContainerStyle={[styles.detailBody, styles.detailSections]}>
+        <Text style={styles.scheduleTitle} accessibilityRole="header">{schedule.summary}</Text>
+        <View style={styles.plannedCard}>
+          <View style={styles.plannedIcon}>
+            <CalendarClock size={22} color={iconColor} />
+          </View>
+          <View style={styles.plannedContent}>
+            <Text style={styles.detailTime}>计划 · {formatProactiveLifeDate(plannedAt)}</Text>
+            <Text style={styles.plannedClock}>{formatProactiveLifeClock(plannedAt)}</Text>
+            {recurrence ? (
+              <Text style={styles.detailTime}>{proactiveLifeRecurrenceLabel(recurrence)}
+                {recurrence.until ? ` · 至 ${formatProactiveLifeDate(recurrence.until)}` : ''}
+              </Text>
+            ) : null}
+          </View>
+        </View>
+        {schedule.details && schedule.details !== schedule.summary ? (
+          <Text style={styles.detailDetails}>{schedule.details}</Text>
+        ) : null}
+        {schedule.triggerKind === 'unanswered' ? <Text style={styles.detailTime}>未回复跟进</Text> : null}
+        {resultMessage ? (
+          <View style={styles.recordGroup}>
+            <Text style={styles.detailSummary}>执行情况</Text>
+            <Text style={styles.detailDetails}>{resultMessage}</Text>
+          </View>
+        ) : null}
+        <View style={styles.records}>
+          <Pressable accessibilityRole="button" accessibilityState={{ expanded: showRecords }}
+            onPress={() => setShowRecords(value => !value)} style={styles.recordsToggle}>
+            <Text style={styles.detailDetails}>日程记录</Text>
+            {showRecords ? <ChevronUp size={16} color={iconColor} /> : <ChevronDown size={16} color={iconColor} />}
+          </Pressable>
+          {showRecords ? <View style={styles.recordGroup}>
+            {schedule.sourceExcerpt ? <>
+              <Text style={styles.detailSummary}>来源对话</Text>
+              <Text style={styles.detailDetails}>{schedule.sourceExcerpt}</Text>
+            </> : null}
+            <Text style={styles.detailTime}>创建于 {formatProactiveLifeFullDateTime(schedule.createdAt)}</Text>
+            {!occurrenceAt && schedule.claimedAt ? (
+              <Text style={styles.detailTime}>实际开始于 {formatProactiveLifeFullDateTime(schedule.claimedAt)}</Text>
+            ) : null}
+          </View> : null}
+        </View>
+        {schedule.systemCalendar || canCancel ? <View style={styles.secondaryActions}>
+          {schedule.systemCalendar ? <Button
+            title={removingCalendar ? '正在移除…' : recurrence ? '移除系列日历提醒' : '移除系统日历提醒'}
+            variant="text" textStyle={styles.detailDetails} disabled={busy} onPress={() => void removeCalendar(schedule)}
+          /> : null}
+          {canCancel ? <Button
+            title={cancelling ? '正在终止…' : recurrence ? '停止后续重复' : schedule.triggerKind === 'unanswered' ? '停止本次跟进' : '终止日程'}
+            variant="text" textStyle={styles.detailError} disabled={busy} onPress={() => confirmCancel(schedule)}
+          /> : null}
+        </View> : null}
+        {actionError ? <Text style={styles.detailError} accessibilityRole="alert">{actionError}</Text> : null}
+        {calendarNotice ? <Text style={styles.detailDetails}>{calendarNotice}</Text> : null}
+        {saveNotice ? <Text style={styles.detailDetails}>{saveNotice}</Text> : null}
+      </ScrollView>
+      {canEdit ? (
+        <View style={styles.detailFooter}>
           <Button
-            title={cancelling ? '正在取消…' : schedule.recurrence ? '停止后续重复' : schedule.triggerKind === 'unanswered' ? '停止本次跟进' : '取消日程'}
-            variant="danger"
-            onPress={() => confirmCancel(schedule)}
-            disabled={cancelling || removingCalendar}
+            title="编辑日程"
+            disabled={busy}
+            onPress={() => { setActionError(null); setSaveNotice(null); setEditing(true); }}
           />
         </View>
       ) : null}
-    </ScrollView>
+    </View>
   );
 }
 

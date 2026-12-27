@@ -1,13 +1,44 @@
 import type { DatabaseTransactionExecutor } from '@platform/persistence';
 
 import type { MediaAsset } from '../domain/MediaAsset';
-import type { MediaAssetCatalog } from './MediaAssetCatalog';
+import type { MediaAssetCatalog, MediaAssetReuseSnapshot } from './MediaAssetCatalog';
 import {
-  prepareMediaAssetDraft,
+  prepareMediaAssetFile,
   type CreateMediaAssetInput,
   type MediaAssetPreparationDependencies,
-  type PreparedMediaAssetDraft,
+  type PreparedMediaAssetFile,
 } from './CreateMediaAsset';
+
+// 只有批次可以接管文件，外部只持有预览地址和释放权。
+const borrowSource = Symbol('borrowSource');
+type BatchEntry = PreparedMediaAssetFile & { finishBorrow?: (adopted: boolean) => void };
+
+/** 草稿拥有这份文件，一次只能交给一个批次。回滚后可重发，只有新建资产才永久接管文件。 */
+export class PreparedMediaAssetSource {
+  private state: 'available' | 'borrowed' | 'committed' | 'released' = 'available';
+
+  constructor(private readonly file: PreparedMediaAssetFile) {}
+
+  get localUri(): string { return this.file.prepared.localUri; }
+
+  [borrowSource](): BatchEntry {
+    if (this.state !== 'available') throw new Error('媒体草稿已提交或正在使用');
+    this.state = 'borrowed';
+    return {
+      ...this.file,
+      finishBorrow: adopted => { this.state = adopted ? 'committed' : 'available'; },
+    };
+  }
+
+  async release(): Promise<void> {
+    if (this.state === 'borrowed') throw new Error('发送结束前不能释放媒体草稿');
+    if (this.state !== 'available') return;
+    this.state = 'released';
+    await this.file.writer.delete(this.file.prepared.storageKey);
+  }
+}
+
+export type MediaAssetBatchInput = CreateMediaAssetInput | PreparedMediaAssetSource;
 
 export interface PreparedMediaAssetBatchCommitEntry {
   asset: MediaAsset;
@@ -26,7 +57,7 @@ export interface PreparedMediaAssetBatchCommitResult {
  * - staged           已在事务内写入 catalog 行，但事务最终结果尚未声明。
  * - committed       调用方已声明事务提交成功，只剩下复用 entry 的清理。
  * - finalized       提交后清理完成，不再持有任何待处理的 backing。
- * - discarded       调用方已声明事务未提交，且全部 backing 已删除。
+ * - discarded       事务未提交，批次自有文件已删除，借用的草稿已归还。
  *
  * 关键不变量：staged 是唯一“事务结果未知”的状态，此时删除任何 backing 都可能删掉
  * 已提交 MediaAsset 正在使用的文件（reused=false 时 catalog 行就指向这次准备的 key）。
@@ -46,11 +77,12 @@ type PreparedMediaAssetBatchState =
 export class PreparedMediaAssetBatch {
   private state: PreparedMediaAssetBatchState = 'open';
   private committedEntries: readonly PreparedMediaAssetBatchCommitEntry[] | null = null;
-  private readonly deletedEntryIndexes = new Set<number>();
+  private readonly settledEntryIndexes = new Set<number>();
 
   constructor(
     private readonly catalog: MediaAssetCatalog,
-    private readonly entries: readonly PreparedMediaAssetDraft[],
+    private readonly entries: readonly BatchEntry[],
+    private readonly reuse: readonly MediaAssetReuseSnapshot[],
   ) {}
 
   get size(): number {
@@ -65,12 +97,13 @@ export class PreparedMediaAssetBatch {
     }
 
     const committedEntries: PreparedMediaAssetBatchCommitEntry[] = [];
-    for (const entry of this.entries) {
+    for (const [index, entry] of this.entries.entries()) {
+      const reuse = this.reuse[index];
       const selected = await this.catalog.selectOrCreateInTransaction(
         transaction,
         entry.asset,
         // 同一 batch 中刚写入的资产来自仍受 reservation 保护的已准备文件。
-        { available: [...entry.reuse.available, ...committedEntries.map((selected) => selected.asset)], missing: entry.reuse.missing },
+        { available: [...reuse.available, ...committedEntries.map((selected) => selected.asset)], missing: reuse.missing },
       );
       committedEntries.push(selected);
     }
@@ -105,40 +138,12 @@ export class PreparedMediaAssetBatch {
 
     // 调用方已经声明事务提交成功；此后只允许继续重试清理，不再允许回滚语义的删除。
     this.state = 'committed';
-    const cleanupErrors: unknown[] = [];
-    for (let index = 0; index < this.entries.length; index += 1) {
-      const committed = committedEntries[index];
-      if (this.deletedEntryIndexes.has(index)) {
-        continue;
-      }
-
-      const entry = this.entries[index];
-      if (!committed.reused) {
-        entry.writer.commitPrepared(entry.prepared.storageKey);
-        this.deletedEntryIndexes.add(index);
-        continue;
-      }
-      try {
-        await entry.writer.delete(entry.prepared.storageKey);
-        this.deletedEntryIndexes.add(index);
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-    }
-
-    if (cleanupErrors.length > 0) {
-      throw new AggregateError(
-        cleanupErrors,
-        'MediaAsset prepared backing 提交后清理失败',
-      );
-    }
-
+    await this.settleEntries(committedEntries);
     this.state = 'finalized';
   }
 
   /**
-   * 尚未进入 catalog 事务就取消时调用（例如准备阶段自身失败）。此时所有 backing 都
-   * 不可能被任何业务事实接管，因而必须全部删除；已经成功删除的 entry 不会重复 IO。
+   * 尚未进入 catalog 事务就取消时调用（例如准备阶段自身失败）。
    *
    * 一旦 commitInTransaction 执行过（staged），本方法直接抛错：batch 无法知道事务
    * 最终提交还是回滚，此时删除会删掉已提交 MediaAsset 正在使用的 backing。调用方
@@ -155,13 +160,12 @@ export class PreparedMediaAssetBatch {
       );
     }
 
-    await this.deleteAllEntries();
+    await this.settleEntries(null);
     this.state = 'discarded';
   }
 
   /**
-   * 调用方已确认外层事务没有提交（回滚、fence 失败或放弃提交）时调用。事务没有留下
-   * 任何 catalog 行，因此本次准备的全部 backing 都必须删除。
+   * 调用方已确认外层事务没有提交（回滚、fence 失败或放弃提交）时调用。
    */
   async discardAfterRollback(): Promise<void> {
     if (this.state === 'discarded') {
@@ -171,21 +175,21 @@ export class PreparedMediaAssetBatch {
       throw new Error('PreparedMediaAssetBatch 已进入提交后阶段，不能按回滚清理');
     }
 
-    await this.deleteAllEntries();
+    await this.settleEntries(null);
     this.state = 'discarded';
   }
 
-  private async deleteAllEntries(): Promise<void> {
+  /** 回滚或去重后只清理批次自有的文件，草稿还可能被预览或用于重发。 */
+  private async settleEntries(committed: readonly PreparedMediaAssetBatchCommitEntry[] | null): Promise<void> {
     const cleanupErrors: unknown[] = [];
-    for (let index = 0; index < this.entries.length; index += 1) {
-      if (this.deletedEntryIndexes.has(index)) {
-        continue;
-      }
-
-      const entry = this.entries[index];
+    for (const [index, entry] of this.entries.entries()) {
+      if (this.settledEntryIndexes.has(index)) continue;
+      const adopted = committed !== null && !committed[index].reused;
       try {
-        await entry.writer.delete(entry.prepared.storageKey);
-        this.deletedEntryIndexes.add(index);
+        if (adopted) entry.writer.commitPrepared(entry.prepared.storageKey);
+        else if (!entry.finishBorrow) await entry.writer.delete(entry.prepared.storageKey);
+        entry.finishBorrow?.(adopted);
+        this.settledEntryIndexes.add(index);
       } catch (error) {
         cleanupErrors.push(error);
       }
@@ -194,7 +198,7 @@ export class PreparedMediaAssetBatch {
     if (cleanupErrors.length > 0) {
       throw new AggregateError(
         cleanupErrors,
-        'MediaAsset prepared backing 回滚清理失败',
+        committed ? 'MediaAsset prepared backing 提交后清理失败' : 'MediaAsset prepared backing 回滚清理失败',
       );
     }
   }
@@ -204,17 +208,27 @@ export class PreparedMediaAssetBatch {
 export class PrepareMediaAssetBatch {
   constructor(private readonly dependencies: MediaAssetPreparationDependencies) {}
 
+  async prepareSource(input: CreateMediaAssetInput): Promise<PreparedMediaAssetSource> {
+    return new PreparedMediaAssetSource(await prepareMediaAssetFile(this.dependencies, input));
+  }
+
   async execute(
-    inputs: readonly CreateMediaAssetInput[],
+    inputs: readonly MediaAssetBatchInput[],
   ): Promise<PreparedMediaAssetBatch> {
-    const entries: PreparedMediaAssetDraft[] = [];
+    const entries: BatchEntry[] = [];
+    const reuse: MediaAssetReuseSnapshot[] = [];
+    const { catalog, backings } = this.dependencies;
 
     try {
       for (const input of inputs) {
-        entries.push(await prepareMediaAssetDraft(this.dependencies, input));
+        const entry = input instanceof PreparedMediaAssetSource
+          ? input[borrowSource]()
+          : await prepareMediaAssetFile(this.dependencies, input);
+        entries.push(entry);
+        reuse.push(await catalog.inspectReuseCandidates(entry.asset, backings));
       }
     } catch (error) {
-      const preparedBatch = new PreparedMediaAssetBatch(this.dependencies.catalog, entries);
+      const preparedBatch = new PreparedMediaAssetBatch(catalog, entries, reuse);
       try {
         await preparedBatch.discard();
       } catch (cleanupError) {
@@ -226,6 +240,6 @@ export class PrepareMediaAssetBatch {
       throw error;
     }
 
-    return new PreparedMediaAssetBatch(this.dependencies.catalog, entries);
+    return new PreparedMediaAssetBatch(catalog, entries, reuse);
   }
 }

@@ -23,7 +23,7 @@ AI 语音继续复用 `synthesizeTextToSpeech`，consumer 为 `chatVoiceMessage`
 
 协议依据：[火山实时识别 v3](https://docs.volcengine.com/docs/doubao-voice/bidirectional-streaming-automatic-speech-recognition-websocket?lang=zh)、[火山二进制帧说明](https://docs.volcengine.com/docs/doubao-voice/large-model-streaming-automatic-speech-recognition-api-1?lang=zh)、[阶跃双向实时 ASR](https://platform.stepfun.com/docs/zh/api-reference/audio/asr-stream.md)。
 
-TTS 支持 OpenAI、MiniMax、ElevenLabs、Fish Audio、OpenRouter 与自定义 OpenAI 兼容服务。正式调用与设置测试共用 `synthesizeConfiguredSpeech` 和 `SpeechSynthesisGateway`。OpenRouter 的风格指令使用当前官方顶层 `instructions`，只为已声明支持该能力的模型开放。OpenRouter 模型目录与 ElevenLabs 模型/音色目录可从官方接口加载。
+TTS 支持 OpenAI、MiniMax、ElevenLabs、Fish Audio、OpenRouter 与自定义 OpenAI 兼容服务。正式调用与设置测试共用 `synthesizeConfiguredSpeech` 和 `SpeechSynthesisGateway`。OpenRouter 的风格指令使用当前官方顶层 `instructions`，只为已声明支持该能力的模型开放。OpenAI、OpenRouter、ElevenLabs 与自定义 OpenAI 兼容 TTS 支持从服务接口获取目录，ElevenLabs 同时提供音色目录。支持传入模型 ID 的语音配置可手填后直接试听或用麦克风测试。Fish Audio 型号和火山实时识别资源规格沿用预设选项。
 
 Fish Audio 使用原生 `POST /v1/tts`：模型通过 `model` 请求头指定，音色 ID 映射为 `reference_id`，不套用 OpenAI 协议。配置页提供 S2.1-Pro（默认）、S2.1-Pro-Free、S2-Pro、S1 与 Drama 3，以及语速、MP3／WAV、采样温度、Top P、延迟模式和文本读法转换。模型名在统一配置边界校验，避免官方将未知名称替换为默认付费模型。当前接入单音色；S2／S2.1（含免费版）与 Drama 3 开放方括号表达标签，S1 保持普通正文与标点。多说话人、参考音频上传、音标和 Drama 3 成对 XML 控制未开放；聊天、通话和试听继续复用现有模型快照与临时音频生命周期。
 

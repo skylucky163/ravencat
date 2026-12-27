@@ -1,9 +1,9 @@
 /** 连接与快捷填 Key 共用配置折叠列表；只有具体 Key 可选。 */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, Text, View } from 'react-native';
 import { Check, ChevronDown, ChevronRight, Plus } from 'lucide-react-native';
 import { ThemedSurface, useTheme } from '@shared/theme';
-import { Button, ModalSheet, showAppDialog } from '@shared/ui';
+import { Button, InputField, ModalSheet, showAppDialog } from '@shared/ui';
 import { subscribeAuxiliaryModelsChanged } from '../../AuxiliaryModelsChanged';
 import { getModelServiceConfig, listModelServiceGroupConfigs, type ModelServiceConfig, type ModelServiceConnection, type ModelServiceGroup } from '../../ModelServices';
 
@@ -21,8 +21,16 @@ export default function ServiceConnectionPicker({ baseUrl, apiKey, serviceConfig
   const triggerDisabled = disabled || (keyOnly && !baseUrl.trim());
   const [visible, setVisible] = useState(false), [loading, setLoading] = useState(false);
   const [groups, setGroups] = useState<ModelServiceGroup[]>([]), [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<ModelServiceConfig | null>(null);
+  useEffect(() => { if (!visible) setQuery(''); }, [visible]);
+  const filteredGroups = useMemo(() => {
+    const keyword = query.trim().toLowerCase();
+    return keyword
+      ? groups.filter(group => group.name.toLowerCase().includes(keyword) || group.baseUrl.toLowerCase().includes(keyword))
+      : groups;
+  }, [groups, query]);
   useEffect(() => {
     if (!serviceConfigId) { setSelected(null); return; }
     let alive = true, revision = 0;
@@ -68,11 +76,18 @@ export default function ServiceConnectionPicker({ baseUrl, apiKey, serviceConfig
     </Pressable> : <Button title={selected && serviceConfigId === selected.id ? `${selected.name} · ${selected.keyName}` : '选择已有服务'}
       variant="secondary" style={{ marginBottom: theme.spacing.lg }} disabled={disabled || loading} onPress={() => { void open(); }} />}
     <ModalSheet visible={visible} title="选择模型连接" onClose={() => { if (!loading) setVisible(false); }} style={{ maxHeight: '70%' }}>
-      <FlatList data={loading || error ? [] : groups} keyExtractor={group => group.id}
-        contentContainerStyle={{ paddingHorizontal: theme.spacing.lg, paddingTop: theme.spacing.md, paddingBottom: theme.spacing.sm }}
+      <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: theme.spacing.lg, paddingBottom: theme.spacing.sm }}>
+        <InputField value={query} onChangeText={setQuery} placeholder="搜索服务名称或 Base URL" autoCapitalize="none" autoCorrect={false}
+          style={{ flex: 1, marginBottom: 0 }} />
+      </View>
+      <FlatList style={{ flexShrink: 1 }} data={loading || error ? [] : filteredGroups} keyExtractor={group => group.id}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ paddingHorizontal: theme.spacing.lg, paddingTop: theme.spacing.sm, paddingBottom: theme.spacing.sm }}
         ListEmptyComponent={<View style={{ padding: theme.spacing.lg, alignItems: 'center' }}>{loading
           ? <ActivityIndicator color={theme.colors.brand.primary} />
-          : <><Text style={{ color: theme.colors.text.secondary }}>{error || (keyOnly ? '已有服务配置中没有相同地址的 Key，请手动填写。' : '暂无服务 Key，请先在服务配置中添加。')}</Text>
+          : <><Text style={{ color: theme.colors.text.secondary }}>{error || (query.trim()
+            ? '没有匹配的服务'
+            : (keyOnly ? '已有服务配置中没有相同地址的 Key，请手动填写。' : '暂无服务 Key，请先在服务配置中添加。'))}</Text>
             {error && <Button title="重新读取" variant="text" onPress={() => { void open(); }} />}</>}</View>}
         renderItem={({ item: group }) => {
           const expanded = expandedGroups.has(group.id);

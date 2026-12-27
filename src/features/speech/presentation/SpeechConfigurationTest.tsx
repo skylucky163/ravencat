@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, Text } from 'react-native';
 import { Button, InputField } from '@shared/ui';
 import { useTheme } from '@shared/theme';
+import { sanitizeUserFacingErrorMessage } from '@shared/errors/userFacingError';
 import {
   realtimeSpeechAudioSource,
   localAudioPlaybackPort,
@@ -85,13 +86,13 @@ export function SpeechConfigurationTest({
   }, [configurationRevision, dispose, invalidate]);
   const fail = async (run: TestRun, cause: unknown) => {
     if (active.current !== run) return;
-    const message = cause instanceof Error ? cause.message : '语音测试失败';
+    const message = sanitizeUserFacingErrorMessage(cause, '语音测试失败');
     setError(message);
     try {
       await dispose();
     } catch (cleanupError) {
       setError(
-        `${message}；清理失败：${cleanupError instanceof Error ? cleanupError.message : '资源释放失败'}`,
+        `${message}；清理失败：${sanitizeUserFacingErrorMessage(cleanupError, '资源释放失败')}`,
       );
     }
     if (!active.current) setStatus('idle');
@@ -265,7 +266,7 @@ export function SpeechConfigurationTest({
     try {
       await work();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '语音测试失败');
+      setError(sanitizeUserFacingErrorMessage(cause, '语音测试失败'));
       setStatus('idle');
     } finally {
       action.current = false;

@@ -8,9 +8,18 @@
  */
 
 import type { ChatMessage, CreateMessageInput } from '../../messages/domain/ChatMessage';
-import type { ToolPackageExposureChange } from '@shared/aiTools';
 
-/** 自主行动共用会话执行槽；用户回复游标只由普通回复与重写推进。 */
+/** 关系事件的持久消息 ID 同时标识唯一一次自主执行，重复投递不能重新取得资格。 */
+const reactionPrefix = 'direct_block:';
+export function directBlockReactionRunId(messageId: number): string {
+  return reactionPrefix + messageId;
+}
+
+export function isDirectBlockReactionRun(runId: string): boolean {
+  return runId.startsWith(reactionPrefix);
+}
+
+/** 自主行动共用会话执行槽与正式回复提交。 */
 export type ConversationTurnRunStatus =
   | 'active'
   | 'committed'
@@ -29,7 +38,7 @@ export interface ConversationTurnRun {
   kind: ConversationTurnKind;
   /** 提交 fence 的游标；普通回复也将其用作输入区间下界。 */
   replyCursorAtClaim: number;
-  /** 输入区间上界（闭区间）：claim 时会话内用户消息的 MAX(messages.id)。 */
+  /** 输入区间上界（闭区间）；空输入与领取时的回复游标相同。 */
   inputHighWatermark: number;
   /** claim 完成后的 revision 值。 */
   revisionAtClaim: number;
@@ -62,12 +71,12 @@ export interface ConversationTurnCommitItem {
   message: CreateMessageInput;
   /** 工具阶段已经提交的消息；T3 只绑定该事实，用户已删除时不得重新插入。 */
   committedMessageId?: number;
-  /** fence 成功后、消息插入前，在同一 T3 transaction 中物化跨 Feature 事实。 */
+  /** fence 成功后、消息插入前，在同一消息事务中物化跨 Feature 事实。 */
   materializeInTransaction?: (
     transaction: import('@platform/persistence').DatabaseTransactionExecutor,
     message: CreateMessageInput,
   ) => Promise<CreateMessageInput>;
-  /** T3 commit 后清理未被采用的 prepared backing；不得改变已提交业务结果。 */
+  /** 消息事务提交后清理未被采用的 prepared backing；不得改变已提交业务结果。 */
   finalizeAfterCommit?: () => Promise<void>;
   /** fence 失败或事务回滚后清理本轮尚未被事实接管的 backing。 */
   discardAfterRollback?: () => Promise<void>;
@@ -80,12 +89,6 @@ export interface ConversationTurnCommitItem {
 export type ConversationTurnCommitResult =
   | { outcome: 'committed'; messageIds: number[]; messages: ChatMessage[]; mediaAssetCandidates?: string[] }
   | { outcome: 'fence_failed' };
-
-/** 随正式回复原子提交的工具包开关；执行顺序决定同包最后一次操作。 */
-export interface ConversationToolPackageCommit {
-  assistantId: string;
-  changes: readonly ToolPackageExposureChange[];
-}
 
 /** 仅是宿主启动观测回执的版本；不授予 run 执行或提交资格。 */
 export interface ConversationHostStartAttempt {

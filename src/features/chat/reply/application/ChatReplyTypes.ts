@@ -30,8 +30,13 @@ export interface AIReplyConfig {
   apiKey: string;
   apiBaseUrl: string;
   systemPrompt?: string;
+  gender?: string | null;
+  age?: number | null;
+  signature?: string | null;
   temperature?: number | null;
   topP?: number | null;
+  thinkingMode?: import('@platform/ai').ThinkingMode;
+  thinkingPolicy?: import('@platform/ai').ThinkingPolicy;
   disableThinking?: boolean;
   reasoningEffort?: import('@platform/ai').ReasoningEffort;
   maxTokens?: number | null;
@@ -141,6 +146,7 @@ export interface AIReplyRuntimeContext {
 export type ChatContextMessage = InfrastructureChatMessage & { createdAt?: string; sourceMessageId?: number };
 
 export interface AIResponse {
+  modelReplayJson?: string;
   success: boolean;
   text: string;
   reasoningText?: string;

@@ -78,11 +78,13 @@ export type AgentRunResult = AgentRunTerminalResult;
 
 export class AgentRuntimeTerminalError extends Error {
   readonly code: AgentTerminalCode;
+  readonly terminalError?: Error;
 
-  constructor(code: AgentTerminalCode) {
+  constructor(code: AgentTerminalCode, terminalError?: Error) {
     super(code);
     this.name = 'AgentRuntimeTerminalError';
     this.code = code;
+    this.terminalError = terminalError;
   }
 }
 

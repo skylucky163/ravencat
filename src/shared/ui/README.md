@@ -29,15 +29,18 @@
 | `AppTextInput` | 不带字段外壳的输入基础控件，供聊天、通话等输入区复用 |
 | `KeyboardAvoidingContainer` | 当前原生窗口内的统一键盘避让容器 |
 | `ListItem` | 通用列表项 |
+| `MentionCandidateList` | 群聊和时刻共用的 @ 候选列表，按显示名筛选，候选范围和选中后的处理由调用方负责 |
 | `ModalSheet` | 底部弹窗 |
 | `ModelPickerModal` | 模型与用途配置共用的选择弹窗；支持忙碌、重读和标题问号说明，固定底栏并列取消选择与可选管理入口；关窗完成后才执行管理回调 |
 | `ModelManagementNavigationProvider` | 宿主注入按用途打开模型管理的能力；Feature 只传用途，shared 不持有 App 路径 |
 | `NavigationHeader` | 通用页面导航头，可在标题后显示主题主色问号并打开锚定悬浮说明 |
+| `ProfileDetailsList` / `ProfileFieldEditor` | 用户与 AI 个人资料列表及单字段编辑页共用的纯展示外壳 |
 | `Toggle` | 统一的二元开关，包含读屏状态及原生动画 |
 | `ToggleField` | 带标题和说明的开关字段，支持页面注入布局、字体、编号和自定义内容，内部使用 `Toggle` |
 | `ToggleDetailRow` | 卡片内的开关行：标题行带可选图标与开关，描述行显示灰色说明并进入详情 |
 | `Slider` | 原生手势数值滑杆，支持范围、步长、实时变化及松手通知 |
 | `SliderField` | 带标题、数值输入、范围和错误提示的滑杆字段 |
+| `WheelPicker` | 单列竖向数字滚轮：受控数值、步长吸附、格式化与读屏增减 |
 | `UserAvatar` | 用户头像 |
 
 `HeaderAddButton` 默认自带导航头右侧的点击区内边距；与设置等其他头部按钮并排、由页面提供按钮容器时传 `variant="inline"`，并用 `style` 给出尺寸。
@@ -133,6 +136,8 @@ showAppDialog({
 `SliderField` 在拖动期间只展示本地预览，松手通过 `onSetValue` 通知表单；手动输入及错误原样交给表单，
 不解析、保存或回填业务草稿。使用这两个组件的页面需位于已有的 `GestureHandlerRootView` 内。
 `npm run verify:ui-slider` 验证手势中断、快速松手、小数步长和已有页面的接入行为；`node --no-warnings tests/ui/verify-slider-gestures.mjs` 验证纵向让位、激活与取消的手势契约。
+
+`WheelPicker` 是受控的单列数字滚轮。调用方保证 `min <= max`、`step > 0`，且 `value` 在范围内按 step 对齐；只在滚动完全稳定后回传，避免惯性中途触发父级重渲染；受控值回写自身滚动结果时不重新定位，偏移未落在行上时补一次吸附。外部值变化或读屏调整会同步定位。`formatValue` 同时用于读取显示和无障碍文本，默认 `String(value)`；选中项加粗并使用主题主色，不画选中背景条。需要「时:分」等多列时由页面并排组合，不传列间联动。`npm run verify:ui-wheel-picker` 验证吸附、边界、步长、格式化、读屏增减和外部值同步。
 
 1. 创建 `.tsx` 文件
 2. 默认导出组件

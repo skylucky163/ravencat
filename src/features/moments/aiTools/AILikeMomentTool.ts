@@ -32,7 +32,7 @@ interface AILikeMomentResult {
  */
 export const definition = {
   name: 'aiLikeMoment',
-  description: '看过完整时刻后再点赞；没读内容不要点赞。省略 readReceipt 时只返回正文、图片语义与评论区，不算点赞。',
+  description: '喜欢一条时刻就点个赞。点之前先完整看过内容；不传 readReceipt 时只是把内容读给你看，不算点赞。',
   parameters: {
     type: 'object' as const,
     properties: {

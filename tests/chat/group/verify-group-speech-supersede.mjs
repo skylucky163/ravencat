@@ -433,10 +433,13 @@ function loadGroupTaskExecution(groupRuntimeUrl, turnCommitUrl, abortRegistryUrl
 function loadGroupMessageCommit(persistenceUrl, groupRuntimeUrl) {
   const mediaUrl = transpileToModuleUrl(`
     export const MEDIA_ASSET_STORAGE_BACKEND = { persistentMedia: 'persistent-media' };
+    export async function prepareMediaAssetSource() { throw new Error('此场景不打开图片选择器'); }
     export async function prepareMediaAssetBatch() { throw new Error('此群计划场景没有媒体准备'); }
   `);
   const mimeUrl = transpileToModuleUrl(read('src/features/chat/messages/application/ChatAttachmentMime.ts'));
+  const draftUrl = transpileToModuleUrl(read('src/features/chat/messages/application/ChatAttachmentDraftFiles.ts'));
   const prepareUrl = transpileToModuleUrl(read('src/features/chat/messages/application/PrepareChatAttachments.ts')
+    .replace("from './ChatAttachmentDraftFiles'", `from '${draftUrl}'`)
     .replace(/from ['"]@features\/media['"]/g, `from '${mediaUrl}'`)
     .replace(/from ['"]\.\/ChatAttachmentMime['"]/g, `from '${mimeUrl}'`));
   const metadataUrl = transpileToModuleUrl(`
@@ -469,6 +472,7 @@ function loadGroupMessageCommit(persistenceUrl, groupRuntimeUrl) {
     }
   `);
   const source = read('src/features/chat/group/application/GroupMessageCommit.ts')
+    .replace("from './GroupSpeechExecutionAbort'", `from '${loadAbortRegistryUrl()}'`)
     .replace(/from ['"]\.\.\/\.\.\/messages\/application\/PrepareChatAttachments['"]/g, `from '${prepareUrl}'`)
     .replace(/from ['"]\.\.\/\.\.\/messages\/application\/UserMessageSubmission['"]/g,
       `from '${transpileToModuleUrl(read('src/features/chat/messages/application/UserMessageSubmission.ts'))}'`)
@@ -1980,6 +1984,7 @@ async function verifyForceTerminationCommand(GroupChatRepository) {
       state.planChanges.push(groupId);
       state.onPlanChange?.(groupId);
     }
+    export function emitChatMessagesUpdated() {}
   `);
   const source = read('src/features/chat/group/application/GroupSpeechTermination.ts')
     .replace(/from ['"]\.\/ChatGroupRuntime['"]/g, `from '${groupRuntimeUrl}'`)

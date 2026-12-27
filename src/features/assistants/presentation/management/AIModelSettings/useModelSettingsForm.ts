@@ -35,9 +35,9 @@ export default function useModelSettingsForm({ aiAssistant, onUpdated }: {
     topP: topPInput.value,
     maxTokens: maxTokensInput.value,
     maxTokensField: draft.maxTokensField,
-    disableThinking: draft.disableThinking,
+    thinkingMode: draft.thinkingMode,
     reasoningEffort: draft.reasoningEffort,
-  }), [temperatureInput.value, topPInput.value, maxTokensInput.value, draft.maxTokensField, draft.disableThinking, draft.reasoningEffort]);
+  }), [temperatureInput.value, topPInput.value, maxTokensInput.value, draft.maxTokensField, draft.thinkingMode, draft.reasoningEffort]);
   return {
     ...editor, ...draft,
     // 无效草稿保留原输入，滑杆只接受已保存的合法投影。
@@ -45,9 +45,9 @@ export default function useModelSettingsForm({ aiAssistant, onUpdated }: {
     topP: topPInput.error ? aiAssistant.topP : topPInput.value,
     setApiBaseUrl: (value: string) => change({ apiBaseUrl: value, serviceConfigId: '' }),
     setApiKey: (value: string) => change({ apiKey: value, serviceConfigId: '' }),
-    setSelectedModel: (value: string) => setField('selectedModel', value, true),
+    setSelectedModel: (value: string, immediate = true) => setField('selectedModel', value, immediate),
     setEnableTools: (value: boolean) => setField('enableTools', value, true),
-    setDisableThinking: (value: boolean) => setField('disableThinking', value, true),
+    setThinkingMode: (value: ModelSettingsDraft['thinkingMode']) => setField('thinkingMode', value, true),
     setReasoningEffort: (value: ModelSettingsDraft['reasoningEffort']) => setField('reasoningEffort', value, true),
     handleTempChange: (value: string, immediate = false) => setField('tempInput', value, immediate),
     handleTopPChange: (value: string, immediate = false) => setField('topPInput', value, immediate),

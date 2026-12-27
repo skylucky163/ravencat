@@ -10,6 +10,9 @@ async function assertWorkAccess(tx: DatabaseTransactionExecutor, id: string, acc
 
 /** 备份必须使用所归档数据库的封面引用，不能用备份期间已变化的活动收纳关系替代。 */
 export async function readChatCodeCoverFileReferences(db: DatabaseReadExecutor): Promise<string[]> {
+  // 作品封面自 174 起迁入 persistent-media 并随备份归档；173 及更早快照无此表、无此列或旧封面未归档（升级时置空）。
+  const version = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+  if (version!.user_version < 174) return [];
   const rows = await db.getAllAsync<{ cover_file: string }>(
     'SELECT cover_file FROM chat_code_library WHERE cover_file IS NOT NULL');
   return rows.map(row => row.cover_file);

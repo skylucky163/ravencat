@@ -19,7 +19,12 @@ import { TokenInfo } from './TokenInfo';
 import { ReasoningHeader } from './ReasoningHeader';
 import OfficialReplicaProcessCard from './OfficialReplicaProcessCard';
 import PaperNoteMessageFrame from './PaperNoteMessageFrame';
-import { areMessageBubbleRenderStatesEquivalent, type MessageBubbleRenderState } from '../components/chatMessageRenderUtils';
+import {
+  areMessageBubbleRenderStatesEquivalent,
+  isReasoningInProgress,
+  shouldRenderMarkdownText,
+  type MessageBubbleRenderState,
+} from '../components/chatMessageRenderUtils';
 import { useChatBubbleSkins } from '../../../appearance/presentation/useChatBubbleSkins';
 import { BubbleSkinDrawing, bubbleSkinFrameStyle } from '../../../appearance/presentation/BubbleSkinDrawing';
 import type { BubbleAppearancePreview } from '../../../appearance/presentation/BubbleSkinDrawing';
@@ -206,13 +211,17 @@ function MessageBubble({
     isStandaloneAttachmentMessage,
     isStandaloneStickerMessage,
   } = renderState;
-  const shouldUseMarkdown = !codeBlock && renderState.shouldUseMarkdown;
-  const useWideMarkdownLayout = (
+  const reasoningInProgress = isReasoning && isReasoningInProgress(messageStatus);
+  const shouldUseMarkdown = useMemo(() => isReasoning
+    ? isExpanded && !reasoningInProgress && !isSharedCard && shouldRenderMarkdownText(text)
+    : !codeBlock && renderState.shouldUseMarkdown,
+  [isReasoning, isExpanded, reasoningInProgress, isSharedCard, text, codeBlock, renderState.shouldUseMarkdown]);
+  const useWideMarkdownLayout = useMemo(() => (
     !isMoonKimi
     && !isPaperNote
     && shouldUseMarkdown
     && shouldUseWideMarkdownLayout(text)
-  );
+  ), [isMoonKimi, isPaperNote, shouldUseMarkdown, text]);
   const useFullWidthLayout = useWideMarkdownLayout || sharedMoment !== null;
   const bubbleStyle = isToolStatusMessage
     ? [bubbleStyles.bubble, bubbleStyles.systemBubble, bubbleStyles.toolStatusBubble]
@@ -256,8 +265,6 @@ function MessageBubble({
     !appearancePreview && isMe && !isReasoning && !isSystem && !voice && hasTextContent
     && text.length > USER_TEXT_COLLAPSE_THRESHOLD;
   const shouldUseMoonKimiAssistantWidth = isMoonKimi && !isMe && (!isSystem || shouldRenderToolProcessCard);
-  const isReasoningInProgress =
-    isReasoning && (messageStatus === 'pending' || messageStatus === 'streaming');
   const isReasoningBodyScrollable =
     isExpanded && reasoningBodyHeight > 0 && reasoningContentHeight > reasoningBodyHeight + 8;
   const shouldUseNativeBubbleGlass =
@@ -283,6 +290,7 @@ function MessageBubble({
       markdownStyles={markdownStyles}
       plainTextStyle={plainTextStyle}
       paragraphSpacing={paragraphSpacing}
+      streamingReasoning={reasoningInProgress}
     />
   ) : null;
 
@@ -465,7 +473,7 @@ function MessageBubble({
 
         {isReasoning && shouldRenderOfficialReplicaReasoning && (
           <OfficialReplicaProcessCard
-            title={buildReasoningProcessCardTitle(isReasoningInProgress)}
+            title={buildReasoningProcessCardTitle(reasoningInProgress)}
             iconName="bulb-outline"
             theme={theme}
             styles={bubbleStyles}

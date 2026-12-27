@@ -21,34 +21,47 @@ const runtime = load('src/features/stickers/application/StickerRuntime.ts', { '@
 const progressSignals = load('src/features/stickers/application/StickerProcessingSignal.ts', {
   './StickerAnnotationChangedSignal': load('src/features/stickers/application/StickerAnnotationChangedSignal.ts'),
 });
+const stickerConfig = load('src/features/stickers/domain/StickerSystemConfig.ts');
 const models = load('src/features/stickers/application/StickerSystemModels.ts', {
   './StickerRuntime': runtime,
-  './StickerAnnotationPendingSignal': {}, './StickerEmbeddingPendingSignal': {},
+  '@shared/runtime/abortSignal': abort,
+  './StickerAnnotationPendingSignal': load('src/features/stickers/application/StickerAnnotationPendingSignal.ts'),
+  './StickerEmbeddingPendingSignal': load('src/features/stickers/application/StickerEmbeddingPendingSignal.ts'),
   './StickerProcessingSignal': progressSignals,
   './StickerAnnotationChangedSignal': load('src/features/stickers/application/StickerAnnotationChangedSignal.ts'),
-  '../domain/StickerSystemConfig': load('src/features/stickers/domain/StickerSystemConfig.ts'),
+  '../domain/StickerSystemConfig': stickerConfig,
 });
 const { SQLiteStickerRepository } = load('src/features/stickers/infrastructure/SQLiteStickerRepository.ts', {
   '@shared/runtime/abortSignal': abort,
   '@platform/persistence': { ...databaseErrors, databaseCoordinator: { openTaskExecutor: () => ({}) } },
   '../domain/Sticker': domain,
+  '../domain/StickerRepository': load('src/features/stickers/domain/StickerRepository.ts'),
 });
 const processingModule = load('src/features/stickers/infrastructure/SQLiteAIStickerProcessingRepository.ts', {
   '../domain/Sticker': domain,
   './SQLiteStickerRepository': load('src/features/stickers/infrastructure/SQLiteStickerRepository.ts', {
     '@shared/runtime/abortSignal': abort,
     '@platform/persistence': { ...databaseErrors, databaseCoordinator: { openTaskExecutor: () => ({}) } }, '../domain/Sticker': domain,
+    '../domain/StickerRepository': load('src/features/stickers/domain/StickerRepository.ts'),
   }),
 });
 const chatReplyVersionSql = load('src/features/chat/reply/infrastructure/ChatReplyVersionSql.ts');
 const { ConversationTurnRepository } = load('src/features/chat/reply/infrastructure/SQLiteConversationTurnRepository.ts', {
+  '../../messages/domain/SubstantiveUserMessage': load('src/features/chat/messages/domain/SubstantiveUserMessage.ts', {
+    './chatMessageMetadata': chatMetadata,
+  }),
   './ChatReplyVersionSql': chatReplyVersionSql,
-  '@platform/persistence': {}, '../../messages/infrastructure/ChatMessageMutationSql': {},
+  '@platform/persistence': {},
+  '../../messages/infrastructure/ChatMessageMutationSql': {
+    configureRegenerationPresentationInterrupt() {},
+    cancelRegenerationInTransaction: async () => {},
+  },
   './ChatTurnPresentationSql': load('src/features/chat/reply/infrastructure/ChatTurnPresentationSql.ts', {
     './ChatReplyVersionSql': chatReplyVersionSql,
     '../../messages/infrastructure/SQLiteMessageRepository': {}, '../../messages/domain/chatMessageMetadata': {},
   }),
   '../../messages/infrastructure/SQLiteMessageRepository': {}, '../domain/ConversationTurn': {}, '../../messages/domain': {},
+  '../application/ChatReplyErrors': { EXECUTION_TIMEOUT_ERROR_MESSAGE: '本轮回复等待超时，已自动中止', buildErrorMessagePayload: () => ({ message: {}, previewText: '' }) },
 });
 const turns = new ConversationTurnRepository();
 const { GroupChatRepository } = load('src/features/chat/group/infrastructure/SQLiteGroupChatRepository.ts', {
@@ -100,7 +113,7 @@ assert.deepEqual((await repo.searchStickers({ assistantId: 'ai-one' })).map(s =>
 assert.equal(await repo.deleteSticker('one-sticker'), false, '用户删除口不能删除 AI 收藏');
 assert.equal(await repo.deleteSticker('two-sticker', 'ai-one'), false, '角色不能删除其他角色的收藏');
 assert.equal((await aiRepo.create('ai-one', asset, '重复', null, 'ignored', now, noFence)).reused, true);
-await repo.setAutomaticRecognitionEnabled(true, now);
+await repo.setRecognitionEnabled(true, now);
 assert.equal(await repo.claimNextAnnotation('user-worker', now), null, 'AI 识别失败项不能进用户自动队列');
 
 let inspect = { mimeType: 'image/png', isAnimated: false, byteSize: 10, width: 120, height: 120 };
@@ -119,13 +132,22 @@ runtime.configureStickersRuntime({ repository: repo, media: { resolveMediaAsset:
   aiProcessing: { repository: aiRepo, executionId: 'process-1', recognize: (...args) => recognize(...args), assertCurrent: assertImageToolRunCurrent },
 });
 await repo.saveStickerSystemConfig({ recognitionModelConfigId: 'ocr', embeddingModelConfigId: 'embedding', updatedAt: now }, now);
+await repo.setRecognitionEnabled(true, now);
+await repo.setVectorizationEnabled(true, now);
 const commands = load('src/features/stickers/application/AIStickerCommands.ts', {
   '@shared/runtime/abortSignal': abort, '@platform/device': { inspectLocalImage: async () => inspect },
   '../domain/StickerEmbedding': embeddingDomain, '../domain/Sticker': domain,
+  '../domain/StickerSystemConfig': stickerConfig,
   './StickerRuntime': runtime, './StickerSystemModels': models,
 });
 const context = (assistantId = 'ai-one', source = 'manual') => ({ task: { assistantId, source }, runId: 'run-1', abortSignal: new AbortController().signal });
 const actor = context();
+await repo.setVectorizationEnabled(false, now);
+await assert.rejects(commands.processAISticker('one-sticker', 'embed', actor), /向量化表情已关闭/);
+await repo.setRecognitionEnabled(false, now);
+await assert.rejects(commands.processAISticker('one-sticker', 'recognize', actor), /视觉识别表情已关闭/);
+await repo.setRecognitionEnabled(true, now);
+await repo.setVectorizationEnabled(true, now);
 await assert.rejects(commands.maintainAISticker({ sticker_id: 'user-sticker', action: 'edit', description: '错' }, actor), /只能维护自己的/);
 await assert.rejects(commands.maintainAISticker({ sticker_id: 'two-sticker', action: 'delete' }, actor), domain.StickerNotFoundError);
 await repo.deleteSticker('two-sticker', 'ai-two');
@@ -133,8 +155,20 @@ const receivedImage = { id: 'chat-attachment', type: 'image', source: 'gallery',
 const receivedMessage = { id: 101, sessionId: 'chat', senderType: 'user', isMe: true, status: 'sent', deliveryStatus: null,
   text: '收藏这张猫猫', createdAt: now, metadataJson: JSON.stringify({ kind: 'image', attachments: [receivedImage] }) };
 const { AddOwnStickerTool, MaintainOwnStickerTool } = load('src/features/stickers/aiTools/AIStickerLibraryTools.ts', {
+  '../domain/StickerSystemConfig': stickerConfig,
   '@features/media': { mediaImageFailure: () => null }, '../domain/Sticker': domain, '../application/AIStickerCommands': commands,
 });
+await models.setStickerRecognitionEnabled(false);
+await models.setStickerVectorizationEnabled(false);
+for (const [action, capability] of [['recognize', '视觉识别表情'], ['embed', '向量化表情']]) {
+  const blocked = await MaintainOwnStickerTool.execute({ sticker_id: 'one-sticker', action }, actor);
+  assert.equal(blocked.retryable, false);
+  assert.ok(blocked.modelContent.includes(`开启「${capability}」`));
+}
+assert.equal((await AddOwnStickerTool.execute({ media_asset_id: asset.id }, context('ai-two'))).code, 'RECOGNITION_DISABLED');
+assert.equal(recognitionCalls + embeddingCalls, 0);
+await models.setStickerRecognitionEnabled(true);
+await models.setStickerVectorizationEnabled(true);
 const collected = await AddOwnStickerTool.execute({ media_asset_id: chatMetadata.getMessageAttachments(receivedMessage)[0].mediaAssetId }, context('ai-two'));
 assert.equal(collected.status, 'success', '聊天图片的媒体 ID 可以直接收藏，不需要 URL 或重新下载');
 const added = collected.data;
@@ -184,6 +218,16 @@ assert.equal((await aiRepo.getTask('one-sticker')).status, 'cancelled');
 release([[0, 1]]);
 await assert.rejects(processing, /用户发来新消息/);
 assert.equal((await commands.getStickerVectorState(await repo.getStickerById('one-sticker', 'ai-one'))).status, 'missing_or_stale');
+
+const pendingModel = new Promise(resolve => { started = resolve; });
+const inFlight = MaintainOwnStickerTool.execute({ sticker_id: 'one-sticker', action: 'embed' }, actor);
+await pendingModel;
+await models.setStickerVectorizationEnabled(false);
+release([[0, 1]]);
+assert.equal((await inFlight).code, 'VECTORIZATION_DISABLED');
+assert.equal((await aiRepo.getTask('one-sticker')).status, 'cancelled');
+assert.equal((await commands.getStickerVectorState(await repo.getStickerById('one-sticker', 'ai-one'))).status, 'missing_or_stale');
+await models.setStickerVectorizationEnabled(true);
 
 // T1 已提交但 JS 取消尚未到达时，持久回合 fence 仍拒绝副作用。
 db.exec(`INSERT INTO chat_conversations (id,kind) VALUES ('chat','direct');
@@ -683,7 +727,6 @@ assert.equal(auxiliary.route, 'ocr');
 assert.equal(auxiliary.ocrSucceeded, true);
 assert.ok(auxiliary.parts.every(p => p.type === 'text'));
 assert.equal(visionOptions.signal, visionController.signal);
-assert.equal(visionOptions.allowImageContentFallback, false);
 respond = async () => ({ success: false, text: '', error: '识图请求失败' });
 assert.equal((await resolver.resolveChatImageModelInput(visionInput)).ocrSucceeded, false);
 respond = async () => { visionController.abort(new Error('用户发来新消息')); throw new Error('模型取消'); };
@@ -718,7 +761,9 @@ const failedSticker = { ...userSticker, id: 'failed', ownerAssistantId: 'ai-two'
 const search = load('src/features/stickers/application/StickerSearch.ts', {
   '../domain/StickerEmbedding': embeddingDomain,
   '../domain/StickerSearch': load('src/features/stickers/domain/StickerSearch.ts'),
-  './StickerSystemModels': { resolveStickerEmbeddingModel: async () => model },
+  './StickerSystemModels': { resolveStickerEmbeddingModel: async () => model,
+    withStickerModelRequest: (_capability, signal, run) => run(signal ?? new AbortController().signal, {}) },
+  '../domain/StickerSystemConfig': stickerConfig,
   '@shared/runtime/abortSignal': abort,
   './StickerRuntime': { getStickersRuntimeDependencies: () => ({
     embeddings: { embedTexts: async () => [[-1, 0]] }, repository: {
@@ -773,6 +818,7 @@ const { buildChatUserMessageModelInput } = load('src/features/chat/reply/applica
   '@features/chat/messages/domain': chatMetadata, '../../messages/domain/ChatSticker': chatSticker,
   '../../messages/domain/SharedChatRecord': sharedRecord,
   '../../messages/domain/SharedMoment': sharedMoment,
+  '../../messages/application/ChatAttachmentTextReader': { readChatAttachmentText: async (attachment) => attachment.parsedText ?? null },
   './ChatReplyRuntimeDependencies': { getChatReplyRuntimeDependencies: () => ({ prompt: {
     readImageGroundingReminder: async assistantId => { assert.equal(assistantId, 'ai-two'); reminderReads++; return imageReminder; },
   } }) },
@@ -925,7 +971,7 @@ for (const webp of [
     { base64: 'FRAME', mimeType: 'image/png', width: 8, height: 6, byteSize: 5, isAnimated: false });
 }
 
-// HTTP 图片拒绝只降级一次；覆盖 complete、fetch stream 与 Android XHR stream，含工具入口。
+// HTTP 图片拒绝保留首次错误；覆盖 complete、fetch stream 与 Android XHR stream，含工具入口。
 const { BaseAIClient } = load('src/platform/ai/BaseAIClient.ts', {
   './OpenAIMessageDecoder': load('src/platform/ai/OpenAIMessageDecoder.ts'), './reasoning': load('src/platform/ai/reasoning.ts'),
   './VisionRequestImages': load('src/platform/ai/VisionRequestImages.ts', {
@@ -936,12 +982,9 @@ const { BaseAIClient } = load('src/platform/ai/BaseAIClient.ts', {
 });
 const savedFetch = globalThis.fetch, savedXHR = globalThis.XMLHttpRequest;
 const requests = [];
-let rejectionStatus = 400, rejectText = false;
+let rejectionStatus;
 const rejectedMessage = '.messages[101].image[0]: You have uploaded an unsupported image.';
-const answer = '这张图没能读取，你可以分段发送；文字聊天可以继续。';
-const replyChunk = JSON.stringify({ id: 'reply', choices: [{ index: 0, delta: { content: answer }, finish_reason: null }] });
-const doneChunk = JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] });
-const sse = `data: ${replyChunk}\n\ndata: ${doneChunk}\n\ndata: [DONE]\n\n`;
+const rejectedBody = JSON.stringify({ error: { message: rejectedMessage } });
 const imageMessages = [{ role: 'user', content: [
   { type: 'text', text: '长截图；mediaAssetId=image-1\n[视觉输入状态：原图已直接提供]\n本轮输入实际包含图片。' },
   { type: 'image_url', image_url: { url: 'data:image/png;base64,REJECTED' } },
@@ -951,16 +994,15 @@ const makeClient = () => new BaseAIClient({ baseURL: 'https://example.invalid', 
 try {
   globalThis.fetch = async (_, init) => {
     const body = JSON.parse(init.body); requests.push(body);
-    if (hasImages(body) || rejectText) return new Response(JSON.stringify({ error: { message: rejectedMessage } }), { status: rejectionStatus });
-    return body.stream ? new Response(sse) : new Response(JSON.stringify({ id: 'reply', choices: [{ message: { content: answer }, finish_reason: 'stop' }] }));
+    return new Response(rejectedBody, { status: rejectionStatus });
   };
   class MockXHR {
     open() {} setRequestHeader() {} abort() {}
     send(bodyText) {
       const body = JSON.parse(bodyText); requests.push(body);
       queueMicrotask(() => {
-        this.status = hasImages(body) || rejectText ? rejectionStatus : 200;
-        this.responseText = hasImages(body) || rejectText ? JSON.stringify({ error: { message: rejectedMessage } }) : sse;
+        this.status = rejectionStatus;
+        this.responseText = rejectedBody;
         this.onprogress?.(); this.onload();
       });
     }
@@ -968,28 +1010,18 @@ try {
   for (const transport of ['complete', 'fetch-stream', 'xhr-stream']) {
     globalThis.XMLHttpRequest = transport === 'xhr-stream' ? MockXHR : undefined;
     for (const withTools of [false, true]) {
-      const invoke = (client, options) => transport === 'complete'
-        ? withTools ? client.chatWithTools(imageMessages, [], options) : client.chat(imageMessages, options)
-        : withTools ? client.chatStreamWithTools(imageMessages, [], options) : client.chatStream(imageMessages, options);
-      requests.length = 0; rejectionStatus = 400;
-      const reply = await invoke(makeClient(), { allowImageContentFallback: true });
-      assert.equal(reply.success, true, `${transport} 应恢复文字回复`);
-      assert.equal(requests.length, 2);
-      assert.equal(hasImages(requests[1]), false);
-      assert.match(JSON.stringify(requests[1].messages), /mediaAssetId=image-1/);
-      assert.match(JSON.stringify(requests[1].messages), /未收到原图/);
-      assert.equal(JSON.stringify(requests[1].messages).includes('原图已直接提供'), false);
-      requests.length = 0; rejectText = true;
-      assert.equal((await invoke(makeClient(), { allowImageContentFallback: true })).success, false);
-      assert.equal(requests.length, 2, '文字降级也失败时停止，不形成无限重试');
-      rejectText = false;
-      requests.length = 0;
-      assert.equal((await invoke(makeClient(), { allowImageContentFallback: false })).success, false);
-      assert.equal(requests.length, 1, '工具看图严格模式不能假装成功');
-      for (const status of [401, 403, 429, 500]) {
-        requests.length = 0; rejectionStatus = status;
-        assert.equal((await invoke(makeClient(), { allowImageContentFallback: true })).success, false);
-        assert.equal(requests.length, 1, '认证、权限、配额或服务错误不重试为文字');
+      const invoke = client => transport === 'complete'
+        ? withTools ? client.chatWithTools(imageMessages, []) : client.chat(imageMessages)
+        : withTools ? client.chatStreamWithTools(imageMessages, []) : client.chatStream(imageMessages);
+      for (const status of [400, 422, 401, 403, 429, 500, 503]) {
+        requests.length = 0;
+        rejectionStatus = status;
+        const reply = await invoke(makeClient());
+        assert.equal(reply.success, false);
+        assert.equal(reply.httpStatus, status);
+        assert.ok(reply.error.includes(rejectedMessage));
+        assert.equal(requests.length, 1, transport + ' 拒图后不得改成纯文字重发');
+        assert.ok(hasImages(requests[0]));
       }
     }
   }

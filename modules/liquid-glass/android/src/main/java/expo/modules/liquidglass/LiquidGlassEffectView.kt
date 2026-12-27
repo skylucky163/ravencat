@@ -25,6 +25,7 @@ class LiquidGlassEffectView(context: Context, appContext: AppContext) :
   private var boundCapture: LiquidGlassSceneCapture? = null
   private val contentNode = RenderNode("KimiPhoneLiquidGlassEffect")
   private val liquidShader = RuntimeShader(loadShaderSource())
+  private var renderEffectDirty = true
   private var cachedBlurEffect: RenderEffect? = null
   private var cachedBlurRadius = Float.NaN
   private var retryGeneration = 0
@@ -77,28 +78,28 @@ class LiquidGlassEffectView(context: Context, appContext: AppContext) :
 
   fun setBlurRadius(value: Float) {
     blurRadius = value.coerceIn(0.01f, MAX_BLUR_RADIUS)
-    applyRenderEffect()
+    invalidateMaterial()
   }
 
   fun setCornerRadius(value: Float) {
     cornerRadius = value.coerceAtLeast(0f)
-    applyRenderEffect()
+    invalidateMaterial()
   }
 
   fun setRefractionHeight(value: Float) {
     refractionHeight = value.coerceIn(MIN_REFRACTION_HEIGHT, MAX_REFRACTION_HEIGHT)
-    applyRenderEffect()
+    invalidateMaterial()
   }
 
   fun setRefractionOffset(value: Float) {
     refractionOffset = value
       .coerceIn(MIN_REFRACTION_OFFSET, MAX_REFRACTION_OFFSET)
-    applyRenderEffect()
+    invalidateMaterial()
   }
 
   fun setDispersion(value: Float) {
     dispersion = value.coerceIn(0f, 1f)
-    applyRenderEffect()
+    invalidateMaterial()
   }
 
   fun setTintColor(value: String) {
@@ -109,12 +110,12 @@ class LiquidGlassEffectView(context: Context, appContext: AppContext) :
       return
     }
     tintColor = parsedColor
-    applyRenderEffect()
+    invalidateMaterial()
   }
 
   fun setTintAlpha(value: Float) {
     tintAlpha = value.coerceIn(0f, 1f)
-    applyRenderEffect()
+    invalidateMaterial()
   }
 
   fun setFluidShape(value: List<Double>?) {
@@ -123,8 +124,8 @@ class LiquidGlassEffectView(context: Context, appContext: AppContext) :
       value[0] >= 0 && value[3] > 0 && value[4] > 0 && value[5] > 0)) {
       "fluidShape 必须包含栏顶、球心、正球半径与正融合半径，共六个有限数值。"
     }
-    fluidShape = value?.map { dp(it.toFloat()) }?.toFloatArray()
-    applyRenderEffect()
+    fluidShape = value?.let { shape -> FloatArray(shape.size) { dp(shape[it].toFloat()) } }
+    invalidateMaterial()
   }
 
   override fun onAttachedToWindow() {
@@ -171,6 +172,11 @@ class LiquidGlassEffectView(context: Context, appContext: AppContext) :
     if (!canvas.isHardwareAccelerated) {
       reportRenderingFailure("场景 $sceneId 的液态玻璃只能在硬件加速 Canvas 上绘制。")
       return
+    }
+    // 同一帧内可能同时收到多项材质和形状属性，绘制时只创建一次效果链。
+    if (renderEffectDirty) {
+      applyRenderEffect()
+      renderEffectDirty = false
     }
     canvas.drawRenderNode(contentNode)
   }
@@ -314,10 +320,13 @@ class LiquidGlassEffectView(context: Context, appContext: AppContext) :
     canvas.drawRenderNode(capture.renderNode)
     contentNode.endRecording()
 
+    // 普通滚动只改变背景平移。只有长表面的采样原点移动时才需要更新着色器坐标。
+    if (sampleBounds.left != recordedBounds.left || sampleBounds.top != recordedBounds.top) {
+      renderEffectDirty = true
+    }
     recordedBounds.set(sampleBounds)
     lastContentOffsetX = offsetX
     lastContentOffsetY = offsetY
-    applyRenderEffect()
     return true
   }
 
@@ -337,47 +346,30 @@ class LiquidGlassEffectView(context: Context, appContext: AppContext) :
     return sampleBounds.intersect(0, 0, width, height)
   }
 
-  private fun applyRenderEffect() {
-    if (recordedBounds.isEmpty) {
-      return
-    }
+  private fun invalidateMaterial() {
+    renderEffectDirty = true
+    invalidate()
+  }
 
-    liquidShader.setFloatUniform(
-      "size",
-      floatArrayOf(width.toFloat(), height.toFloat())
-    )
+  private fun applyRenderEffect() {
+    liquidShader.setFloatUniform("size", width.toFloat(), height.toFloat())
     liquidShader.setFloatUniform("surfaceOffset", recordedBounds.left.toFloat(), recordedBounds.top.toFloat())
     val shape = fluidShape
     liquidShader.setFloatUniform("fluidEnabled", if (shape == null) 0f else 1f)
-    liquidShader.setFloatUniform("fluidBar", floatArrayOf(shape?.get(0) ?: 0f, shape?.get(5) ?: 1f))
-    liquidShader.setFloatUniform("fluidBall", floatArrayOf(
-      shape?.get(1) ?: 0f, shape?.get(2) ?: 0f,
-      shape?.get(3) ?: 1f, shape?.get(4) ?: 1f
-    ))
-    val resolvedCornerRadius = dp(cornerRadius).coerceAtMost(height / 2f)
-    liquidShader.setFloatUniform(
-      "cornerRadii",
-      floatArrayOf(
-        resolvedCornerRadius,
-        resolvedCornerRadius,
-        resolvedCornerRadius,
-        resolvedCornerRadius
-      )
-    )
+    if (shape != null) {
+      liquidShader.setFloatUniform("fluidBar", shape[0], shape[5])
+      liquidShader.setFloatUniform("fluidBall", shape[1], shape[2], shape[3], shape[4])
+    }
+    liquidShader.setFloatUniform("cornerRadius", dp(cornerRadius).coerceAtMost(minOf(width, height) / 2f))
     liquidShader.setFloatUniform("refractionHeight", dp(refractionHeight))
     liquidShader.setFloatUniform("refractionAmount", -dp(refractionOffset))
     liquidShader.setFloatUniform("depthEffect", DEFAULT_DEPTH_EFFECT)
     liquidShader.setFloatUniform("chromaticAberration", dispersion)
-    liquidShader.setFloatUniform("contrast", 0f)
-    liquidShader.setFloatUniform("whitePoint", 0f)
-    liquidShader.setFloatUniform("chromaMultiplier", 1f)
     liquidShader.setFloatUniform(
       "tintColor",
-      floatArrayOf(
-        Color.red(tintColor) / 255f,
-        Color.green(tintColor) / 255f,
-        Color.blue(tintColor) / 255f
-      )
+      Color.red(tintColor) / 255f,
+      Color.green(tintColor) / 255f,
+      Color.blue(tintColor) / 255f
     )
     liquidShader.setFloatUniform("tintAlpha", tintAlpha)
 
@@ -399,7 +391,6 @@ class LiquidGlassEffectView(context: Context, appContext: AppContext) :
       RenderEffect.createChainEffect(shaderEffect, it)
     } ?: shaderEffect
     contentNode.setRenderEffect(finalEffect)
-    invalidate()
   }
 
   private fun sourceContainsEffect(source: ViewGroup): Boolean {
@@ -424,6 +415,7 @@ class LiquidGlassEffectView(context: Context, appContext: AppContext) :
       }
 
   private fun resetContentGeometry() {
+    renderEffectDirty = true
     lastCaptureRevision = Long.MIN_VALUE
     recordedBounds.setEmpty()
   }
@@ -450,11 +442,12 @@ class LiquidGlassEffectView(context: Context, appContext: AppContext) :
     Log.e(TAG, message)
   }
 
+  // 气泡在滚动过程中频繁挂载。只共享原始文本，每个视图独立持有可变的着色器参数。
   private fun loadShaderSource(): String =
-    resources
-      .openRawResource(R.raw.ravencat_liquidglass_effect)
+    shaderSource ?: resources.openRawResource(R.raw.ravencat_liquidglass_effect)
       .bufferedReader()
       .use { it.readText() }
+      .also { shaderSource = it }
 
   private fun dp(value: Float): Float = value * resources.displayMetrics.density
 
@@ -463,6 +456,7 @@ class LiquidGlassEffectView(context: Context, appContext: AppContext) :
       context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
 
   private companion object {
+    var shaderSource: String? = null
     const val DEFAULT_SCENE_ID = "app"
     const val DEFAULT_BLUR_RADIUS = 12f
     const val DEFAULT_CORNER_RADIUS = 32f

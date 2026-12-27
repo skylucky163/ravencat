@@ -41,45 +41,6 @@ export function createModelSettingsStyles(theme: PresentationTheme) {
       marginBottom: theme.spacing.md,
     },
 
-    miniBtn: {
-      borderRadius: theme.radius.sm,
-      paddingHorizontal: 12,
-      paddingVertical: 6,
-    },
-    miniBtnPrimary: {
-      backgroundColor: theme.colors.surface.muted,
-    },
-    miniBtnText: {
-      fontSize: 13,
-      color: theme.colors.brand.primary,
-      fontWeight: '500',
-    },
-
-    modelValueBox: {
-      borderRadius: theme.radius.md,
-      paddingHorizontal: theme.spacing.md,
-      paddingVertical: 12,
-      marginBottom: theme.spacing.md,
-    },
-    modelValueBoxHighlight: {
-      backgroundColor: theme.colors.surface.muted,
-    },
-    modelValueBoxMuted: {
-      backgroundColor: theme.colors.background.app,
-    },
-    modelValueText: {
-      fontSize: 15,
-      flex: 1,
-      marginRight: 10,
-    },
-    modelValueTextHighlight: {
-      color: theme.colors.brand.primary,
-      fontWeight: '500',
-    },
-    modelValueTextMuted: {
-      color: theme.colors.text.secondary,
-    },
-
     paramInput: {
       backgroundColor: theme.colors.background.app,
       borderRadius: theme.radius.md,

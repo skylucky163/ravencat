@@ -93,7 +93,9 @@ export async function handleUserEndedCallFollowUp(call: CallSession): Promise<vo
     model: aiConfig.model,
     temperature: aiConfig.temperature,
     topP: aiConfig.topP,
-    disableThinking: aiConfig.disableThinking,
+    thinkingMode: aiConfig.thinkingMode,
+    disableThinking: aiConfig.thinkingMode === undefined ? aiConfig.disableThinking : undefined,
+    thinkingPolicy: aiConfig.thinkingPolicy,
     reasoningEffort: aiConfig.reasoningEffort,
     maxTokens: aiConfig.maxTokens == null ? aiConfig.maxTokens : Math.max(aiConfig.maxTokens, 300),
     maxTokensField: aiConfig.maxTokensField,
@@ -102,7 +104,6 @@ export async function handleUserEndedCallFollowUp(call: CallSession): Promise<vo
   const response = await client.chat(promptPack.modelMessages, {
     includeSystemPrompt: true,
     responseFormat: 'json_object',
-    allowReasoningLengthRetry: false,
   });
   if (!response.success) {
     throw new Error(response.error || '用户主动挂断后的跟进决策失败');

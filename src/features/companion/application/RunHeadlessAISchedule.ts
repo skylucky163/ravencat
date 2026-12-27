@@ -2,7 +2,6 @@
 
 import type { AgentRunResult } from '@platform/agentRuntime';
 import { getErrorDisplayInfo } from '@platform/ai';
-import { runAsCurrentHostAuthority } from '@features/assistants';
 import type {
   AISchedule,
   AIScheduleCompletionDisposition,
@@ -20,12 +19,14 @@ import {
 } from './AIScheduleRecovery';
 import { getCompanionRuntimeDependencies } from './CompanionRuntimeDependencies';
 import { runAIScheduleAutonomousAgent } from './RunAIScheduleAutonomousAgent';
+import { summarizeAutonomousRunFacts } from './AutonomousRunFacts';
+import { refreshLongingAfterSchedule } from './LongingEngine';
 
 export interface HeadlessAIScheduleData {
   triggerKind?: string | null;
   source?: string;
   eventId?: string;
-  hostAIId?: string | null;
+  ownerAIId?: string | null;
   expectedRemindAtEpochMs?: number | null;
   projectionToken?: string | null;
   createdAtEpochMs?: number;
@@ -34,7 +35,6 @@ export interface HeadlessAIScheduleData {
 
 export type HeadlessAIScheduleOutcome =
   | { status: 'ran'; result: AgentRunResult }
-  | { status: 'ignored'; reason: 'not_current_host' }
   | { status: 'ignored'; reason: 'expired_or_merged' | 'merged_chat' | 'merged_schedule' }
   | {
       status: 'ignored';
@@ -49,70 +49,61 @@ export async function runHeadlessAISchedule(
   const dependencies = getCompanionRuntimeDependencies();
   const callback = parseFormalAIScheduleCallback(data);
   await dependencies.initializeDatabase();
-  const authority = await runAsCurrentHostAuthority(callback.hostAIId, async () => {
-    const selected = await dependencies.repositories.aiSchedules.prepareDispatch({
-      scheduleId: callback.scheduleId, ownerAIId: callback.hostAIId, expectedRemindAt: callback.expectedRemindAt,
-      projectionToken: callback.projectionToken, occurredAt: new Date().toISOString(),
-    });
-    if (!selected) return null;
-    const session = await dependencies.chat.resolveCanonicalConversation({ aiId: callback.hostAIId });
-    return { selected, sessionId: session.id };
+  const selected = await dependencies.repositories.aiSchedules.prepareDispatch({
+    scheduleId: callback.scheduleId, ownerAIId: callback.ownerAIId, expectedRemindAt: callback.expectedRemindAt,
+    projectionToken: callback.projectionToken, occurredAt: new Date().toISOString(),
   });
-
-  if (authority.status !== 'not_current_host') await reconcileAIScheduleProjections();
-  if (authority.status === 'not_current_host') {
-    console.info('[RavenCatAIScheduleTask] AI Schedule callback 已过期', {
-      scheduleId: callback.scheduleId,
-      reason: authority.status,
-    });
-    return { status: 'ignored', reason: authority.status };
-  }
-
-  if (!authority.value) return { status: 'ignored', reason: 'expired_or_merged' };
-  const { sessionId, selected } = authority.value;
+  await reconcileAIScheduleProjections();
+  if (!selected) return { status: 'ignored', reason: 'expired_or_merged' };
+  const session = await dependencies.chat.resolveCanonicalConversation({ aiId: callback.ownerAIId });
+  const sessionId = session.id;
   const runId = dependencies.generateAutonomousRunId();
-  const admission = await dependencies.chat.runInConversation<HeadlessAIScheduleOutcome>(sessionId, runId,
-    { plannedAt: selected.remindAt, updatedAt: selected.updatedAt, scheduleId: selected.scheduleId,
-      triggerKind: selected.triggerKind }, async execution => {
-    if (execution.displacedRunId) {
-      const [evidence] = await dependencies.chat.listAgentActivityEvidence([execution.displacedRunId]);
-      await dependencies.repositories.aiSchedules.mergeClaimedRun(
-        execution.displacedRunId, selected.scheduleId, new Date().toISOString(), evidence?.firstVisibleAt ?? null);
-    }
-    // owner 交接期间主理身份或开关可能改变；真正开始时才 claim。
-    const currentAuthority = await runAsCurrentHostAuthority(callback.hostAIId, () =>
-      claimAndTrackAIScheduleRun(runId, () => claimAIScheduleForHeadless({
-        scheduleId: selected.scheduleId, ownerAIId: callback.hostAIId, runId,
+  try {
+    const admission = await dependencies.chat.runInConversation<HeadlessAIScheduleOutcome>(sessionId, runId,
+      { plannedAt: selected.remindAt, updatedAt: selected.updatedAt, scheduleId: selected.scheduleId,
+        triggerKind: selected.longingFollowUp ? 'longing_follow_up' : selected.triggerKind }, async execution => {
+      if (execution.displacedRunId) {
+        const [evidence] = await dependencies.chat.listAgentActivityEvidence([execution.displacedRunId]);
+        await dependencies.repositories.aiSchedules.mergeClaimedRun(
+          execution.displacedRunId, selected.scheduleId, new Date().toISOString(), evidence?.firstVisibleAt ?? null);
+      }
+      // owner 交接期间所属 AI 或开关可能改变；真正开始时由 SQLite 原子裁决。
+      const claim = await claimAndTrackAIScheduleRun(runId, () => claimAIScheduleForHeadless({
+        scheduleId: selected.scheduleId, ownerAIId: callback.ownerAIId, runId,
         claimedAt: new Date().toISOString(), expectedRemindAt: selected.remindAt,
         conversationId: sessionId,
         projectionToken: selected.updatedAt,
-      })));
-    if (currentAuthority.status === 'not_current_host') return { status: 'ignored', reason: 'not_current_host' };
-    const claim = currentAuthority.value;
-    if (claim.status !== 'claimed') {
-      console.info('[RavenCatAIScheduleTask] AI Schedule callback 未取得执行权', {
-        scheduleId: callback.scheduleId, claimStatus: claim.code,
+      }));
+      if (claim.status !== 'claimed') {
+        console.info('[RavenCatAIScheduleTask] AI Schedule callback 未取得执行权', {
+          scheduleId: callback.scheduleId, claimStatus: claim.code,
+        });
+        return { status: 'ignored', reason: 'claim_rejected', claimStatus: claim.code };
+      }
+      const result = await runClaimedAISchedule({
+        runId, sessionId,
+        claimedSchedule: claim.schedule, triggeredAt: callback.triggeredAt, signal: execution.signal,
       });
-      return { status: 'ignored', reason: 'claim_rejected', claimStatus: claim.code };
-    }
-    const result = await runClaimedAISchedule({
-      runId, sessionId,
-      claimedSchedule: claim.schedule, triggeredAt: callback.triggeredAt, signal: execution.signal,
+      return { status: 'ran', result };
+    }, signal).catch(async error => {
+      await dependencies.repositories.aiSchedules.mergeScheduled(selected.scheduleId, null, new Date().toISOString(),
+        signal?.aborted ? 'execution_interrupted' : 'dispatch_failed');
+      await reconcileAIScheduleProjections();
+      throw error;
     });
-    return { status: 'ran', result };
-  }, signal).catch(async error => {
-    await dependencies.repositories.aiSchedules.mergeScheduled(selected.scheduleId, null, new Date().toISOString(),
-      signal?.aborted ? 'execution_interrupted' : 'dispatch_failed');
-    await reconcileAIScheduleProjections();
-    throw error;
-  });
-  if (admission.status !== 'ran') {
-    await dependencies.repositories.aiSchedules.mergeScheduled(selected.scheduleId,
-      admission.status === 'superseded' ? admission.scheduleId : null, new Date().toISOString());
-    await reconcileAIScheduleProjections();
-    return { status: 'ignored', reason: admission.status === 'superseded' ? 'merged_schedule' : 'merged_chat' };
+    if (admission.status !== 'ran') {
+      await dependencies.repositories.aiSchedules.mergeScheduled(selected.scheduleId,
+        admission.status === 'superseded' ? admission.scheduleId : null, new Date().toISOString());
+      await reconcileAIScheduleProjections();
+      return { status: 'ignored', reason: admission.status === 'superseded' ? 'merged_schedule' : 'merged_chat' };
+    }
+    return admission.value;
+  } finally {
+    // 会话执行权已归还。已提交的联系与静默／中断都按当前事实重新裁决思念机会。
+    await refreshLongingAfterSchedule(callback.ownerAIId).catch(error => {
+      console.warn('[思念] 日程收口后无法重排复核', error);
+    });
   }
-  return admission.value;
 }
 
 async function runClaimedAISchedule(input: {
@@ -146,12 +137,15 @@ async function runClaimedAISchedule(input: {
       completionDisposition,
       async () => {
         const [evidence] = await getCompanionRuntimeDependencies().chat.listAgentActivityEvidence([input.runId]);
+        const facts = summarizeAutonomousRunFacts(result);
         const outcome = await consumeAIScheduleWithProjection({
           scheduleId: input.claimedSchedule.scheduleId,
           runId: input.runId,
           consumedAt: new Date().toISOString(),
           completionDisposition,
           firstVisibleAt: evidence?.firstVisibleAt ?? null,
+          hadAction: facts.hadAction,
+          countsAsSilence: facts.countsAsSilence && !input.signal?.aborted,
           failureCode: resolveScheduleFailureCode(result, input.signal),
         });
         if (outcome.status !== 'consumed' && outcome.code !== 'already_terminal') {
@@ -211,7 +205,7 @@ function logAutonomousRunTerminal(input: {
 
 function parseFormalAIScheduleCallback(data: HeadlessAIScheduleData): {
   scheduleId: string;
-  hostAIId: string;
+  ownerAIId: string;
   expectedRemindAt: string;
   projectionToken: string;
   triggeredAt: string;
@@ -221,8 +215,8 @@ function parseFormalAIScheduleCallback(data: HeadlessAIScheduleData): {
   }
   const scheduleId = data.eventId?.trim();
   if (!scheduleId) throw new Error('正式 AI Schedule callback 缺少 scheduleId');
-  const hostAIId = data.hostAIId?.trim();
-  if (!hostAIId) throw new Error('正式 AI Schedule callback 缺少 hostAIId');
+  const ownerAIId = data.ownerAIId?.trim();
+  if (!ownerAIId) throw new Error('正式 AI Schedule callback 缺少 ownerAIId');
   if (!Number.isFinite(data.expectedRemindAtEpochMs) || data.expectedRemindAtEpochMs! <= 0) {
     throw new Error('正式 AI Schedule callback 缺少有效 expectedRemindAtEpochMs');
   }
@@ -233,7 +227,7 @@ function parseFormalAIScheduleCallback(data: HeadlessAIScheduleData): {
   }
   return {
     scheduleId,
-    hostAIId,
+    ownerAIId,
     expectedRemindAt: new Date(data.expectedRemindAtEpochMs!).toISOString(),
     projectionToken,
     triggeredAt: new Date(data.createdAtEpochMs!).toISOString(),

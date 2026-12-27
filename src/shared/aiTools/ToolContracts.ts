@@ -39,6 +39,7 @@ export interface AIToolsConfig {
   isHostAI?: boolean;
   enableTools?: boolean;
   triggerSource?: string;
+  assistantBlockedUser?: boolean;
   capabilities?: string[];
   memoryParticipation?: MemoryParticipationMode;
   allowedToolNames?: string[];

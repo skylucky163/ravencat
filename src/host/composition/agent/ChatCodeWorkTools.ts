@@ -38,14 +38,14 @@ function access(context: Context) {
 
 export const ListCodeWorksTool = tool<{ scope?: 'saved' | 'unsaved' | 'all'; offset?: number }>(
   'list_code_works',
-  '查询自己创作的网页作品名和稳定 ID。scope 默认 saved（作品库），unsaved 查询未入库或已移出的作品，all 查询全部；每页20条，nextOffset 非空时可继续翻页。',
+  '看看自己做过哪些网页作品。scope 默认看作品库里的，unsaved 看没入库或已移出的，all 看全部；每次 20 条，nextOffset 非空时可继续翻。',
   { type: 'object', properties: { scope: { type: 'string', enum: ['saved', 'unsaved', 'all'] }, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false },
   async (input, context) => success({ ...await listOwnChatCodeWorks(context.task.assistantId, input.scope ?? 'saved', input.offset ?? 0) }),
 );
 
 export const GetCodeWorkTool = tool<{ work_id: string; page?: number; include_cover?: boolean }>(
   'get_code_work',
-  '读取自己作品的真实封面和原始源码。源码每页最多5000字符，page 从1开始，按 nextPage 继续。封面取当前保存的真实图片，即用户或AI上传的图片或保存时的截图。封面默认仅第一页请求。',
+  '打开自己的一个作品：看封面，也读源码。源码每页最多 5000 个字符，从第 1 页开始，按 nextPage 接着读。封面是当前保存的那张图，默认只有第一页会取。',
   { type: 'object', properties: { work_id: workId, page: { type: 'integer', minimum: 1 }, include_cover: { type: 'boolean' } }, required: ['work_id'], additionalProperties: false },
   async (input, context) => {
     const work = await getOwnChatCodeWork(context.task.assistantId, input.work_id);
@@ -75,7 +75,7 @@ export const GetCodeWorkTool = tool<{ work_id: string; page?: number; include_co
 
 export const SetCodeWorkInLibraryTool = tool<{ work_id: string; included: boolean }>(
   'set_code_work_in_library',
-  '将自己的完整网页作品加入或移出作品库。included=true 加入，false 移出。重复加入保留已有封面。',
+  '把一个作品收进作品库，或者移出去。included=true 收进来，false 移出。',
   { type: 'object', properties: { work_id: workId, included: { type: 'boolean' } }, required: ['work_id', 'included'], additionalProperties: false },
   async (input, context) => {
     const result = await setOwnChatCodeInLibrary(input.work_id, input.included, access(context));
@@ -96,7 +96,7 @@ const editWorkParameters = {
 
 export const EditCodeWorkTool = tool<{ work_id: string; title?: string; media_asset_id?: string }>(
   'edit_code_work',
-  '自主编辑自己的作品：title 修改作品名，media_asset_id 上传或替换作品封面。仅可修改已入库作品的封面，传入图片 ID，系统居中裁剪为4:3并持久保存。动态图片只取单帧。',
+  '整理自己的作品：title 改作品名，media_asset_id 换封面。只有已经收进作品库的作品才能换封面，图片会被居中裁成 4:3 保存下来；动图只取其中一帧。',
   editWorkParameters,
   async (input, context) => {
     const title = input.title?.trim();

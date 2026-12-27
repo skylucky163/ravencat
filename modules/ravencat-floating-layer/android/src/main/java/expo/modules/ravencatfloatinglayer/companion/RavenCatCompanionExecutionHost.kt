@@ -71,7 +71,7 @@ internal object RavenCatCompanionAndroidExecutionPort : RavenCatCompanionExecuti
     val accepted = ApplicationExecutionHost.post(context, "companion", mapOf(
         "wakeReason" to event.wakeReason, "source" to event.source, "eventId" to event.eventId,
         "createdAtEpochMs" to event.createdAtEpochMs.toDouble(), "scheduleRevision" to event.scheduleRevision.toDouble(),
-        "hostAIId" to event.hostAIId, "triggerKind" to event.triggerKind,
+        "ownerAIId" to event.ownerAIId, "triggerKind" to event.triggerKind,
         "expectedRemindAtEpochMs" to event.expectedRemindAtEpochMs?.toDouble(),
         "projectionToken" to event.projectionToken, "deliveryEventId" to event.deliveryEventId,
       ), 660_000L)

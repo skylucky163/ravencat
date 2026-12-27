@@ -1,4 +1,4 @@
-/** 稳定设置保存未进入 SQLite 的主题、原生装扮、服务凭据与 AI 请求诊断。 */
+/** 稳定设置保存未进入 SQLite 的主题、原生装扮与服务凭据；本机 HTTP 诊断不进入备份。 */
 
 export interface ParsedStableSettingsBackup {
   /** 仍有真实 legacy owner 时用于数据库重定位，收口后移除。 */
@@ -9,7 +9,7 @@ export interface ParsedStableSettingsBackup {
   searchCredentials?: unknown;
   /** 早期 schema 5 未导出 MCP 凭据，旧包缺少字段时不改变本机凭据。 */
   mcpCredentials?: unknown;
-  /** 旧包没有导出请求诊断，缺少字段时保留本机现有状态。 */
+  /** 早期 schema 5 曾导出请求诊断；仅为兼容解析透传，预检与恢复流程一律忽略。 */
   aiHttpDiagnostics?: unknown;
 }
 

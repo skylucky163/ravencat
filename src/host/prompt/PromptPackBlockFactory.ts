@@ -16,6 +16,7 @@ import type {
   PromptPackRuntimeContext,
   PromptPackScenario,
 } from '@shared/prompt';
+import { formatAssistantPersona } from '@shared/prompt';
 import {
   DEFAULT_ACTION_DESCRIPTION_PROMPT,
   DEFAULT_FORMAT_GUIDELINES_PROMPT,
@@ -143,15 +144,22 @@ export class PromptPackBlockFactory {
   createInteractionEnvironmentBlock(scenario: PromptPackScenario, runtime: PromptPackRuntimeContext, scheduleContext = ''): PromptPackBlock {
     const group = runtime.groupChat;
     const mail = runtime.mail;
-    const location = mail ? '你与用户的应用内邮箱' : group ? `多 AI 群聊“${group.groupName}”`
+    const mention = runtime.triggerSource === 'moment_mention';
+    const location = mention ? '朋友圈公开评论区' : mail ? '你与用户的应用内邮箱' : group ? `多 AI 群聊“${group.groupName}”`
       : scenario.startsWith('call.') ? '你与用户的通话' : '你与用户的一对一单聊';
-    const trigger = mail ? '用户寄来了一封邮件。本轮回复会作为回信进入用户的邮箱。'
+    const trigger = mention ? '用户在时刻中 @ 了你。只输出一条自然的公开回应，500 字以内，直接针对指定正文或评论，不要加名字前缀、内部 ID 或私聊内容。'
+      : mail ? '用户寄来了一封邮件。本轮回复会作为回信进入用户的邮箱。'
       : runtime.triggerSource === 'raven_cat_ai_schedule' ? '你之前设置的 AI 日程到期，当前是本次唤醒的自主活动时间，没有新的用户发言。'
       : scenario === 'ledger.reply' ? '用户新增账目后，记账应用自动触发本轮，没有新的用户发言。'
       : runtime.inputSource === 'application' ? '应用事件触发本轮；触发资料不是用户新发言。'
       : '用户输入或当前交互触发本轮。';
     return this.createReadyBlock('interaction_environment', '本轮交互环境',
-      ['【本轮交互环境】', `- 交互位置：${location}。`, `- 触发来源：${trigger}`,
+      ['【本轮交互环境】', `- 交互位置：${location}。`,
+        runtime.triggerSource === 'raven_cat_longing'
+          ? '- 你想起了对方。对方这会儿没有发来新消息。'
+          : `- 触发来源：${trigger}`,
+        ...(runtime.inputSource === 'application' && runtime.batchedUserMessageIds?.length
+          ? ['- 上面的对话包含对方先前发来、还没有回应的消息。你可以顺势接话，也可以根据近况开启别的话题。'] : []),
         ...(mail?.userBlockedAssistant ? ['- 用户目前拉黑了你。'] : []),
         ...(mail?.assistantBlockedUser ? ['- 你目前拉黑了用户。'] : []),
         ...(runtime.privateChatBlockNotice ? [`- ${runtime.privateChatBlockNotice}`] : []),
@@ -176,9 +184,9 @@ export class PromptPackBlockFactory {
   }
 
   createPersonaBlock(aiConfig: PromptPackAIConfig): PromptPackBlock {
-    const content = (aiConfig.systemPrompt || '').trim();
+    const content = formatAssistantPersona(aiConfig);
     if (!content) {
-      return this.createOmittedBlock('persona', 'AI 人设', 'aiConfig.systemPrompt:empty');
+      return this.createOmittedBlock('persona', 'AI 人设', 'aiConfig.assistantProfile:empty');
     }
     return {
       key: 'persona',
@@ -186,7 +194,7 @@ export class PromptPackBlockFactory {
       content,
       required: false,
       status: 'ready',
-      source: 'aiConfig.systemPrompt',
+      source: 'aiConfig.assistantProfile',
       truncatable: false,
       scenario: 'shared',
       placement: 'system',

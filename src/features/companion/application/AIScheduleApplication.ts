@@ -22,7 +22,7 @@ import type {
   RemoveAIScheduleCalendarInput,
 } from '../domain/AIScheduleRepository';
 import { getCompanionRuntimeDependencies } from './CompanionRuntimeDependencies';
-import { isAIScheduleRecurrence, isFollowUpInterval, nextAIScheduleTime, type AIScheduleRecurrence } from '../domain/AIScheduleTiming';
+import { isAIScheduleRecurrence, nextAIScheduleTime, type AIScheduleRecurrence } from '../domain/AIScheduleTiming';
 
 export type AIScheduleApplicationErrorCode = AIScheduleCommandErrorCode
   | 'invalid_content'
@@ -64,6 +64,7 @@ export interface ListAISchedulesQuery {
 }
 
 export interface UpdateAIScheduleCommand {
+  expectedUpdatedAt?: string;
   scheduleId: string;
   ownerAIId: string;
   remindAt?: string;
@@ -138,6 +139,17 @@ export class AIScheduleApplication {
       : { status: 'error', code: outcome.status };
   }
 
+  /** 日历跳转列表按时间向后翻页，模型工具的单次查询窗口只约束下方的范围查询。 */
+  listFuture(ownerAIId: string, after: AIScheduleListCursor | null): Promise<AIScheduleListPage> {
+    return this.dependencies.schedules.list({
+      ownerAIId,
+      futureAfter: this.dependencies.now().toISOString(),
+      status: 'scheduled',
+      after,
+      limit: MAX_LIST_LIMIT,
+    });
+  }
+
   async list(
     query: ListAISchedulesQuery,
   ): Promise<AIScheduleApplicationOutcome<'listed', { page: AIScheduleListPage }>> {
@@ -210,6 +222,7 @@ export class AIScheduleApplication {
       return { status: 'error', code: 'invalid_content' };
     }
     const outcome = await this.dependencies.schedules.updateScheduled({
+      expectedUpdatedAt: input.expectedUpdatedAt,
       scheduleId: input.scheduleId,
       ownerAIId: input.ownerAIId,
       occurredAt,
@@ -266,6 +279,8 @@ export class AIScheduleApplication {
     completionDisposition: AIScheduleCompletionDisposition;
     failureCode?: string;
     firstVisibleAt?: string | null;
+    hadAction?: boolean;
+    countsAsSilence?: boolean;
   }): Promise<AIScheduleApplicationOutcome<'consumed', { schedule: AISchedule }>> {
     if (!isAbsoluteTime(input.consumedAt)) return { status: 'error', code: 'invalid_time' };
     const outcome = await this.dependencies.schedules.consumeClaimed({
@@ -368,6 +383,8 @@ const aiScheduleApplication = new AIScheduleApplication({
 
 export const createAIScheduleCommand = (input: CreateAIScheduleInput) => aiScheduleApplication.create(input);
 export const listAISchedulesQuery = (input: ListAISchedulesQuery) => aiScheduleApplication.list(input);
+export const listFutureAISchedules = (ownerAIId: string, after: AIScheduleListCursor | null = null) =>
+  aiScheduleApplication.listFuture(ownerAIId, after);
 export const getAIScheduleQuery = (input: { scheduleId: string; ownerAIId: string }) => (
   aiScheduleApplication.get(input)
 );
@@ -392,10 +409,6 @@ export const consumeAIScheduleCommand = (input: {
   completionDisposition: AIScheduleCompletionDisposition;
   failureCode?: string;
   firstVisibleAt?: string | null;
+  hadAction?: boolean;
+  countsAsSilence?: boolean;
 }) => aiScheduleApplication.consume(input);
-
-export async function setAIScheduleFollowUpInterval(input: { scheduleId: string; ownerAIId: string; runId: string; minutes: number }) {
-  if (!isFollowUpInterval(input.minutes)) return { status: 'error' as const, code: 'invalid_time' as const };
-  const result = await getCompanionRuntimeDependencies().repositories.aiSchedules.setNextFollowUpInterval(input);
-  return result.status === 'updated' ? result : { status: 'error' as const, code: result.status };
-}

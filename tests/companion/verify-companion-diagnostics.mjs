@@ -36,6 +36,7 @@ const diagnostics = {
   device: { manufacturer: 'vivo', model: 'test-device', apiLevel: 34, packageName: 'com.example.test',
     versionName: '2.1.6', versionCode: 123, deviceIdleMode: false, powerSaveMode: false, batteryOptimizationExempt: true },
   companionSchedulingEnabled: true,
+  nextLongingReviewAtEpochMs: 50000,
   events: [event('first@v1', 'ALARM_RECEIVED', 10000, 1000), event('second@v1', 'ALARM_RECEIVED', 20000, 2000),
     event('first@v1', 'WORKER_STARTED', 31000, 1000),
     event('first@v1', 'HEADLESS_REJECTED', 31100),
@@ -79,7 +80,8 @@ const buttons = () => screen.root.findAllByType('Button');
 const text = () => screen.root.findAllByType('Text').map(node => node.props.children).join('\n');
 assert.equal(reads, 1);
 await act(async () => { buttons()[1].props.onPress(); });
-assert.match(copied, /RavenCat 日程运行诊断/);
+assert.match(copied, /RavenCat 日程与思念运行诊断/);
+assert.ok(copied.includes('下次思念复核：' + new Date(50000).toLocaleString('zh-CN', { hour12: false })));
 assert.equal(buttons()[1].props.title, '已复制');
 assert.equal(reads, 1, '复制不能重调度或重新读取');
 failure = true;

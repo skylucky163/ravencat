@@ -19,10 +19,11 @@ function invalidResponse(): ImageGenerationError {
 }
 
 function httpFailure(httpStatus: number, raw: string, apiKey: string): ImageGenerationError {
-  const error = redactAIErrorMessage(`HTTP ${httpStatus}: ${raw}`, apiKey);
-  const info = getErrorDisplayInfo(error, { httpStatus });
+  const redactedRaw = redactAIErrorMessage(`HTTP ${httpStatus}: ${raw}`, apiKey);
+  const info = getErrorDisplayInfo(redactedRaw, { httpStatus });
   const code = info.type === 'timeout' ? 'IMAGE_GENERATION_SERVER_TIMEOUT' : `IMAGE_GENERATION_${info.type.toUpperCase()}`;
-  return { success: false, error, httpStatus, code, retryable: ['timeout', 'network', 'service_busy'].includes(info.type) || httpStatus >= 500 };
+  console.warn('[ImageGenerationClient] HTTP failure:', { httpStatus, code, detail: redactedRaw });
+  return { success: false, error: info.message, httpStatus, code, retryable: ['timeout', 'network', 'service_busy'].includes(info.type) || httpStatus >= 500 };
 }
 function parseImage(body: unknown): ImageGenerationResult {
   if (typeof body !== 'object' || body === null || !('data' in body) || !Array.isArray(body.data) || body.data.length !== 1) return invalidResponse();
@@ -59,7 +60,11 @@ function readKlingEnvelope(body: unknown): { code: number; message?: unknown; da
 }
 
 function klingTaskFailure(message: unknown, httpStatus: number, apiKey: string): ImageGenerationError {
-  const error = typeof message === 'string' && message.trim() ? redactAIErrorMessage(message, apiKey) : '可灵生图任务失败';
+  const raw = typeof message === 'string' && message.trim() ? redactAIErrorMessage(message, apiKey) : '';
+  const hasTechnicalNoise = !raw || /<!doctype|<\/?(?:html|body|div|script)\b|\{\s*"[^"]+"\s*:|(?:Type|Syntax|Reference)Error\b|[\uFFFD\x00-\x08\x0E-\x1F]/i.test(raw);
+  const error = hasTechnicalNoise
+    ? getErrorDisplayInfo(raw || '可灵生图任务失败', { httpStatus: httpStatus >= 400 ? httpStatus : null }).message
+    : raw;
   return { success: false, error, httpStatus, code: 'IMAGE_GENERATION_KLING_TASK_FAILED', retryable: false };
 }
 
@@ -148,7 +153,9 @@ async function requestGeneratedImage(config: ImageGenerationConnection, prompt: 
   const isKling = config.profile.provider === 'kling';
   const isCustom = config.profile.provider === 'customOpenAIImages';
   // 诊断保留请求形状与分类，不落盘签名 URL、大块图片或提示词。
-  const capture = await beginAIHttpCapture({ url, requestBody: request.diagnosticBody, model: config.model, transport: 'complete' }, config.apiKey);
+  const capture = await beginAIHttpCapture({
+    url, requestBody: request.diagnosticBody, model: config.model, transport: 'complete', scope: 'non_chat', signal,
+  }, config.apiKey);
   const controller = new AbortController();
   const abort = () => controller.abort(signal.reason);
   signal.addEventListener('abort', abort, { once: true });
@@ -173,14 +180,10 @@ async function requestGeneratedImage(config: ImageGenerationConnection, prompt: 
         if (httpStatus === 400 || httpStatus === 422) {
           const details = readImageRequestError(raw!);
           const rejection = check && details ? readImageParameterRejection(details, check) : undefined;
-          // 拒绝响应只展示服务给出的说明，诊断保留分类即可。
-          const message = typeof details?.message === 'string'
-            ? redactAIErrorMessage(details.message, config.apiKey).replace(/https?:\/\/[^\s"'<>]+/gi, '[链接已省略]').trim().slice(0, 300) : '';
-          return { ...failure, error: `生图接口拒绝了请求（HTTP ${httpStatus}）。${message || '服务未返回具体原因，请检查模型 ID 和所选参数。'}`,
+          return { ...failure, error: `生图接口拒绝了请求，请检查模型 ID 和所选参数。（HTTP ${httpStatus}）`,
             retryable: false, rejection };
         }
-        const info = getErrorDisplayInfo(failure.error, { httpStatus });
-        return { ...failure, error: `${info.message}（HTTP ${httpStatus}）`, retryable: false };
+        return { ...failure, retryable: false };
       }
       return isKling ? { ...failure, retryable: false } : failure;
     }
@@ -195,10 +198,10 @@ async function requestGeneratedImage(config: ImageGenerationConnection, prompt: 
         const info = getErrorDisplayInfo(message);
         const code = info.type === 'timeout' ? 'IMAGE_GENERATION_SERVER_TIMEOUT' : `IMAGE_GENERATION_${info.type.toUpperCase()}`;
         capture?.setResponse(httpStatus, code);
-        return { success: false, error: message, httpStatus, code, retryable: ['timeout', 'service_busy', 'network'].includes(info.type) };
+        return { success: false, error: info.message, httpStatus, code, retryable: ['timeout', 'service_busy', 'network'].includes(info.type) };
       }
       capture?.setResponse(httpStatus, 'invalid_response');
-      return { success: false, error: isCustom ? invalidResponse().error : message, httpStatus, code: 'IMAGE_GENERATION_INVALID_RESPONSE', retryable: false };
+      return { success: false, error: invalidResponse().error, httpStatus, code: 'IMAGE_GENERATION_INVALID_RESPONSE', retryable: false };
     }
     if (config.profile.provider === 'siliconflow') {
       if (typeof parsed !== 'object' || parsed === null || !('images' in parsed)) return invalidResponse();
@@ -207,10 +210,10 @@ async function requestGeneratedImage(config: ImageGenerationConnection, prompt: 
     if (config.profile.provider === 'minimax') {
       const record = parsed as { base_resp?: { status_code?: number; status_msg?: string }; data?: { image_urls?: unknown; image_base64?: unknown } };
       if (!record || typeof record !== 'object' || !record.base_resp || record.base_resp.status_code !== 0) {
-        const error = redactAIErrorMessage(record?.base_resp?.status_msg ?? 'MiniMax 返回了无效响应', config.apiKey);
+        const rawError = redactAIErrorMessage(record?.base_resp?.status_msg ?? 'MiniMax 返回了无效响应', config.apiKey);
         capture?.setResponse(httpStatus, 'provider_error');
-        const info = getErrorDisplayInfo(error);
-        return { success: false, error, httpStatus, code: info.type === 'timeout' ? 'IMAGE_GENERATION_SERVER_TIMEOUT' : `IMAGE_GENERATION_${info.type.toUpperCase()}`, retryable: ['timeout', 'service_busy', 'network'].includes(info.type) };
+        const info = getErrorDisplayInfo(rawError);
+        return { success: false, error: info.message, httpStatus, code: info.type === 'timeout' ? 'IMAGE_GENERATION_SERVER_TIMEOUT' : `IMAGE_GENERATION_${info.type.toUpperCase()}`, retryable: ['timeout', 'service_busy', 'network'].includes(info.type) };
       }
       const data = record.data;
       if (Array.isArray(data?.image_base64) && data.image_base64.length > 0) parsed = { data: data.image_base64.map(base64 => ({ b64_json: base64 })) };
@@ -230,7 +233,7 @@ async function requestGeneratedImage(config: ImageGenerationConnection, prompt: 
     diagnosticError = timedOut ? isKling ? '等待可灵生图超时，任务可能仍在服务端运行，请先在可灵开放平台查看任务状态。'
       : isCustom ? '本地等待生图超时，服务端可能已完成生成。' : '本地等待生图超时，请手动重试；服务端可能已完成生成。'
       : isCustom ? '无法连接生图服务或读取响应，请检查网络和接口地址。'
-        : redactAIErrorMessage(error instanceof Error ? error.message : String(error), config.apiKey);
+        : getErrorDisplayInfo(redactAIErrorMessage(error instanceof Error ? error.message : String(error), config.apiKey), { httpStatus }).message;
     return { success: false, error: diagnosticError, httpStatus, code: timedOut ? 'IMAGE_GENERATION_LOCAL_TIMEOUT' : 'IMAGE_GENERATION_NETWORK', retryable: !isKling && !isCustom };
   } finally {
     clearTimeout(timer);

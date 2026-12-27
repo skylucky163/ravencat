@@ -1,7 +1,7 @@
 /** Host 对 Moment 单图理解模型、MediaAsset resolver 与持久媒体读取的唯一装配。 */
 import { resolveMediaAsset } from '@features/media';
 import type { MomentImageAnalysisExecutor } from '@features/moments/composition';
-import { createAIClient } from '@platform/ai';
+import { createAIClient, getErrorDisplayInfo } from '@platform/ai';
 import { readVisionImageAsBase64, type VisionImageReadResult } from '@platform/device';
 import { MomentImageAnalysisError } from '@features/moments';
 
@@ -42,12 +42,11 @@ export const executeMomentImageAnalysis: MomentImageAnalysisExecutor = async (re
           sourceMetadata: { mimeType, width, height, byteSize } },
       ],
     }], {
-      allowImageContentFallback: false,
-      allowReasoningLengthRetry: false,
       signal: request.signal,
     });
     if (!response.success) {
-      throw new MomentImageAnalysisError('model_request_failed', `图片理解模型请求失败：${response.error}`);
+      const display = getErrorDisplayInfo(response.error ?? '', { httpStatus: response.httpStatus });
+      throw new MomentImageAnalysisError('model_request_failed', `图片理解模型请求失败：${display.message}`);
     }
     return response.text;
   } catch (error) {

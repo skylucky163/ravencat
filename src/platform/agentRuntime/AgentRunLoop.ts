@@ -4,6 +4,7 @@ import type {
   AgentTask,
   ModelTransportMode,
 } from '@shared/aiTools';
+import { aiHttpDiagnostics } from '@platform/ai';
 import type {
   ModelEvent,
   ModelHistoryItem,
@@ -15,6 +16,7 @@ import {
   AgentBudgetGuard,
   type AgentClock,
   AGENT_TOOL_BATCH_TIMEOUT_MS,
+  AgentModelTurnTimeoutError,
   AgentToolExecutionTimeoutError,
   AgentOperationGuard,
 } from './AgentRuntimeGuards';
@@ -45,6 +47,8 @@ export interface AgentModelTurnRequest {
   /** Host 固定的已授权用途目录与本次请求的展开状态。 */
   toolInstructions?: PromptToolInstructions;
   signal: AbortSignal;
+  runId?: string;
+  stepIndex?: number;
 }
 export interface AgentRunModelGateway {
   runTurn(
@@ -52,11 +56,21 @@ export interface AgentRunModelGateway {
     emitModelEvent?: (event: ModelEvent) => void | Promise<void>
   ): Promise<ModelTurnResult>;
 }
+export interface AgentDeferredToolPackageHint {
+  packageId: string;
+  loaderToolName: string;
+}
+interface ToolCorrection {
+  code: 'TOOL_NOT_FOUND' | 'TOOL_PACKAGE_NOT_OPEN';
+  modelContent: string;
+}
 export interface AgentRunLoopContext {
   signal: AbortSignal;
   eventSink?: AgentRunEventSink;
   /** 每次请求的可见集合；只能从 task 已授权工具中收窄。 */
   resolveVisibleToolNames?: () => readonly string[];
+  /** 已授权但需先按需拆包的工具包提示；未授权或未知工具返回 undefined。 */
+  resolveDeferredToolPackage?: (toolName: string) => AgentDeferredToolPackageHint | undefined;
 }
 export interface AgentRunLoopDependencies {
   modelGateway: AgentRunModelGateway;
@@ -100,23 +114,57 @@ export class AgentRunLoop {
       // 模型已返回的回合先留在运行结果中，方便失败后诊断；记录不代表允许提案或执行。
       const step = this.recordModelTurn(state, turn, stepIndex);
       const exposedToolNames = new Set(effectiveTools.map((tool) => tool.name));
-      if (
-        (context.resolveVisibleToolNames || effectiveTools.length === 0)
-        && turn.toolCalls.some((toolCall) => !exposedToolNames.has(toolCall.name))
-      ) {
-        // Host 可以收窄本轮可见工具，不能让 task allowlist 重新放大这一边界。
-        throw new AgentRuntimeTerminalError('MODEL_PROTOCOL_ERROR');
+      const corrections = new Map<string, ToolCorrection>();
+      for (const { name } of turn.toolCalls) {
+        if (exposedToolNames.has(name)) continue;
+        if (effectiveTools.length === 0) {
+          void aiHttpDiagnostics.attachProtocolRejection({
+            runId: state.runId,
+            stepIndex,
+            reason: forceFinalResponse ? 'tool_call_in_forced_final_step' : 'tool_call_with_no_exposed_tools',
+          });
+          throw new AgentRuntimeTerminalError('MODEL_PROTOCOL_ERROR');
+        }
+        // 调用结构已由模型适配器校验。猜错名字可由模型改正，不能由宿主猜测目标并代执行。
+        if (!this.dependencies.registry.get(name)) {
+          corrections.set(name, {
+            code: 'TOOL_NOT_FOUND',
+            modelContent: `工具 ${name} 不可用，整批未执行。请从当前工具中选择并严格按定义填写参数：${[...exposedToolNames].join('、')}。`,
+          });
+          continue;
+        }
+        if (!context.resolveVisibleToolNames) continue;
+        const deferred = state.task.allowedToolNames.includes(name)
+          ? context.resolveDeferredToolPackage?.(name) : undefined;
+        if (!deferred || !exposedToolNames.has(deferred.loaderToolName)) {
+          void aiHttpDiagnostics.attachProtocolRejection({
+            runId: state.runId,
+            stepIndex,
+            reason: 'tool_package_not_open_unresolvable',
+          });
+          throw new AgentRuntimeTerminalError('MODEL_PROTOCOL_ERROR');
+        }
+        corrections.set(name, {
+          code: 'TOOL_PACKAGE_NOT_OPEN',
+          modelContent: `${name} 尚未加载，本次调用未执行。请先调用 ${deferred.loaderToolName} 加载 ${deferred.packageId}，下一步按工具定义重新调用。`,
+        });
       }
       await emitAgentEvent(context, {
         type: 'model_turn_completed',
         runId: state.runId,
         stepIndex,
         hasToolCalls: turn.toolCalls.length > 0,
+        ...(corrections.size ? { hasUnexposedTools: true } : {}),
       });
       if (turn.toolCalls.length === 0) {
         markStepCompleted(step, this.dependencies.clock.now());
         await emitStepCompleted(state, step, context);
         if (turn.assistantText.length === 0 && turn.reasoningText.length === 0 && !hasToolProducedUserVisibleOutput(state)) {
+          void aiHttpDiagnostics.attachProtocolRejection({
+            runId: state.runId,
+            stepIndex,
+            reason: 'empty_final_turn',
+          });
           throw new AgentRuntimeTerminalError('MODEL_PROTOCOL_ERROR');
         }
       } else {
@@ -131,6 +179,20 @@ export class AgentRunLoop {
             context
           );
           toolAccessClosed = toolAccessClosed || batchRejection.closeToolAccess;
+          markStepCompleted(step, this.dependencies.clock.now());
+          await emitStepCompleted(state, step, context);
+          continue;
+        }
+        if (corrections.size > 0) {
+          // 依据发出本次模型请求时的暴露快照整批拦截，拆包永远从下一次模型请求生效。
+          await rejectUnexposedToolBatch(
+            this.dependencies,
+            state,
+            step,
+            turn.toolCalls,
+            corrections,
+            context,
+          );
           markStepCompleted(step, this.dependencies.clock.now());
           await emitStepCompleted(state, step, context);
           continue;
@@ -179,6 +241,8 @@ export class AgentRunLoop {
             },
             transport: state.task.modelTransport,
             signal: operationSignal,
+            runId: state.runId,
+            stepIndex,
           },
           (event) => emitModelEvent(context, state.runId, stepIndex, event)
         )
@@ -190,6 +254,9 @@ export class AgentRunLoop {
     } catch (error) {
       if (error instanceof AgentRuntimeTerminalError) {
         throw error;
+      }
+      if (error instanceof AgentModelTurnTimeoutError) {
+        throw new AgentRuntimeTerminalError('MODEL_REQUEST_FAILED', error);
       }
       if (context.signal.aborted) {
         throw new AgentRuntimeTerminalError(terminalCodeForAgentCancellation(context.signal));
@@ -381,6 +448,38 @@ async function executeAgentToolBatch(
     dependencies.budgetGuard.assertNotCancelled(context.signal);
   }
   return { closeToolAccess };
+}
+
+async function rejectUnexposedToolBatch(
+  dependencies: AgentRunLoopDependencies,
+  state: AgentRunState,
+  step: AgentStepRecord,
+  toolCalls: readonly ModelToolCall[],
+  corrections: ReadonlyMap<string, ToolCorrection>,
+  context: AgentRunLoopContext,
+): Promise<void> {
+  for (const toolCall of toolCalls) {
+    dependencies.budgetGuard.assertNotCancelled(context.signal);
+    await emitAgentEvent(context, {
+      type: 'tool_call_proposed',
+      runId: state.runId,
+      stepIndex: step.stepIndex,
+      toolCallId: toolCall.id,
+      toolName: toolCall.name,
+    });
+    state.toolCallCount += 1;
+    const outcome: AgentToolOutcome = {
+      status: 'error',
+      retryable: true,
+      metadata: { currentRunOnly: true },
+      ...(corrections.get(toolCall.name) ?? {
+        code: 'TOOL_NOT_EXECUTED',
+        modelContent: '同批包含不可用的工具，整批未执行。请修正后重新组织调用。',
+      }),
+    };
+    recordToolOutcome(state, step, toolCall, outcome, null, dependencies.clock);
+    await emitToolCompleted(state, step, toolCall.id, toolCall.name, outcome, context);
+  }
 }
 
 async function rejectAgentToolBatch(

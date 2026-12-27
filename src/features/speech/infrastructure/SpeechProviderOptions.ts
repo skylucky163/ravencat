@@ -1,5 +1,6 @@
 import type { SpeechConnectionConfig } from '../domain/SpeechProvider';
 import { readSpeechMetadata } from '../application/SpeechProviderCatalog';
+import { fetchModelList } from '@platform/ai';
 
 export interface SpeechProviderOption {
   value: string;
@@ -10,12 +11,16 @@ export interface SpeechProviderOptions {
   voices: SpeechProviderOption[];
 }
 
-/** 官方目录只提供选择项，不修改资产或用户当前选择。 */
+/** 模型与音色目录只提供选择项，不修改资产或用户当前选择。 */
 export async function listSpeechProviderOptions(
   configuration: SpeechConnectionConfig,
   signal?: AbortSignal,
 ): Promise<SpeechProviderOptions> {
   const provider = readSpeechMetadata(configuration.metadataJson).provider;
+  if (provider === 'openai' || provider === 'openaiCompatible') {
+    const models = await fetchModelList(configuration.baseURL, configuration.apiKey, { signal });
+    return { models: models.map(({ id, name }) => ({ value: id, label: name })), voices: [] };
+  }
   const headers =
     provider === 'elevenlabs'
       ? { 'xi-api-key': configuration.apiKey }

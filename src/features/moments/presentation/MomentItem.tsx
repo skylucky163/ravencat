@@ -24,6 +24,8 @@ import { MediaAssetImage } from '@features/media';
 
 interface MomentItemProps {
   detail?: boolean;
+  highlightCommentId?: string;
+  onTargetLayout?: (node: Pick<View, 'measureLayout'>) => void;
   item: MomentRecord;
   currentUserId?: string;
   onLike?: (momentId: string) => void;
@@ -32,7 +34,8 @@ interface MomentItemProps {
   onComment?: (
     momentId: string,
     content: string,
-    parentCommentId?: string | null
+    parentCommentId?: string | null,
+    mentions?: readonly string[]
   ) => Promise<void>;
   /** 删除自己的时刻；reject 时由本组件给出反馈并保留当前 UI。 */
   onDelete?: (momentId: string) => Promise<void> | void;
@@ -45,7 +48,7 @@ type RenderedMomentComment = MomentComment & {
 };
 
 function MomentItem({
-  detail = false,
+  detail = false, highlightCommentId, onTargetLayout,
   item,
   currentUserId = SELF_USER_PROFILE_ID,
   onLike,
@@ -126,11 +129,11 @@ function MomentItem({
    * reject 时什么都不动——草稿与 reply target 必须留给用户重试，弹窗也保持打开；
    * 错误由 CommentInputModal 统一反馈。
    */
-  const handleSubmitComment = useCallback(async () => {
+  const handleSubmitComment = useCallback(async (mentions: readonly string[]) => {
     const finalText = commentTextRef.current.trim();
     if (!finalText) return;
 
-    await onComment?.(item.id, finalText, replyTarget?.id || null);
+    await onComment?.(item.id, finalText, replyTarget?.id || null, mentions);
     commentTextRef.current = '';
     setCommentText('');
     setReplyTarget(null);
@@ -270,7 +273,9 @@ function MomentItem({
                   });
 
                   return (
-                    <View key={comment.id} style={styles.commentRow}>
+                    <View key={comment.id} style={[styles.commentRow, comment.id === highlightCommentId && {
+                      borderLeftWidth: 3, borderColor: theme.colors.brand.primary, paddingLeft: 6,
+                    }]} onLayout={comment.id === highlightCommentId ? event => onTargetLayout?.(event.currentTarget) : undefined}>
                       <TouchableOpacity
                         style={styles.commentContentWrapper}
                         onPress={() => isAIComment && handleReplyToAIComment(comment)}
@@ -333,9 +338,10 @@ function MomentItem({
       />
 
       <CommentInputModal
+        momentId={item.id}
         visible={showCommentInput}
         commentText={commentText}
-        placeholder={replyTarget ? `回复 ${replyTarget.userName}...` : '评论...'}
+        placeholder={replyTarget ? `回复 ${replyTarget.userName}...` : '评论… 输入 @ 邀请 AI 回应'}
         submitLabel={replyTarget ? '回复' : '发表'}
         onChangeText={handleCommentTextChange}
         onClose={() => setShowCommentInput(false)}

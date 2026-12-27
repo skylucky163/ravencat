@@ -16,6 +16,7 @@ import type {
   ProcessAIReplyCallbacks,
 } from './ChatReplyTypes';
 import type { PromptPackBlock } from '@shared/prompt';
+import { loadChatSegmentationSupport } from '@shared/theme/themeStorage';
 import { getDirectChatBlock } from '../../conversation/application/DirectChatBlocking';
 import { isDirectChatBlocked } from '../../conversation/domain/DirectChatBlock';
 import { buildChatReplyDeclinePromptBlock } from './ReplyTaskPromptBlocks';
@@ -90,6 +91,7 @@ async function executeProactiveChatReply(
   const correlationId = params.correlationId || undefined;
   const runtimeContext: AIReplyRuntimeContext = {
     inputSource: 'application',
+    supportsMultipleBubbles: await loadChatSegmentationSupport(),
     allowSilentReply: skipBlocked,
     abortSignal: params.abortSignal,
     executionDeadlineAt: params.executionDeadlineAt,

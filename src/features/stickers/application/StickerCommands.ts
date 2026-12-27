@@ -24,6 +24,7 @@ import {
 import { emitStickerAnnotationChanged } from './StickerAnnotationChangedSignal';
 import { emitStickerEmbeddingPending } from './StickerEmbeddingPendingSignal';
 import { getStickersRuntimeDependencies } from './StickerRuntime';
+import { StickerCapabilityDisabledError } from '../domain/StickerSystemConfig';
 
 export interface ImportStickerInput {
   sourceUri: string;
@@ -35,6 +36,8 @@ export interface ImportStickerInput {
   isAnimated?: boolean;
   groupId?: string | null;
   name?: string | null;
+  /** 清单缺名称时的展示名，不代表用户已手填语义。 */
+  derivedName?: string;
   description?: string | null;
   tags?: readonly string[];
   emotion?: string | null;
@@ -120,7 +123,7 @@ export async function importSticker(input: ImportStickerInput): Promise<ImportSt
 
   const fileName = input.fileName?.trim() || null;
   const name = normalizeBoundedName(
-    input.name ?? deriveStickerName(fileName),
+    input.name ?? input.derivedName ?? deriveStickerName(fileName),
     'Sticker 名称',
     120,
   );
@@ -136,7 +139,8 @@ export async function importSticker(input: ImportStickerInput): Promise<ImportSt
     {
       storageBackend: MEDIA_ASSET_STORAGE_BACKEND.persistentImage,
       sourceUri,
-      fileName,
+      // 缩放后的 PNG 可能来自 JPEG 或 WebP，存储后缀以实际编码为准，原名仍留在收藏上。
+      fileName: mimeType === 'image/png' ? 'image.png' : fileName,
       mimeType,
       width,
       height,
@@ -170,7 +174,7 @@ export async function importSticker(input: ImportStickerInput): Promise<ImportSt
         isFavorite: false,
         useCount: 0,
         lastUsedAt: null,
-        annotationStatus: description ? 'ready' : isAnimated || input.name !== undefined || tags.length > 0 || emotion ? 'manual_required' : 'pending',
+        annotationStatus: input.name || description ? 'ready' : isAnimated || tags.length > 0 || emotion ? 'manual_required' : 'pending',
         annotationError: null,
         semanticRevision: 1,
         createdAt: now,
@@ -209,6 +213,40 @@ export async function createStickerGroup(
     updatedAt: now,
   };
   return runtime.repository.createGroup(command);
+}
+
+/**
+ * 导入后批量归组：只移动本批新增且仍未分组的用户 Sticker。
+ * 新组创建与移动在同一事务提交；目标失效、项离开用户库或已有分组时整批回滚。
+ */
+export async function groupImportedStickers(
+  stickerIds: readonly string[],
+  target: { groupId: string } | { newGroupName: string },
+): Promise<StickerGroup> {
+  const runtime = getStickersRuntimeDependencies();
+  const normalizedIds = normalizeImportedStickerIds(stickerIds);
+  if ('groupId' in target) {
+    const groupId = requireId(target.groupId, 'Sticker 分组');
+    return runtime.repository.groupUngroupedStickers({
+      stickerIds: normalizedIds,
+      target: { groupId },
+      updatedAt: runtime.now(),
+    });
+  }
+  const name = normalizeBoundedName(target.newGroupName, 'Sticker 分组名称', 80);
+  const now = runtime.now();
+  const newGroup: CreateStickerGroupInput = {
+    id: runtime.generateId(),
+    name,
+    sortOrder: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+  return runtime.repository.groupUngroupedStickers({
+    stickerIds: normalizedIds,
+    target: { newGroup },
+    updatedAt: now,
+  });
 }
 
 export async function renameStickerGroup(groupId: string, name: string): Promise<StickerGroup> {
@@ -306,7 +344,8 @@ export async function claimStickerAnnotation(
 /** 失败项只有显式重试才重新入队，复用原来的持久 claim 与执行宿主。 */
 export async function retryStickerAnnotation(stickerId: string): Promise<void> {
   const runtime = getStickersRuntimeDependencies();
-  await runtime.repository.retryAnnotation(requireId(stickerId, 'Sticker'), runtime.now());
+  const result = await runtime.repository.retryAnnotation(requireId(stickerId, 'Sticker'), runtime.now());
+  if (result === 'disabled') throw new StickerCapabilityDisabledError('recognition');
   emitStickerAnnotationChanged();
   emitStickerAnnotationPending();
 }
@@ -323,26 +362,6 @@ export async function completeStickerAnnotation(
   );
   emitStickerAnnotationChanged();
   // 识别完成后进入 embedding pending；向量化失败不影响 ready 状态。
-  emitStickerEmbeddingPending();
-  return completed;
-}
-
-/** 动态媒体不能自动识别时，由用户补充语义并直接完成到 ready。 */
-export async function completeStickerAnnotationManually(
-  stickerId: string,
-  metadata: StickerAnnotationMetadata,
-): Promise<Sticker> {
-  const runtime = getStickersRuntimeDependencies();
-  const normalized = normalizeStickerMetadata(metadata);
-  if (!normalized.description) {
-    throw new Error('手动完成 Sticker 标注必须提供非空描述');
-  }
-  const completed = await runtime.repository.completeAnnotationManually(
-    requireId(stickerId, 'Sticker'),
-    normalized,
-    runtime.now(),
-  );
-  emitStickerAnnotationChanged();
   emitStickerEmbeddingPending();
   return completed;
 }
@@ -409,6 +428,19 @@ function normalizeStickerMetadata(metadata: StickerAnnotationMetadata): StickerA
 function normalizeGroupId(groupId: string | null | undefined): string | null {
   const normalized = groupId?.trim() ?? '';
   return normalized || null;
+}
+
+function normalizeImportedStickerIds(stickerIds: readonly string[]): string[] {
+  if (stickerIds.length === 0) throw new Error('导入分组至少需要一个 Sticker');
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const value of stickerIds) {
+    const id = requireId(value, 'Sticker');
+    if (seen.has(id)) throw new Error(`导入分组包含重复的 Sticker：${id}`);
+    seen.add(id);
+    normalized.push(id);
+  }
+  return normalized;
 }
 
 function normalizeDimension(value: number | null | undefined, label: string): number | null {

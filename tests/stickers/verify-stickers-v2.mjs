@@ -16,6 +16,7 @@
  */
 
 import { repoRoot as ROOT } from '../helpers/repo-root.mjs';
+import { loadTypeScriptModule } from '../helpers/load-typescript-module.mjs';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
@@ -584,13 +585,15 @@ function seedMediaAsset(db, id) {
 function seedSticker(db, row) {
   db.prepare(
     `INSERT INTO stickers (
-       id, media_asset_id, group_id, name, description, tags_json, emotion,
+       id, media_asset_id, owner_assistant_id, group_id, name, description, tags_json, emotion,
        mime_type, is_animated, is_favorite, use_count, last_used_at,
-       annotation_status, semantic_revision, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       annotation_status, annotation_error, annotation_claim_id, annotation_claimed_at, annotation_requested,
+       semantic_revision, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     row.id,
     row.mediaAssetId,
+    row.ownerAssistantId ?? null,
     row.groupId ?? null,
     row.name,
     row.description ?? null,
@@ -602,7 +605,24 @@ function seedSticker(db, row) {
     row.useCount ?? 0,
     row.lastUsedAt ?? null,
     row.annotationStatus ?? 'ready',
+    row.annotationError ?? null,
+    row.annotationClaimId ?? null,
+    row.annotationClaimedAt ?? null,
+    row.annotationRequested ? 1 : 0,
     row.semanticRevision ?? 1,
+    row.createdAt ?? '2026-09-01T00:00:00.000Z',
+    row.updatedAt ?? '2026-09-01T00:00:00.000Z',
+  );
+}
+
+function seedGroup(db, row) {
+  db.prepare(
+    `INSERT INTO sticker_groups (id, name, sort_order, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(
+    row.id,
+    row.name,
+    row.sortOrder ?? 0,
     row.createdAt ?? '2026-09-01T00:00:00.000Z',
     row.updatedAt ?? '2026-09-01T00:00:00.000Z',
   );
@@ -679,6 +699,8 @@ const repositoryModule = await loader.load(
 );
 const runtimeModule = await loader.load('src/features/stickers/application/StickerRuntime.ts');
 const commandsModule = await loader.load('src/features/stickers/application/StickerCommands.ts');
+const queriesModule = await loader.load('src/features/stickers/application/StickerQueries.ts');
+const stickerRepositoryModule = await loader.load('src/features/stickers/domain/StickerRepository.ts');
 const aiSearchModule = await loader.load('src/features/stickers/application/StickerSearch.ts');
 const systemModelsModule = await loader.load(
   'src/features/stickers/application/StickerSystemModels.ts',
@@ -787,6 +809,7 @@ for (let index = 1; index <= SEED_TOTAL; index += 1) {
 main.db.exec('COMMIT');
 
 await systemModelsModule.setStickerEmbeddingModel(EMBEDDING_MODEL_ID);
+await systemModelsModule.setStickerVectorizationEnabled(true);
 
 const uiPage = await main.repository.searchStickers({ readyOnly: true, limit: 200 });
 assert.equal(uiPage.length, 200, '普通列表查询仍然按 STICKER_LIST_LIMIT 分页');
@@ -860,7 +883,7 @@ assert.equal(countStickerRows(capacity.db), 500);
 // ---------------------------------------------------------------------------
 const revision = createStickerHarness();
 revision.activate();
-await systemModelsModule.setStickerAutomaticRecognitionEnabled(true);
+await systemModelsModule.setStickerRecognitionEnabled(true);
 
 seedMediaAsset(revision.db, 'asset-edit');
 seedSticker(revision.db, {
@@ -974,7 +997,7 @@ seedSticker(revision.db, {
   annotationStatus: 'manual_required',
   isAnimated: true,
 });
-await commandsModule.completeStickerAnnotationManually('sticker-manual', {
+await commandsModule.editStickerMetadata('sticker-manual', {
   description: '手动补充的含义',
 });
 const manualCompleted = readStickerRow(revision.db, 'sticker-manual');
@@ -990,7 +1013,7 @@ seedSticker(revision.db, {
   annotationStatus: 'manual_required',
   isAnimated: true,
 });
-await commandsModule.completeStickerAnnotationManually('sticker-manual-same', {
+await commandsModule.editStickerMetadata('sticker-manual-same', {
   description: '已有含义',
 });
 assert.equal(
@@ -1189,6 +1212,7 @@ seedMediaAsset(fallback.db, 'asset-f6');
 seedSticker(fallback.db, { id: 'sticker-0006', mediaAssetId: 'asset-f6', name: '无语' });
 
 await systemModelsModule.setStickerEmbeddingModel(EMBEDDING_MODEL_ID);
+await systemModelsModule.setStickerVectorizationEnabled(true);
 
 function stickerIds(stickers) {
   return stickers.map((sticker) => sticker.id);
@@ -1287,6 +1311,19 @@ assert.notDeepEqual(
   'Case C 存在 valid 向量时结果不得等于纯词面排序',
 );
 
+const beforeDisabledSearch = fallback.embeddingRequests.calls;
+await systemModelsModule.setStickerVectorizationEnabled(false);
+assert.deepEqual(stickerIds(await aiSearchModule.searchStickersForAI({ query: FALLBACK_QUERY })), lexicalExpectation);
+assert.equal(fallback.embeddingRequests.calls, beforeDisabledSearch, '已有匹配旧向量时，关闭后也不能把搜索词交给向量模型');
+await systemModelsModule.setStickerVectorizationEnabled(true);
+fallback.embeddingRequests.beforeReply = () => systemModelsModule.setStickerVectorizationEnabled(false);
+assert.deepEqual(stickerIds(await aiSearchModule.searchStickersForAI({ query: FALLBACK_QUERY })), lexicalExpectation,
+  '查询期间关闭向量化，迟到的查询向量不参与排序');
+fallback.embeddingRequests.beforeReply = null;
+await systemModelsModule.setStickerVectorizationEnabled(true);
+assert.deepEqual(stickerIds(await aiSearchModule.searchStickersForAI({ query: FALLBACK_QUERY })), stickerIds(partialValidResult),
+  '重新开启后仍可使用已有索引');
+
 try {
   fallback.embeddingRequests.beforeReply = async () => { throw new Error('模拟查询向量服务失败'); };
   assert.deepEqual(
@@ -1334,6 +1371,7 @@ const processingModule = await loader.load('src/features/stickers/application/St
 const indexing = createStickerHarness({ maxEmbeddingBatchSize: 10 });
 indexing.activate();
 await systemModelsModule.setStickerEmbeddingModel(EMBEDDING_MODEL_ID);
+await systemModelsModule.setStickerVectorizationEnabled(true);
 
 async function assertPublishedStickerIndex(expectedReadyCount) {
   const progress = await processingModule.getStickerProcessingProgress();
@@ -1497,9 +1535,10 @@ indexing.db.close();
 const processingSignals = await loader.load('src/features/stickers/application/StickerProcessingSignal.ts');
 const progressHarness = createStickerHarness();
 progressHarness.activate();
-await systemModelsModule.setStickerAutomaticRecognitionEnabled(true);
+await systemModelsModule.setStickerRecognitionEnabled(true);
 await systemModelsModule.setStickerRecognitionModel(RECOGNITION_MODEL_ID);
 await systemModelsModule.setStickerEmbeddingModel(EMBEDDING_MODEL_ID);
+await systemModelsModule.setStickerVectorizationEnabled(true);
 for (let index = 0; index < 203; index++) {
   seedMediaAsset(progressHarness.db, `progress-asset-${index}`);
   seedSticker(progressHarness.db, { id: `progress-${String(index).padStart(3, '0')}`,
@@ -1640,33 +1679,36 @@ for (const version of [160, 161]) {
   }
 }
 
-// 自动开关不影响显式单张操作，手动语义拥有优先于在途识别结果的提交资格。
+// 识别总开关关闭时自动与手动都不发起；开启后手动语义仍优先于在途识别结果。
 const policy = createStickerHarness();
 policy.activate();
 await systemModelsModule.setStickerRecognitionModel(RECOGNITION_MODEL_ID);
-assert.equal((await systemModelsModule.getStickerSystemConfig()).automaticRecognitionEnabled, false);
+assert.equal((await systemModelsModule.getStickerSystemConfig()).recognitionEnabled, false);
 for (const id of ['a-manual', 'b-before', 'c-edit', 'd-name', 'e-retry']) {
   seedMediaAsset(policy.db, `asset-${id}`);
   seedSticker(policy.db, { id, mediaAssetId: `asset-${id}`, name: id, annotationStatus: 'pending' });
 }
-assert.equal(await commandsModule.claimStickerAnnotation(), null, '配置模型不等于开启自动识别');
+assert.equal(await commandsModule.claimStickerAnnotation(), null, '配置模型不等于开启识别');
+await assert.rejects(commandsModule.retryStickerAnnotation('a-manual'), /视觉识别表情已关闭/);
+assert.equal(await commandsModule.claimStickerAnnotation(), null, '关闭期间不领取任何请求');
+await systemModelsModule.setStickerRecognitionEnabled(true);
 await commandsModule.retryStickerAnnotation('a-manual');
 const manualClaim = await commandsModule.claimStickerAnnotation();
-assert.equal(manualClaim.manual, true, '关闭自动识别时仍允许显式单张请求');
+assert.equal(manualClaim.sticker.id, 'a-manual');
+assert.equal(manualClaim.manual, true, '开启后显式单张请求带手动标记');
 await commandsModule.completeStickerAnnotation({ stickerId: manualClaim.sticker.id, claimId: manualClaim.claimId, metadata: { description: '手动请求结果' } });
-assert.equal(await commandsModule.claimStickerAnnotation(), null, '单张请求不能连带处理其他 pending');
 await systemModelsModule.setStickerRecognitionModel(null);
 await commandsModule.editStickerMetadata('b-before', { description: '未配置模型时用户手填的描述' });
 await systemModelsModule.setStickerRecognitionModel(RECOGNITION_MODEL_ID);
-await systemModelsModule.setStickerAutomaticRecognitionEnabled(true);
 const disabledClaim = await commandsModule.claimStickerAnnotation();
-assert.equal(disabledClaim.sticker.id, 'c-edit', '重新配置模型和开启自动识别不能覆盖已手填的旧图');
+assert.equal(disabledClaim.sticker.id, 'c-edit', '重新配置模型和开启识别不能覆盖已手填的旧图');
 assert.equal(disabledClaim.manual, false);
-await systemModelsModule.setStickerAutomaticRecognitionEnabled(false);
+await systemModelsModule.setStickerRecognitionEnabled(false);
 await assert.rejects(commandsModule.completeStickerAnnotation({ stickerId: disabledClaim.sticker.id, claimId: disabledClaim.claimId,
   metadata: { description: '关闭开关后的旧结果' } }), /claim/);
 assert.equal(await commandsModule.claimStickerAnnotation(), null);
-await systemModelsModule.setStickerAutomaticRecognitionEnabled(true);
+await assert.rejects(commandsModule.retryStickerAnnotation('c-edit'), /视觉识别表情已关闭/);
+await systemModelsModule.setStickerRecognitionEnabled(true);
 const editedClaim = await commandsModule.claimStickerAnnotation();
 await commandsModule.editStickerMetadata(editedClaim.sticker.id, { description: '用户亲自填写的描述' });
 await assert.rejects(commandsModule.completeStickerAnnotation({ stickerId: editedClaim.sticker.id, claimId: editedClaim.claimId,
@@ -1674,21 +1716,95 @@ await assert.rejects(commandsModule.completeStickerAnnotation({ stickerId: edite
 assert.equal((await policy.repository.getStickerById(editedClaim.sticker.id)).description, '用户亲自填写的描述');
 assert.equal((await policy.repository.getStickerById(editedClaim.sticker.id)).annotationStatus, 'ready');
 await commandsModule.editStickerMetadata('d-name', { name: '只改名称也应停止自动覆盖' });
-assert.equal((await policy.repository.getStickerById('d-name')).annotationStatus, 'manual_required');
+assert.equal((await policy.repository.getStickerById('d-name')).annotationStatus, 'ready', '手填名称即可完成标注');
 const remaining = await commandsModule.claimStickerAnnotation();
 assert.equal(remaining.sticker.id, 'e-retry', '人工修改项不再被自动领取');
 await commandsModule.failStickerAnnotation({ stickerId: remaining.sticker.id, claimId: remaining.claimId, error: '请求失败' });
-await systemModelsModule.setStickerAutomaticRecognitionEnabled(false);
+await systemModelsModule.setStickerRecognitionEnabled(false);
+await assert.rejects(commandsModule.retryStickerAnnotation('e-retry'), /视觉识别表情已关闭/);
+await systemModelsModule.setStickerRecognitionEnabled(true);
 await commandsModule.retryStickerAnnotation('e-retry');
 const oneRetry = await commandsModule.claimStickerAnnotation();
 await commandsModule.failStickerAnnotation({ stickerId: oneRetry.sticker.id, claimId: oneRetry.claimId, error: '单张仍失败' });
 assert.equal(await commandsModule.claimStickerAnnotation(), null, '手动失败仍需用户再次操作，不自动循环');
 policy.db.close();
 
+// 两个开关都关闭时不识别也不向量化；显式功能返回「请先开启」提示而不请求模型。
+const gates = createStickerHarness();
+gates.activate();
+await systemModelsModule.setStickerRecognitionModel(RECOGNITION_MODEL_ID);
+await systemModelsModule.setStickerEmbeddingModel(EMBEDDING_MODEL_ID);
+for (const id of ['gate-pending', 'gate-ready']) {
+  seedMediaAsset(gates.db, `asset-${id}`);
+  seedSticker(gates.db, { id, mediaAssetId: `asset-${id}`, name: id,
+    annotationStatus: id === 'gate-pending' ? 'pending' : 'ready' });
+}
+const gateConfig = await systemModelsModule.getStickerSystemConfig();
+assert.deepEqual([gateConfig.recognitionEnabled, gateConfig.vectorizationEnabled], [false, false], '两个开关默认关闭');
+assert.equal(await commandsModule.claimStickerAnnotation(), null);
+await assert.rejects(commandsModule.retryStickerAnnotation('gate-pending'), /视觉识别表情已关闭/);
+assert.deepEqual(await embeddingsModule.generateStickerEmbeddingBatch(), { embeddedCount: 0 });
+await assert.rejects(embeddingsModule.backfillMissingStickerEmbeddings(), /向量化表情已关闭/);
+await assert.rejects(embeddingsModule.backfillMissingStickerEmbeddings('gate-ready'), /向量化表情已关闭/);
+await assert.rejects(embeddingsModule.rebuildStickerEmbeddingIndex(), /向量化表情已关闭/);
+assert.equal(gates.embeddingRequests.calls, 0, '关闭期间不请求向量模型');
+await systemModelsModule.setStickerRecognitionEnabled(true);
+await commandsModule.retryStickerAnnotation('gate-pending');
+assert.equal((await commandsModule.claimStickerAnnotation()).sticker.id, 'gate-pending', '识别开关单独开启即可识别');
+assert.deepEqual(await embeddingsModule.generateStickerEmbeddingBatch(), { embeddedCount: 0 }, '向量化仍关闭');
+await systemModelsModule.setStickerRecognitionEnabled(false);
+await systemModelsModule.setStickerVectorizationEnabled(true);
+assert.equal(await commandsModule.claimStickerAnnotation(), null, '只开启向量化时，先前的单张识别请求不能绕过开关');
+await assert.rejects(commandsModule.retryStickerAnnotation('gate-pending'), /视觉识别表情已关闭/);
+await embeddingsModule.rebuildStickerEmbeddingIndex();
+assert.equal(gates.embeddingRequests.calls, 1, '向量化开关单独开启即可建立索引');
+await systemModelsModule.setStickerVectorizationEnabled(false);
+await commandsModule.editStickerMetadata('gate-pending', { name: '猫', description: '手动填写猫的含义' });
+assert.deepEqual(await embeddingsModule.generateStickerEmbeddingBatch(), { embeddedCount: 0 });
+assert.equal(gates.embeddingRequests.calls, 1, '两个开关关闭时允许手填，但即使有已发布索引也不自动向量化');
+await systemModelsModule.setStickerVectorizationEnabled(true);
+assert.equal((await embeddingsModule.generateStickerEmbeddingBatch()).embeddedCount, 1, '独立开启向量化可补齐手填含义');
+
+// 模型可能延迟响应取消。重新开启时，在途批次退出后仍应继续处理。
+{
+  const scheduled = [];
+  let startedSignal;
+  const finish = Promise.withResolvers();
+  const resumed = Promise.withResolvers();
+  const queue = loadTypeScriptModule('src/host/runtime/StickerEmbeddingQueueCoordinator.ts', {
+    'react-native': { InteractionManager: { runAfterInteractions: callback => {
+      scheduled.push(callback);
+      if (startedSignal) resumed.resolve();
+      return { cancel: () => scheduled.splice(scheduled.indexOf(callback), 1) };
+    } } },
+    '@shared/runtime/abortSignal': loadTypeScriptModule('src/shared/runtime/abortSignal.ts'),
+    '@features/assistants': { subscribeAuxiliaryModelsChanged() {} },
+    '@features/stickers/composition': { syncStickerEmbeddingModel: systemModelsModule.syncStickerEmbeddingModel },
+    '@features/stickers': { ...embeddingPendingModule, ...embeddingsModule,
+      generateStickerEmbeddingBatch: ({ signal }) => { startedSignal = signal; return finish.promise; } },
+  });
+  queue.configureStickerEmbeddingQueue();
+  queue.setStickerEmbeddingForegroundActive(true);
+  queue.requestStickerEmbeddingRun();
+  scheduled.shift()();
+  await systemModelsModule.setStickerVectorizationEnabled(false);
+  assert.equal(startedSignal.aborted, true);
+  await systemModelsModule.setStickerVectorizationEnabled(true);
+  assert.equal(scheduled.length, 0, '上一批退出前不并发处理');
+  finish.resolve({ embeddedCount: 0 });
+  await resumed.promise;
+  assert.equal(scheduled.length, 1);
+  await systemModelsModule.setStickerVectorizationEnabled(false);
+  assert.equal(scheduled.length, 0, '关闭后撤回尚未开始的批次');
+  await queue.stopStickerEmbeddingQueueForReset();
+}
+gates.db.close();
+
 // 切回同一模型版本时保留39条有效旧索引，显式补齐只请求新增的第40张。
 const retainedIndex = createStickerHarness();
 retainedIndex.activate();
 await systemModelsModule.setStickerEmbeddingModel(EMBEDDING_MODEL_ID);
+await systemModelsModule.setStickerVectorizationEnabled(true);
 for (let index = 0; index < 40; index++) {
   const id = `retained-${index}`;
   seedMediaAsset(retainedIndex.db, `asset-${id}`);
@@ -1731,6 +1847,439 @@ retainedIndex.db.close();
   assert.equal(protectedRow.description, '升级前已手填');
   assert.equal(protectedRow.semantic_revision, 2);
   db.close();
+}
+
+// 198 升级补出向量化开关列；已有安装按是否已选向量模型保留原行为。
+for (const configured of [true, false]) {
+  const db = createCurrentDatabase();
+  db.exec(`ALTER TABLE sticker_system_config DROP COLUMN vectorization_enabled;
+    INSERT INTO sticker_system_config (id, automatic_recognition_enabled, created_at, updated_at)
+      VALUES ('global', 1, '2026-09-01', '2026-09-01');
+    PRAGMA user_version = 197;`);
+  if (configured) {
+    db.exec(`INSERT INTO auxiliary_model_configs (id, capability_kind, name, base_url, model, created_at, updated_at)
+      VALUES ('cfg-vector', 'embedding', '向量', 'https://example.invalid', 'embed', '2026-09-01', '2026-09-01');
+      UPDATE sticker_system_config SET embedding_model_config_id = 'cfg-vector' WHERE id = 'global';`);
+  }
+  const readFlag = () => db.prepare("SELECT vectorization_enabled FROM sticker_system_config WHERE id = 'global'").get()?.vectorization_enabled;
+  await runMigrations(createAdapter(db));
+  assert.equal(readFlag(), configured ? 1 : 0, '已有安装保留原向量化行为');
+  assert.equal(db.prepare("SELECT automatic_recognition_enabled FROM sticker_system_config WHERE id = 'global'").get().automatic_recognition_enabled, 1);
+  db.exec("UPDATE sticker_system_config SET vectorization_enabled = 0 WHERE id = 'global';");
+  await runMigrations(createAdapter(db));
+  assert.equal(readFlag(), 0, '重新启动不覆盖用户已改的开关');
+  db.close();
+}
+
+// ---------------------------------------------------------------------------
+// 12. 导出全量查询：完整用户库、混合标注状态、AI 私库隔离、普通分页不变
+// ---------------------------------------------------------------------------
+const exportLibrary = createStickerHarness();
+exportLibrary.activate();
+seedGroup(exportLibrary.db, { id: 'export-group', name: '导出分组', sortOrder: 3 });
+exportLibrary.db.prepare('INSERT INTO ai_assistants (id) VALUES (?)').run('ai-private');
+const exportStatuses = ['ready', 'pending', 'manual_required', 'failed', 'processing'];
+for (let index = 1; index <= 500; index += 1) {
+  const id = `export-${String(index).padStart(4, '0')}`;
+  const timestamp = new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString();
+  seedMediaAsset(exportLibrary.db, `asset-${id}`);
+  const annotationStatus = exportStatuses[(index - 1) % exportStatuses.length];
+  seedSticker(exportLibrary.db, {
+    id,
+    mediaAssetId: `asset-${id}`,
+    groupId: index % 4 === 0 ? 'export-group' : null,
+    name: `导出表情 ${index}`,
+    description: index % 5 === 0 ? null : `描述 ${index}`,
+    tags: index % 3 === 0 ? ['标签'] : [],
+    emotion: index % 2 === 0 ? '开心' : null,
+    annotationStatus,
+    annotationError: annotationStatus === 'failed' ? '识别失败' : null,
+    annotationClaimId: annotationStatus === 'processing' ? `claim-${id}` : null,
+    annotationClaimedAt: annotationStatus === 'processing' ? '2026-09-01T00:00:00.000Z' : null,
+    annotationRequested: annotationStatus === 'pending' && index % 2 === 0 ? 1 : 0,
+    isFavorite: index % 7 === 0,
+    useCount: index % 6,
+    lastUsedAt: index % 6 > 0 ? timestamp : null,
+    semanticRevision: 1 + (index % 3),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  });
+}
+for (let index = 1; index <= 4; index += 1) {
+  const id = `ai-private-${index}`;
+  seedMediaAsset(exportLibrary.db, `asset-${id}`);
+  seedSticker(exportLibrary.db, {
+    id,
+    mediaAssetId: `asset-${id}`,
+    ownerAssistantId: 'ai-private',
+    name: `AI 私库 ${index}`,
+    annotationStatus: 'ready',
+    createdAt: '2026-12-31T00:00:00.000Z',
+    updatedAt: '2026-12-31T00:00:00.000Z',
+  });
+}
+
+const exportStickers = await queriesModule.listUserStickersForExport();
+const expectedExportIds = Array.from(
+  { length: 500 },
+  (_, offset) => `export-${String(500 - offset).padStart(4, '0')}`,
+);
+assert.equal(exportStickers.length, 500, '导出必须覆盖完整 500 张用户库，不能被 200 条分页截断');
+assert.deepEqual(exportStickers.map((sticker) => sticker.id), expectedExportIds, '导出顺序与普通全部列表一致');
+assert.ok(
+  !exportStickers.some((sticker) => sticker.id.startsWith('ai-private-')),
+  '导出不得包含任何 AI 私库记录',
+);
+const exportedById = new Map(exportStickers.map((sticker) => [sticker.id, sticker]));
+assert.equal(exportedById.get('export-0001').annotationStatus, 'ready');
+assert.equal(exportedById.get('export-0002').annotationStatus, 'pending');
+assert.equal(exportedById.get('export-0003').annotationStatus, 'manual_required');
+assert.equal(exportedById.get('export-0004').annotationStatus, 'failed');
+assert.equal(exportedById.get('export-0005').annotationStatus, 'processing');
+assert.equal(exportedById.get('export-0004').groupId, 'export-group', '已分组项保留分组归属');
+assert.equal(exportedById.get('export-0001').groupId, null, '未分组项保留空分组');
+assert.equal(exportedById.get('export-0007').isFavorite, true);
+assert.equal(exportedById.get('export-0007').useCount, 1);
+assert.equal(exportedById.get('export-0007').semanticRevision, 2);
+assert.equal(exportLibrary.embeddingRequests.calls, 0, '导出查询不请求向量或模型');
+
+const ordinaryPage = await queriesModule.listStickers({ mode: 'all' });
+assert.equal(ordinaryPage.length, 200, '普通全部列表仍保持 200 条分页上限');
+assert.deepEqual(ordinaryPage.map((sticker) => sticker.id), expectedExportIds.slice(0, 200));
+assert.ok(!ordinaryPage.some((sticker) => sticker.id === 'export-0001'), '第 201 张之后仍落在普通分页之外');
+
+// ---------------------------------------------------------------------------
+// 13. 导入后批量分组：已有组/新组、仅移动本批、冲突原子回滚、向量保持有效
+// ---------------------------------------------------------------------------
+const grouping = createStickerHarness();
+grouping.activate();
+seedGroup(grouping.db, { id: 'group-existing', name: '已有分组', sortOrder: 2 });
+seedGroup(grouping.db, { id: 'group-other', name: '其他分组', sortOrder: 1 });
+seedGroup(grouping.db, { id: 'group-deleted', name: '将被删除的分组', sortOrder: 4 });
+grouping.db.prepare('INSERT INTO ai_assistants (id) VALUES (?)').run('ai-group');
+
+function seedGroupingSticker(id, options = {}) {
+  seedMediaAsset(grouping.db, `asset-${id}`);
+  seedSticker(grouping.db, {
+    id,
+    mediaAssetId: `asset-${id}`,
+    name: `表情 ${id}`,
+    description: `描述 ${id}`,
+    tags: ['标签'],
+    emotion: '平静',
+    ...options,
+  });
+  return { ...grouping.db.prepare('SELECT * FROM stickers WHERE id = ?').get(id) };
+}
+
+const batchIds = ['batch-1', 'batch-2', 'batch-3'];
+seedGroupingSticker('batch-1', {
+  annotationStatus: 'ready',
+  semanticRevision: 2,
+  isFavorite: true,
+  useCount: 3,
+  lastUsedAt: '2026-09-10T00:00:00.000Z',
+});
+seedEmbedding(grouping.db, {
+  stickerId: 'batch-1',
+  modelConfigId: EMBEDDING_MODEL_ID,
+  modelConfigUpdatedAt: MODEL_UPDATED_AT,
+  semanticRevision: 2,
+  vector: [1, 0, 0],
+});
+seedGroupingSticker('batch-2', {
+  annotationStatus: 'pending',
+  annotationRequested: true,
+  semanticRevision: 1,
+});
+seedGroupingSticker('batch-3', {
+  annotationStatus: 'manual_required',
+  description: null,
+  tags: [],
+  emotion: null,
+  semanticRevision: 4,
+});
+const otherUngroupedBefore = seedGroupingSticker('other-ungrouped', {});
+const existingGroupedBefore = seedGroupingSticker('already-grouped', {
+  groupId: 'group-other',
+  annotationStatus: 'ready',
+});
+const batchBefore = new Map(batchIds.map((id) => [
+  id,
+  { ...grouping.db.prepare('SELECT * FROM stickers WHERE id = ?').get(id) },
+]));
+const embeddingsBefore = grouping.db.prepare('SELECT * FROM sticker_embeddings ORDER BY sticker_id').all();
+const existingGroupRow = grouping.db.prepare('SELECT * FROM sticker_groups WHERE id = ?').get('group-existing');
+const embeddingCallsBefore = grouping.embeddingRequests.calls;
+
+const movedToExisting = await commandsModule.groupImportedStickers(batchIds, { groupId: 'group-existing' });
+assert.deepEqual(movedToExisting, {
+  id: existingGroupRow.id,
+  name: existingGroupRow.name,
+  sortOrder: existingGroupRow.sort_order,
+  createdAt: existingGroupRow.created_at,
+  updatedAt: existingGroupRow.updated_at,
+}, '移入已有组返回该组实体');
+for (const id of batchIds) {
+  const before = batchBefore.get(id);
+  const after = { ...grouping.db.prepare('SELECT * FROM stickers WHERE id = ?').get(id) };
+  assert.equal(after.group_id, 'group-existing');
+  assert.notEqual(after.updated_at, before.updated_at, '批量分组更新必要时间');
+  assert.deepEqual(
+    { ...after, group_id: before.group_id, updated_at: before.updated_at },
+    before,
+    '分组只改变归属与 updated_at，不改语义版本、标注、收藏或使用记录',
+  );
+}
+assert.deepEqual(
+  grouping.db.prepare('SELECT * FROM sticker_embeddings ORDER BY sticker_id').all(),
+  embeddingsBefore,
+  '分组不得改动或删除已有向量',
+);
+assert.equal(grouping.embeddingRequests.calls, embeddingCallsBefore, '分组不得触发向量重建或模型请求');
+const needingEmbeddingAfterMove = await grouping.repository.listReadyStickersNeedingEmbedding({
+  modelConfigId: EMBEDDING_MODEL_ID,
+  modelConfigUpdatedAt: MODEL_UPDATED_AT,
+  dimension: 3,
+}, 20);
+assert.ok(
+  !needingEmbeddingAfterMove.some((sticker) => sticker.id === 'batch-1'),
+  '分组不使语义向量失效',
+);
+assert.deepEqual(
+  { ...grouping.db.prepare('SELECT * FROM stickers WHERE id = ?').get('other-ungrouped') },
+  otherUngroupedBefore,
+  '其他未分组项保持原状',
+);
+assert.deepEqual(
+  { ...grouping.db.prepare('SELECT * FROM stickers WHERE id = ?').get('already-grouped') },
+  existingGroupedBefore,
+  '库中已有项保持原有分组',
+);
+
+seedGroupingSticker('batch-new-1', { annotationStatus: 'ready', semanticRevision: 3 });
+seedGroupingSticker('batch-new-2', { annotationStatus: 'pending' });
+const duplicateFirstImport = await commandsModule.importSticker({
+  sourceUri: 'file:///verify/imported-duplicate.png',
+  fileName: 'existing-duplicate.png',
+  mimeType: 'image/png',
+  fileSize: 1024,
+  width: 64,
+  height: 64,
+});
+const duplicateSecondImport = await commandsModule.importSticker({
+  sourceUri: 'file:///verify/imported-duplicate.png',
+  fileName: 'existing-duplicate.png',
+  mimeType: 'image/png',
+  fileSize: 1024,
+  width: 64,
+  height: 64,
+});
+assert.equal(duplicateSecondImport.stickerReused, true, '重复素材导入仍复用既有收藏');
+assert.equal(duplicateSecondImport.sticker.id, duplicateFirstImport.sticker.id);
+const existingDuplicateBefore = { ...grouping.db.prepare('SELECT * FROM stickers WHERE id = ?').get(duplicateFirstImport.sticker.id) };
+const newBatchBefore = new Map(['batch-new-1', 'batch-new-2'].map((id) => [
+  id,
+  { ...grouping.db.prepare('SELECT * FROM stickers WHERE id = ?').get(id) },
+]));
+const groupsBeforeNew = grouping.db.prepare('SELECT * FROM sticker_groups ORDER BY id').all();
+
+const movedToNew = await commandsModule.groupImportedStickers(
+  ['batch-new-1', 'batch-new-2'],
+  { newGroupName: '  新建分组  ' },
+);
+assert.equal(movedToNew.name, '新建分组', '新组名称沿用现有裁切规则');
+assert.equal(movedToNew.sortOrder, 0, '新组排序沿用现有默认值');
+assert.ok(movedToNew.id && !['group-existing', 'group-other', 'group-deleted'].includes(movedToNew.id));
+const storedNewGroup = grouping.db.prepare('SELECT * FROM sticker_groups WHERE id = ?').get(movedToNew.id);
+assert.ok(storedNewGroup, '新组创建与移动在同一事务提交');
+assert.equal(storedNewGroup.name, '新建分组');
+for (const id of ['batch-new-1', 'batch-new-2']) {
+  const before = newBatchBefore.get(id);
+  const after = { ...grouping.db.prepare('SELECT * FROM stickers WHERE id = ?').get(id) };
+  assert.equal(after.group_id, movedToNew.id);
+  assert.deepEqual(
+    { ...after, group_id: before.group_id, updated_at: before.updated_at },
+    before,
+    '移入新组同样只改变归属与 updated_at',
+  );
+}
+assert.deepEqual(
+  { ...grouping.db.prepare('SELECT * FROM stickers WHERE id = ?').get(duplicateFirstImport.sticker.id) },
+  existingDuplicateBefore,
+  '库内已有重复项不在本批 ID 内，应保持原状',
+);
+assert.equal(
+  (await queriesModule.listStickerGroups()).length,
+  groupsBeforeNew.length + 1,
+  '只新增请求的一个分组',
+);
+
+assert.equal(await commandsModule.deleteStickerGroup('group-deleted'), true);
+seedGroupingSticker('rollback-1', { annotationStatus: 'ready' });
+seedGroupingSticker('rollback-2', { annotationStatus: 'pending' });
+seedGroupingSticker('rollback-grouped', { groupId: 'group-other' });
+seedGroupingSticker('rollback-ai', { ownerAssistantId: 'ai-group', annotationStatus: 'ready' });
+const stickersBeforeFailure = grouping.db.prepare('SELECT * FROM stickers ORDER BY id').all();
+const groupsBeforeFailure = grouping.db.prepare('SELECT * FROM sticker_groups ORDER BY id').all();
+function assertGroupingRollback() {
+  assert.deepEqual(
+    grouping.db.prepare('SELECT * FROM stickers ORDER BY id').all(),
+    stickersBeforeFailure,
+    '分组失败必须整批回滚，不移动任何一项',
+  );
+  assert.deepEqual(
+    grouping.db.prepare('SELECT * FROM sticker_groups ORDER BY id').all(),
+    groupsBeforeFailure,
+    '分组失败不得留下空组或其他分组变化',
+  );
+}
+
+await assert.rejects(
+  () => commandsModule.groupImportedStickers(['rollback-1', 'rollback-2'], { groupId: 'group-deleted' }),
+  (error) => error instanceof stickerDomainModule.StickerGroupNotFoundError,
+  '目标分组已删除必须报告冲突',
+);
+assertGroupingRollback();
+
+await assert.rejects(
+  () => commandsModule.groupImportedStickers(['rollback-1', 'missing-sticker'], { newGroupName: '不应创建' }),
+  (error) => error instanceof stickerDomainModule.StickerNotFoundError,
+  '批次项已不在用户库必须报告冲突',
+);
+assertGroupingRollback();
+
+await assert.rejects(
+  () => commandsModule.groupImportedStickers(['rollback-1', 'rollback-ai'], { groupId: 'group-existing' }),
+  (error) => error instanceof stickerDomainModule.StickerNotFoundError,
+  'AI 私库项不属于用户库，必须按缺失拒绝',
+);
+assertGroupingRollback();
+
+await assert.rejects(
+  () => commandsModule.groupImportedStickers(['rollback-1', 'rollback-grouped'], { newGroupName: '不应创建' }),
+  (error) => error instanceof stickerRepositoryModule.StickerAlreadyGroupedError,
+  '批次项已被其他操作分组必须报告冲突',
+);
+assertGroupingRollback();
+
+await assert.rejects(
+  () => commandsModule.groupImportedStickers(['rollback-1', 'rollback-grouped'], { groupId: 'group-existing' }),
+  (error) => error instanceof stickerRepositoryModule.StickerAlreadyGroupedError,
+  '移入已有组同样不得覆盖其他操作已设置的分组',
+);
+assertGroupingRollback();
+
+await assert.rejects(
+  () => commandsModule.groupImportedStickers(['rollback-1'], { newGroupName: '   ' }),
+  /名称不能为空/,
+);
+await assert.rejects(
+  () => commandsModule.groupImportedStickers(['rollback-1'], { newGroupName: '长'.repeat(81) }),
+  /不能超过 80/,
+);
+await assert.rejects(
+  () => commandsModule.groupImportedStickers([], { newGroupName: '空批次' }),
+  /至少需要/,
+);
+await assert.rejects(
+  () => commandsModule.groupImportedStickers(['rollback-1', 'rollback-1'], { groupId: 'group-existing' }),
+  /重复/,
+);
+assertGroupingRollback();
+
+const retriedGroup = await commandsModule.groupImportedStickers(['rollback-1'], { newGroupName: '重新选择' });
+assert.equal(retriedGroup.name, '重新选择');
+assert.equal(
+  grouping.db.prepare('SELECT group_id FROM stickers WHERE id = ?').get('rollback-1').group_id,
+  retriedGroup.id,
+  '失败后保留的批次 ID 可重新选择分组成功',
+);
+assert.equal(grouping.db.prepare('SELECT group_id FROM stickers WHERE id = ?').get('rollback-2').group_id, null);
+assert.equal(
+  grouping.db.prepare('SELECT group_id FROM stickers WHERE id = ?').get('rollback-grouped').group_id,
+  'group-other',
+);
+
+// 资源包往返使用真实命令、查询和 SQLite。仅替代设备、网络及物理文件读写。
+{
+  const format = loadTypeScriptModule('src/features/stickers/domain/StickerPackFormat.ts', {
+    './Sticker': stickerDomainModule,
+  });
+  const offline = new Map();
+  const device = {
+    createRandomUUID: () => 'task',
+    inspectLocalImage: async uri => {
+      const gif = uri.endsWith('cat.gif') || offline.get(uri) === 'images/001.gif';
+      return { mimeType: gif ? 'image/gif' : 'image/png', byteSize: 4096, width: 48, height: 48, isAnimated: gif };
+    },
+    getCachedZipReader: () => ({
+      extract: async (_archive, path, target) => { offline.set(target, path); return 4096; },
+    }),
+  };
+  const platform = {
+    'expo-file-system': {
+      Directory: class { create() {} delete() {} },
+      File: class { constructor(_dir, path) { this.uri = 'file:///cache/' + path; } delete() {} },
+      Paths: { cache: 'file:///cache' },
+    },
+    '@platform/device': device,
+    '../domain/Sticker': stickerDomainModule,
+    '../domain/StickerPackFormat': format,
+  };
+  const imports = loadTypeScriptModule('src/features/stickers/application/StickerPackImport.ts', {
+    ...platform,
+    '@shared/runtime/abortSignal': loadTypeScriptModule('src/shared/runtime/abortSignal.ts'),
+    '@platform/web': { downloadWebImage: async url => ({ ok: true, data: { uri: 'file:///cache/' + url.split('/').pop() } }) },
+    './StickerCommands': commandsModule,
+  });
+  const exports = loadTypeScriptModule('src/features/stickers/application/StickerPackExport.ts', {
+    ...platform, './StickerPackImport': imports, './StickerQueries': queriesModule,
+    '@platform/device/ArchiveTransfer': {},
+  });
+  const sender = createStickerHarness();
+  sender.activate();
+  const first = await imports.runStickerImport([
+    ...imports.createJsonImportEntries(format.STICKER_PACK_JSON_EXAMPLE),
+    ...imports.createLinkImportEntries('重复猫 不应覆盖 https://example.com/cat.gif'),
+    ...imports.createLocalImageImportEntries([{ uri: 'file:///plain.png', fileName: 'plain.png' }]),
+    ...imports.createLinkImportEntries('委屈求抱抱 https://example.com/hug.png'),
+  ]);
+  assert.deepEqual([first.added, first.duplicated, first.failed], [3, 1, 0]);
+  const library = await queriesModule.listUserStickersForExport();
+  const ordered = first.addedStickerIds.map(id => library.find(item => item.id === id));
+  const plan = await exports.buildStickerExportPlan(ordered, '测试包');
+  assert.deepEqual(plan.missing, []);
+  const recipient = createStickerHarness();
+  recipient.activate();
+  const batch = await imports.runStickerImport(imports.createZipImportEntries('file:///cache/test.zip', plan.manifestText));
+  assert.deepEqual(batch.annotation, { ready: 2, pending: 1, manualRequired: 0 });
+  const [gifId, staticId, namedId] = batch.addedStickerIds;
+  const named = await queriesModule.getStickerById(namedId);
+  assert.equal(named.name, '委屈求抱抱');
+  assert.equal(named.description, null, '两段式名称可单独往返，不复制成含义');
+  assert.equal(named.annotationStatus, 'ready');
+  const gif = await queriesModule.getStickerById(gifId);
+  assert.equal(gif.groupId, null);
+  assert.equal(gif.isAnimated, true);
+  assert.equal(gif.description, '撒娇求安慰');
+  assert.deepEqual(gif.tags, ['撒娇', '委屈']);
+  assert.equal((await aiSearchModule.searchStickersForAI({ query: '安慰' }))[0].id, gifId);
+  assert.equal(recipient.embeddingRequests.calls, 0, '无向量模型仍可按含义关键词找到导入的动态图');
+  assert.equal(await commandsModule.claimStickerAnnotation(), null, '导入不绕过自动识别开关');
+  const group = await commandsModule.groupImportedStickers(batch.addedStickerIds, { newGroupName: '猫猫' });
+  assert.equal((await queriesModule.getStickerById(staticId)).groupId, group.id);
+  await systemModelsModule.setStickerRecognitionEnabled(true);
+  const plainClaim = await commandsModule.claimStickerAnnotation();
+  assert.equal(plainClaim.sticker.id, staticId, '只对无语义静态图识别');
+  await commandsModule.failStickerAnnotation({ stickerId: staticId, claimId: plainClaim.claimId, error: '识别失败' });
+  assert.equal(await commandsModule.claimStickerAnnotation(), null, '手填名称跳过识别');
+  await systemModelsModule.setStickerRecognitionEnabled(false);
+  await systemModelsModule.setStickerEmbeddingModel(EMBEDDING_MODEL_ID);
+  await systemModelsModule.setStickerVectorizationEnabled(true);
+  await embeddingsModule.rebuildStickerEmbeddingIndex();
+  assert.deepEqual(recipient.embeddingRequests.batchSizes, [2], '只有名称也能向量化，识别失败的静态图不参与');
+  assert.equal((await aiSearchModule.searchStickersForAI({ query: '想被哄哄' }))[0].id, gifId);
 }
 
 console.log('verify:stickers-v2 全部通过');

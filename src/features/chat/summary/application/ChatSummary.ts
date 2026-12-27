@@ -3,7 +3,7 @@ import { buildSharedMomentText } from '../../messages/domain/SharedMoment';
 import { randomUUID } from 'expo-crypto';
 import { throwIfAbortSignalAborted } from '@shared/runtime/abortSignal';
 import { emitChatSummaryChanged, getChatSummaryRuntime } from './ChatSummaryRuntime';
-import { DEFAULT_CHAT_SUMMARY_SETTINGS, ChatSummaryEditError, type ChatSummaryTextEdit, ChatSummaryGenerationError, hasChatSummaryFixedStart, type ChatSummaryTaskClaim, type ChatSummaryModelInput, type ChatSummarySettingsPatch, type ChatSummarySearchInput, type ChatSummarySegment, type ChatSummaryContextOptions, ChatBackgroundContextOptions } from '../domain/ChatSummaryRepository';
+import { DEFAULT_CHAT_SUMMARY_SETTINGS, ChatSummaryEditError, type ChatSummaryTextEdit, ChatSummaryGenerationError, hasChatSummaryFixedStart, type ChatSummaryTaskClaim, type ChatSummaryModelInput, type ChatSummarySettingsPatch, type ChatSummarySearchInput, type ChatSummarySegment, type ChatSummaryContextOptions, ChatBackgroundContextOptions, type ChatSummaryRewriteExpected, type ChatSummaryRewriteResult } from '../domain/ChatSummaryRepository';
 import { buildSharedChatRecordText } from '../../messages/domain/SharedChatRecord';
 import { getChatConversationRuntimeDependencies } from '../../conversation/application/ChatConversationRuntime';
 import type { DatabaseTransactionExecutor } from '@platform/persistence';
@@ -33,6 +33,24 @@ export async function createChatSummary(conversationId: string, content: string)
 }
 export async function editChatSummary(conversationId: string, segmentId: string, content: string) {
   await getChatSummaryRuntime().repository.edit(conversationId, segmentId, requireSummaryContent(content), new Date().toISOString());
+  emitChatSummaryChanged(conversationId);
+}
+export function getChatSummaryRewriteAvailability(conversationId: string, segmentId: string) {
+  return getChatSummaryRuntime().repository.readPrimaryRewriteAvailability(conversationId, segmentId);
+}
+/** 一次性显式重写：结果只返回草稿，不创建任务、不推进摘要游标或通话处理进度。 */
+export async function rewriteChatSummary(conversationId: string, segmentId: string, expected: ChatSummaryRewriteExpected, signal: AbortSignal): Promise<ChatSummaryRewriteResult> {
+  const runtime = getChatSummaryRuntime();
+  const source = await runtime.repository.readPrimaryRewriteSource(conversationId, segmentId, expected);
+  const input: ChatSummaryModelInput = { conversationId, timeZone: source.segment.timeZone,
+    previous: source.previous, messages: source.messages, calls: source.calls };
+  const content = await runtime.generateAddition(input, signal, async () => {}, source.requestSettings);
+  return content === null ? { content: null, baseToken: null } : { content, baseToken: source.baseToken };
+}
+export async function saveRewrittenChatSummary(conversationId: string, segmentId: string, baseToken: string, content: string) {
+  await getChatSummaryRuntime().repository.saveRewrittenPrimarySummary(
+    conversationId, segmentId, baseToken, requireSummaryContent(content), new Date().toISOString(),
+  );
   emitChatSummaryChanged(conversationId);
 }
 export async function editCombinedSecondarySummary(conversationId: string, expected: readonly ChatSummarySegment[], content: string) {

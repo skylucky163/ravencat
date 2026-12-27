@@ -35,7 +35,7 @@ export const CreateLedgerQuickActionTool: Tool<CreateQuickActionArgs, ToolContex
   name: 'createLedgerQuickAction',
   definition: {
     name: 'createLedgerQuickAction',
-    description: '创建可重复使用的快捷记账模板，不会新增账单。先查询 getLedgerContext 的 quickActions 模式避免重复，并用 categories 模式复用分类。',
+    description: '建一个可以反复用的快捷记账模板。先用 getLedgerContext 的 quickActions 模式看看有没有重复的，再用 categories 模式沿用已有分类。',
     parameters: {
       type: 'object', properties: quickActionFields,
       required: ['name', 'type', 'category', 'amount'], additionalProperties: false,
@@ -58,7 +58,7 @@ export const UpdateLedgerQuickActionTool: Tool<UpdateQuickActionInput & { quickA
   name: 'updateLedgerQuickAction',
   definition: {
     name: 'updateLedgerQuickAction',
-    description: '编辑快捷记账模板，只传需要修改的字段，其余保持原值；不影响已有账单。修改分类前查询 categories 模式，多条候选无法区分时先询问。',
+    description: '修改一个快捷记账模板，只填要改的部分，其余保持原样；已经记下的账单不受影响。改分类前先看已有分类，多条分不清时先问清楚。',
     parameters: updateQuickActionParameters,
   },
   async execute({ quickActionId, ...updates }, context) {
@@ -79,7 +79,7 @@ export const DeleteLedgerQuickActionTool: Tool<{ quickActionId: string }, ToolCo
   name: 'deleteLedgerQuickAction',
   definition: {
     name: 'deleteLedgerQuickAction',
-    description: '删除快捷记账模板，不删除由它产生的已有账单；多条候选无法区分时先询问。',
+    description: '删掉一个快捷记账模板，用它记过的账单会保留；多条分不清时先问清楚。',
     parameters: {
       type: 'object', properties: { quickActionId: quickActionIdField },
       required: ['quickActionId'], additionalProperties: false,
@@ -103,7 +103,7 @@ export const UseLedgerQuickActionTool: Tool<{ quickActionId: string; recordDate?
   name: 'useLedgerQuickAction',
   definition: {
     name: 'useLedgerQuickAction',
-    description: '使用快捷记账模板，按其当前收支类型、分类、金额和备注新增一笔账单，未填写备注时以模板名称作为备注，返回真实账单 ID；每笔消费只用一次。多条候选无法区分时先询问。',
+    description: '用一个快捷记账模板记一笔账，类型、分类、金额和备注都按模板现在的设置来，没填备注就用模板名。返回真实账单 ID；一笔消费只用一次。多条模板分不清时先问清楚。',
     parameters: {
       type: 'object',
       properties: {

@@ -324,11 +324,14 @@ const chatReplyErrors = loadTypeScriptModule('src/features/chat/reply/applicatio
     },
   },
   './ChatReplyUtils': { formatMessageTime: () => '12:00' },
+  '@shared/errors/userFacingError': loadTypeScriptModule('src/shared/errors/userFacingError.ts'),
 });
 class ChatAgentModelRequestError extends Error {}
 class ChatAgentRunFailedError extends Error {
-  constructor(diagnosticText) {
+  constructor(userMessage, diagnosticText = '错误码：MODEL_PROTOCOL_ERROR\n回复编号：failed-run') {
     super('Chat Agent run failed');
+    this.terminalCode = 'MODEL_PROTOCOL_ERROR';
+    this.userMessage = userMessage;
     this.diagnosticText = diagnosticText;
   }
 }
@@ -363,6 +366,11 @@ const { processAIReply } = loadTypeScriptModule(
       },
     },
     './ChatReplyRuntime': {
+      buildReplyAIClientConfig: (aiConfig, prompt) => ({
+        apiBaseUrl: aiConfig.apiBaseUrl,
+        model: aiConfig.model,
+        systemPrompt: prompt.systemPrompt,
+      }),
       assemblePromptPackForRuntimeContext: async () => ({
         systemPrompt: '',
         modelMessages: [],
@@ -567,21 +575,22 @@ console.error = () => {
   processConsoleErrorCount += 1;
 };
 try {
-  // 真实错误映射与持久化必须保留厂商原因，不能只留下分类后的通用提示。
-  for (const reason of [
-    'HTTP 400: {"message":"unsupported multipart type for this model, only support text and audio","code":"invalid_request_error"}',
-    'HTTP 400: unsupported image input',
-    'HTTP 400: temperature must be 1',
-    'HTTP 401: invalid API key [REDACTED]',
-    'HTTP 402: insufficient balance',
-    'HTTP 429: code=1302, too many requests',
+  // 面向用户的聊天错误气泡只展示清晰中文分类与 HTTP 状态码，隐藏原始 JSON 与英文技术码。
+  for (const [reason, expectedPattern, forbiddenToken] of [
+    ['HTTP 400: {"message":"unsupported multipart type for this model, only support text and audio","code":"invalid_request_error"}', /HTTP 400/, 'invalid_request_error'],
+    ['HTTP 400: unsupported image input', /图片.*HTTP 400/, 'unsupported image'],
+    ['HTTP 400: temperature must be 1', /Temperature.*1.*HTTP 400/, 'temperature must be'],
+    ['HTTP 401: invalid API key [REDACTED]', /API Key.*HTTP 401/, 'invalid API key'],
+    ['HTTP 402: insufficient balance', /余额或 API 配额不足.*HTTP 402/, 'insufficient balance'],
+    ['HTTP 429: code=1302, too many requests', /服务当前繁忙.*HTTP 429/, 'code=1302'],
   ]) {
     processFlowError = new ChatAgentModelRequestError(reason);
     processConsoleErrorCount = 0;
     await runProcessExposureCase({ enableTools: false });
-    assert.ok(capturedPersistedErrorMessage.includes(reason), '聊天错误气泡必须保留接口具体原因');
-    assert.ok(savedErrorMessages.at(-1).text.includes(reason), '具体原因必须随错误消息持久化');
-    assert.doesNotMatch(savedErrorMessages.at(-1).text, /模型服务暂时无法完成回复/u);
+    assert.match(capturedPersistedErrorMessage, expectedPattern, '聊天错误气泡必须保留中文分类与状态码');
+    assert.match(savedErrorMessages.at(-1).text, expectedPattern, '友好错误说明必须随错误消息持久化');
+    assert.ok(!savedErrorMessages.at(-1).text.includes(forbiddenToken) && !savedErrorMessages.at(-1).text.includes('{'),
+      '聊天错误气泡不得暴露原始 JSON 或英文技术详情');
     assert.equal(savedErrorMessages.at(-1).senderType, 'system');
     assert.equal(JSON.parse(savedErrorMessages.at(-1).metadataJson).kind, 'error');
     assert.equal(processConsoleErrorCount, 0, '模型拒绝仍走正常失败收尾');
@@ -595,18 +604,16 @@ try {
     '未分类 Agent 错误必须保留通用用户可见错误消息',
   );
   assert.equal(processConsoleErrorCount, 1, '未分类 Agent 错误必须继续记录 console.error');
-  processFlowError = new ChatAgentRunFailedError('错误码：MODEL_PROTOCOL_ERROR\n回复编号：failed-run\n工具记录：getMomentDetail：未执行');
+  processFlowError = new ChatAgentRunFailedError('模型返回的工具调用格式异常，本次回复未能完成，请稍后重试。');
   await runProcessExposureCase({ enableTools: true });
-  assert.match(capturedPersistedErrorMessage, /处理 AI 回复时发生错误/u);
-  assert.match(capturedPersistedErrorMessage, /MODEL_PROTOCOL_ERROR/u);
-  assert.match(capturedPersistedErrorMessage, /failed-run/u);
-  assert.match(capturedPersistedErrorMessage, /getMomentDetail.*未执行/u,
-    'Agent 失败诊断必须交给错误消息持久化，不能只存在控制台或临时工具卡片中');
-  assert.match(savedErrorMessages.at(-1).text, /MODEL_PROTOCOL_ERROR/u);
-  assert.match(savedErrorMessages.at(-1).text, /getMomentDetail.*未执行/u);
+  assert.equal(capturedPersistedErrorMessage, '模型返回的工具调用格式异常，本次回复未能完成，请稍后重试。');
+  assert.ok(!savedErrorMessages.at(-1).text.includes('MODEL_PROTOCOL_ERROR'),
+    '面向用户的错误气泡不再暴露内部错误码');
+  assert.ok(!savedErrorMessages.at(-1).text.includes('failed-run'),
+    '面向用户的错误气泡不再暴露内部回复编号');
   assert.equal(savedErrorMessages.at(-1).senderType, 'system');
   assert.equal(JSON.parse(savedErrorMessages.at(-1).metadataJson).kind, 'error',
-    '诊断沿用系统错误消息语义，不写成 AI 回复或另建日志状态');
+    '友好错误说明沿用系统错误消息语义，不写成 AI 回复或另建日志状态');
 } finally {
   processFlowError = null;
   console.error = originalConsoleError;

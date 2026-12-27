@@ -1,7 +1,8 @@
 /** 管理聊天图片和文件附件的选择、持久化、解析与草稿状态。 */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ownChatAttachmentDraftFile, retainChatAttachmentDraftFiles } from './ChatAttachmentDraftFiles';
+import { ownChatAttachmentDraftFile, retainChatAttachmentDraftFiles } from '../../../messages/application/ChatAttachmentDraftFiles';
+import { prepareChatImageDraft } from '../../../messages/application/PrepareChatAttachments';
 
 import {
   attachmentParser,
@@ -10,13 +11,13 @@ import {
 import type {
   AttachmentDraftItem,
   ChatAttachment,
-  ChatAttachmentType,
   ChatAttachmentSource,
 } from '@features/chat/messages/domain';
-import { createAttachmentDraftId } from '@features/chat/messages/domain';
+import { createAttachmentDraftId, measureUtf8ByteLength } from '@features/chat/messages/domain';
 import {
   PERSISTENT_MEDIA_CATEGORY,
   captureChatPhotoFromDevice,
+  deletePersistentMediaIfExists,
   persistDeviceMedia,
   pickChatDocumentFromDevice,
   pickChatImagesFromDevice,
@@ -48,14 +49,13 @@ function buildReadyAttachment(draft: AttachmentDraftItem): ChatAttachment | null
 }
 
 type AttachmentDraftSource = {
-  type: ChatAttachmentType;
   source: ChatAttachmentSource;
   fileName: string;
   mimeType?: string | null;
   fileSize?: number | null;
   width?: number | null;
   height?: number | null;
-} & ({ originalUri: string; text?: never } | { text: string; originalUri?: never });
+} & ({ type: 'image'; originalUri: string; text?: never } | { type: 'file'; originalUri?: string; text?: string });
 
 function buildInitialDraft(params: AttachmentDraftSource, id: string): AttachmentDraftItem {
   return {
@@ -66,7 +66,7 @@ function buildInitialDraft(params: AttachmentDraftSource, id: string): Attachmen
     localUri: null,
     fileName: params.fileName,
     mimeType: params.mimeType ?? null,
-    fileSize: params.fileSize ?? null,
+    fileSize: params.fileSize ?? (params.text !== undefined ? measureUtf8ByteLength(params.text) : null),
     width: params.width ?? null,
     height: params.height ?? null,
     thumbnailUri: null,
@@ -150,7 +150,11 @@ export function useAttachmentDraft(sessionId: string | undefined) {
     draftRef.current = append ? [...draftRef.current, ...initialDrafts] : initialDrafts;
     setDraftAttachments(draftRef.current);
 
-    const results = await Promise.allSettled(drafts.map(async ({ source, initialDraft }) => {
+    // 按选择顺序逐张计算哈希，避免多张原图同时进入内存。移除后不再启动尚未开始的复制。
+    let failure: unknown;
+    for (const { source, initialDraft } of drafts) {
+      if (operationIdRef.current !== operationId) break;
+      if (!draftRef.current.some((draft) => draft.id === initialDraft.id)) continue;
       let persistedUri: string | null = null;
 
       try {
@@ -159,31 +163,41 @@ export function useAttachmentDraft(sessionId: string | undefined) {
           status: 'persisting',
         });
 
-        const localUri = source.originalUri === undefined
-          ? await writeChatTextDraft(initialDraft.id, source.text)
-          : await persistDeviceMedia({
-            sourceUri: source.originalUri,
-            category: source.type === 'image' ? PERSISTENT_MEDIA_CATEGORY.chatImage : PERSISTENT_MEDIA_CATEGORY.chatFile,
-            entityId: initialDraft.id,
-            originalFileName: source.fileName,
-            mimeType: source.mimeType,
-          });
-        persistedUri = localUri;
-        draftLeases.current.set(localUri, ownChatAttachmentDraftFile(localUri));
-        if (operationIdRef.current !== operationId || !draftRef.current.some((draft) => draft.id === initialDraft.id)) {
-          releaseDraft({ ...initialDraft, localUri });
-          return;
-        }
-
         if (source.type === 'image') {
+          const prepared = await prepareChatImageDraft(source, source.originalUri);
+          const { localUri } = prepared;
+          draftLeases.current.set(localUri, ownChatAttachmentDraftFile(localUri, prepared));
           setDraftIfLatest(operationId, {
             ...initialDraft,
             localUri,
             thumbnailUri: localUri,
             status: 'ready',
-            parseStatus: 'skipped',
           });
-          return;
+          continue;
+        }
+
+        let localUri: string;
+        if (source.originalUri === undefined) {
+          localUri = await writeChatTextDraft(initialDraft.id, source.text ?? '');
+        } else {
+          try {
+            localUri = await persistDeviceMedia({
+              sourceUri: source.originalUri,
+              category: PERSISTENT_MEDIA_CATEGORY.chatFile,
+              entityId: initialDraft.id,
+              originalFileName: source.fileName,
+              mimeType: source.mimeType,
+            });
+          } finally {
+            // 原生超长粘贴先落盘到缓存临时文件；复制进持久目录后立即清理临时副本。
+            if (source.source === 'clipboard') await deletePersistentMediaIfExists(source.originalUri);
+          }
+        }
+        persistedUri = localUri;
+        draftLeases.current.set(localUri, ownChatAttachmentDraftFile(localUri, () => deletePersistentMediaIfExists(localUri)));
+        if (operationIdRef.current !== operationId || !draftRef.current.some((draft) => draft.id === initialDraft.id)) {
+          releaseDraft({ ...initialDraft, localUri });
+          continue;
         }
 
         setDraftIfLatest(operationId, {
@@ -220,13 +234,14 @@ export function useAttachmentDraft(sessionId: string | undefined) {
       } catch (error) {
         releaseDraft({ ...initialDraft, localUri: persistedUri });
         if (operationIdRef.current !== operationId || !draftRef.current.some((draft) => draft.id === initialDraft.id)) {
-          return;
+          continue;
         }
+        failure ??= error;
         const message = error instanceof Error ? error.message : '附件处理失败';
 
         if (source.type === 'file') {
           removeAttachment(initialDraft.id);
-          throw error;
+          continue;
         }
 
         setDraftIfLatest(operationId, {
@@ -236,11 +251,9 @@ export function useAttachmentDraft(sessionId: string | undefined) {
           errorMessage: message,
           parseError: null,
         });
-        throw error;
       }
-    }));
-    const failure = results.find((result) => result.status === 'rejected');
-    if (failure) throw failure.reason;
+    }
+    if (failure) throw failure;
   }, [releaseDraft, removeAttachment, setDraftIfLatest]);
 
   const pickAndPrepare = useCallback(async (pick: () => Promise<AttachmentDraftSource[] | null>) => {
@@ -305,6 +318,15 @@ export function useAttachmentDraft(sessionId: string | undefined) {
     text,
   }], true), [prepareAttachments]);
 
+  const attachPastedTextFile = useCallback((fileUri: string, byteSize: number) => prepareAttachments([{
+    type: 'file',
+    source: 'clipboard',
+    originalUri: fileUri,
+    fileName: '粘贴文本.txt',
+    mimeType: 'text/plain',
+    fileSize: byteSize,
+  }], true), [prepareAttachments]);
+
   const readyAttachments = useMemo(() => {
     return draftAttachments.map(buildReadyAttachment).filter((attachment): attachment is ChatAttachment => attachment !== null);
   }, [draftAttachments]);
@@ -342,6 +364,7 @@ export function useAttachmentDraft(sessionId: string | undefined) {
     capturePhotoAttachment,
     selectDocumentAttachment,
     attachPastedText,
+    attachPastedTextFile,
     removeAttachment,
   };
 }

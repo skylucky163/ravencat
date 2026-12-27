@@ -23,6 +23,7 @@ export class StreamingModelTurnAdapter {
       toolChoice: request.toolChoice,
       includeSystemPrompt: request.includeSystemPrompt,
       signal: request.signal,
+      diagnosticContext: request.diagnosticContext,
       onDelta: async (delta) => {
         await acceptStreamDelta(collector, delta);
       },
@@ -63,7 +64,7 @@ export class StreamingModelTurnAdapter {
       finishReason,
       ...(response.reasoningReplay ? { reasoningReplay: response.reasoningReplay } : {}),
     });
-    return collector.getResult();
+    return collector.getResult(response.rawAssistantMessage);
   }
 }
 

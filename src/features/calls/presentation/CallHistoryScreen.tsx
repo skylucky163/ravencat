@@ -4,14 +4,13 @@ import { useFocusEffect } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Pencil, Trash2, Phone, Video } from 'lucide-react-native';
 import { ThemedSurface, useTheme, useThemedStyles } from '@shared/theme';
-import { Button, InputField, ModalSheet, NavigationHeader, showAppDialog, ToggleDetailRow } from '@shared/ui';
-import { deleteCallHistory, listCallHistory, renameCallHistory, getCallHistorySnapshotSaving, setCallHistorySnapshotSaving } from '../application/CallHistory';
+import { Button, InputField, ModalSheet, NavigationHeader, showAppDialog } from '@shared/ui';
+import { deleteCallHistory, listCallHistory, renameCallHistory } from '../application/CallHistory';
 import type { CallHistoryRecord } from '../domain/CallHistory';
 import { createCallHistoryStyles } from './callHistoryStyles';
 
 const HELP_SECTIONS = [
-  { title: '保存截图', body: '开启后才会保留这个 AI 之后获取的截图；关闭不会删除已保存的图片，可在记录详情中单独删除。' },
-  { title: '记录内容', body: '按时间从新到旧排列。新增通话会保存文字与分段语音；此前已清理的音频无法补录。' },
+  { title: '记录内容', body: '按时间从新到旧排列。新增通话会保存文字与分段语音，已保存的截图可在记录详情中查看并单独删除；此前已清理的音频无法补录。' },
 ];
 
 export default function CallHistoryScreen({ assistantId, onBack, onOpenRecord }: {
@@ -25,8 +24,6 @@ export default function CallHistoryScreen({ assistantId, onBack, onOpenRecord }:
   const [title, setTitle] = useState('');
   const [renameError, setRenameError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
-  const [saveSnapshots, setSaveSnapshots] = useState(false);
-  const [savingPreference, setSavingPreference] = useState(false);
   const refresh = useCallback(async () => {
     const result = await listCallHistory(assistantId);
     setRecords(result);
@@ -34,18 +31,12 @@ export default function CallHistoryScreen({ assistantId, onBack, onOpenRecord }:
   useFocusEffect(useCallback(() => {
     let active = true;
     setLoading(true); setError(null);
-    void Promise.all([listCallHistory(assistantId), getCallHistorySnapshotSaving(assistantId)])
-      .then(([result, enabled]) => { if (active) { setRecords(result); setSaveSnapshots(enabled); } })
+    void listCallHistory(assistantId)
+      .then(result => { if (active) setRecords(result); })
       .catch(failure => { if (active) setError(failure.message); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [assistantId]));
-  const changeSnapshotSaving = async (enabled: boolean) => {
-    setSavingPreference(true);
-    try { await setCallHistorySnapshotSaving(assistantId, enabled); setSaveSnapshots(enabled); }
-    catch (failure) { showAppDialog({ title: '设置保存失败', message: failure instanceof Error ? failure.message : '请稍后再试', tone: 'error' }); }
-    finally { setSavingPreference(false); }
-  };
   const save = async () => {
     if (!editing || busy) return;
     setBusy(true); setRenameError(undefined);
@@ -67,15 +58,7 @@ export default function CallHistoryScreen({ assistantId, onBack, onOpenRecord }:
   return <SafeAreaView style={styles.screen} edges={['top', 'left', 'right', 'bottom']}>
     <NavigationHeader title="通话记录" onGoBack={onBack} help={{ sections: HELP_SECTIONS }} />
     <FlatList data={records} keyExtractor={record => record.callId} contentContainerStyle={styles.content}
-      ListHeaderComponent={<View>
-        <ThemedSurface variant="card" style={styles.preferenceCard}>
-          <ToggleDetailRow title="保存 AI 获取的截图" description="默认关闭 · 仅影响之后获取的截图"
-            value={saveSnapshots} disabled={loading || savingPreference || error !== null}
-            onValueChange={enabled => { void changeSnapshotSaving(enabled); }} />
-        </ThemedSurface>
-        {loading && <ActivityIndicator color={theme.colors.brand.primary} />}
-        {error && <Text style={styles.error}>{error}</Text>}
-      </View>}
+      ListHeaderComponent={loading ? <ActivityIndicator color={theme.colors.brand.primary} /> : error ? <Text style={styles.error}>{error}</Text> : null}
       ListEmptyComponent={!loading && !error ? <Text style={styles.meta}>暂无已结束的通话记录</Text> : null}
       renderItem={({ item }) => <Pressable onPress={() => onOpenRecord(item.callId)} disabled={busy} accessibilityRole="button" accessibilityLabel={`查看通话 ${item.title}`}>
         <ThemedSurface variant="card" style={styles.card}>

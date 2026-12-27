@@ -2,7 +2,7 @@
 
 Phone Tools 是主理 AI 的手机能力产品面。产品目录、工具执行、系统权限与底层观察/动作各有 owner，不把它们合并成第二套 Runtime。当前 App-specific 工具包包括网易云和部分机型与版本适配的小红书文字笔记，不提前建设多 Provider 或 AI 委派平台。
 
-应用工具包在手机工具页各有全局总开关，默认关闭、按需开启，设置由 Prompting 保存到 `prompt_default_switches` 的 `app_tool_package:<packageId>`。关闭时，Host 在生成本次授权集合前移除包内工具；目录、说明、拆包枚举和 schema 均不提供，已保存的星标与展开状态不能扩大授权。单项权限和星标偏好保留，重新开启后仍受主理身份与单项授权约束。设置对后续准备的运行生效，已开始的运行沿用冻结快照。
+应用工具包在手机工具页各有全局总开关，默认关闭、按需开启，设置由 Prompting 保存到 `prompt_default_switches` 的 `app_tool_package:<packageId>`。关闭时，Host 在生成本次授权集合前移除包内工具；目录、说明、拆包枚举和 schema 均不提供，已保存的星标不能扩大授权。单项权限和星标偏好保留，重新开启后仍受主理身份与单项授权约束。设置对后续准备的运行生效，已开始的运行沿用冻结快照。
 
 手机工具页使用目录中的图标类型、名称和介绍生成两行条目；共享开关与详情入口各自独立操作，卡片继续由 `ThemedSurface` 负责玻璃主题。新增应用包沿用同一总开关键空间，不增加应用专属的配置表。
 
@@ -91,21 +91,23 @@ open_app 只接受 exact Android package，经过当前 Host Authority、输入�
 
 前三项动作与设置闹钟共用原生前台焦点和单次派发边界，接收方不支持时明确失败；`alarm_request_dispatched` 没有完成回执，不能宣称已删除、已修改或已成功取消。Android 标准接口未提供读取全部、编辑、永久删除已有闹钟，因此不注册这些名称，也不通过新增闹钟冒充编辑。依据 [AlarmClock](https://developer.android.com/reference/android/provider/AlarmClock) 与 [getNextAlarmClock](https://developer.android.com/reference/android/app/AlarmManager#getNextAlarmClock())。
 
-## 8. 按需拆包与主动开关
+## 8. 按需拆包与 Run 内展开
 
-Host 在一次 run 开始冻结授权，通过固定目录提供包 ID、用途与本次可用工具名；具体 description/参数只在当前请求的 function schema 提供。目录与历史之后的 open/closed 状态分离，展开不改稳定前缀，详见[默认 Prompt 组装](../prompt/default-prompt-assembly.md)。
+Host 在一次 run 开始冻结授权，通过固定目录提供包 ID 和简短用途；具体 description/参数只在当前请求的 function schema 提供。目录与展开状态分离，展开不改稳定前缀，详见[默认 Prompt 组装](../prompt/default-prompt-assembly.md)。
 
 ```text
-固定用途目录 + open_tool_package / close_tool_package
+固定用途目录 + open_tool_package
 → 展开包
 → 下一次模型请求提供原始 child function schema
 → 模型直接调用原始工具
 → 唯一 Runtime 校验并执行
 ```
 
-拆包当轮可继续使用多个包，但同一批不能先拆包再猜参数调用 child，必须等下一请求的 schema。重复展开不续期；旧 phone_package_list_tools/call_tool 已退出生产。MCP 的两个 meta-tool 仍属于自身远端受控调用契约。
+同一 Run 可累计拆开多个包，重复拆包幂等。拆包回执列出本包实际展开的已授权函数名，与下一次请求的工具定义共用同一份清单，不复制参数定义。
 
-普通单聊的 `chat_tool_package_exposure` 属于 Chat，以会话/AI/包为键；开关与正式 T3 回复同事务提交，行存在即持续展开，不按轮数到期。不再需要时由 AI 调用 `close_tool_package`，之后可重新打开。多次开关按实际执行顺序保存，失败/取消/supersede/fence/回滚不改变持久状态。通话、旁路和自主任务的开关只在当前 run 生效。
+每步按发出请求时的有效工具集合判断。工具阶段内，未知名称返回 `TOOL_NOT_FOUND` 和本步可见名称，已授权但尚未加载的工具返回 `TOOL_PACKAGE_NOT_OPEN` 和拆包提示。两种情况都整批不执行，逐个按调用 ID 回灌结果并计入预算，由模型重新组织调用。运行时不猜测别名或代执行。已注册但未授权的工具、工具阶段已关闭时的越界调用仍按协议拒绝，不披露未授权工具所属包。
+
+工具包展开只属于单次 Agent Run，不是会话业务事实。每次新建 Run 默认全部未展开，只按本轮授权提供固定目录与 `open_tool_package`；成功拆包在本次 Run 内更新可见集合。拆包调用、回执及未知名称或未拆包的临时纠正信息仅用于当前运行的模型观察，不进入后续独立 Run 的历史上下文与新摘要输入；同批真实业务工具结果继续保留，用户可见的工具行动卡片保留。正常完成、失败、取消、被取代或其他任何终态都随 Run 释放展开状态，不需要持久化、过期计数、清理任务或定时器；不同会话、不同 AI 与并发 Run 不共享展开状态。通话、旁路和自主任务沿用同一 Run 内展开契约。
 
 展开与本轮已授权工具相交，不能复活关闭权限的工具。用户特批星标是按 AI 固定的直接暴露偏好：只有本轮已授权工具才直接带 schema，不受包收起操作影响，星标不授予调用权限。
 
@@ -117,6 +119,6 @@ Chat 保存原始 runtime tool identity，只在 presentation 映射 `cloudmusic
 
 网易云当前八工具、公开数据、官方 App 点歌和 exact-package MediaSession 见[工具包契约](netease-music-tool-package.md)。一起听是[独立 Activity](together-listening.md)，不属于该包或播放检测的自动副作用。
 
-相关验证保护 Host 身份、Protected Apps、冻结快照、launch 一次、schema、展开期与 Chat 原子提交。真实 Accessibility/OCR、OEM 窗口、音乐网络/MediaSession/权限撤销需设备验收。未实现的 AI 委派、协作会话与其他 App 集成不进入当前产品承诺。
+相关验证保护 Host 身份、Protected Apps、冻结快照、launch 一次、schema、Run 内展开、历史回放边界与 Chat 原子提交。真实 Accessibility/OCR、OEM 窗口、音乐网络/MediaSession/权限撤销需设备验收。未实现的 AI 委派、协作会话与其他 App 集成不进入当前产品承诺。
 
 `npm run verify:system-alarm` 验证闹钟参数、主理身份、取消、原生参数与结果映射；Device Control 的 `SystemAlarmControllerTest` 在 JVM 验证实际 Intent、星期转换、焦点限制与明确失败。具体机型时钟是否保存、跳过界面和锁屏响铃仍需设备验收。

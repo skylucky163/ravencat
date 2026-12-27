@@ -1,5 +1,6 @@
 /** AI Schedule 持久端口；所有状态迁移与时间事实裁决均由实现原子提交。 */
 
+import type { DatabaseTransactionExecutor } from '@platform/persistence';
 import type {
   AISchedule,
   AIScheduleCompletionDisposition,
@@ -34,14 +35,14 @@ export interface AIScheduleListItem {
   status: AIScheduleStatus;
 }
 
-export interface ListAISchedulesInput {
+export type ListAISchedulesInput = {
   ownerAIId: string;
-  from: string;
-  to: string;
-  status?: AIScheduleStatus;
   after?: AIScheduleListCursor | null;
   limit: number;
-}
+} & (
+  | { from: string; to: string; status?: AIScheduleStatus }
+  | { futureAfter: string; status: 'scheduled' }
+);
 
 export interface AIScheduleListPage {
   items: AIScheduleListItem[];
@@ -54,6 +55,7 @@ export type AIScheduleCommandOutcome<TStatus extends string> =
   | { status: AIScheduleCommandErrorCode };
 
 export interface UpdateAIScheduleInput {
+  expectedUpdatedAt?: string;
   scheduleId: string;
   ownerAIId: string;
   occurredAt: string;
@@ -75,14 +77,28 @@ export type RemoveAIScheduleCalendarOutcome =
   | { status: 'updated'; scheduleIds: string[]; updatedCount: number }
   | { status: 'not_found' | 'not_owner' };
 
+export type StopFollowUpOutcome =
+  | { status: 'stopped'; followUpEnded: boolean }
+  | { status: 'already_stopped' }
+  | { status: 'follow_up_disabled' }
+  | { status: 'run_inactive' }
+  | { status: 'not_owner' };
+
 export interface AIScheduleRepository {
+  getAvailability(): Promise<Record<AISchedule['triggerKind'], boolean>>;
+  isFollowUpAvailable(ownerAIId?: string): Promise<boolean>;
   removeCalendarLinks(input: RemoveAIScheduleCalendarInput): Promise<RemoveAIScheduleCalendarOutcome>;
   listUnanswered(conversationId: string): Promise<AIScheduleUnansweredItem[]>;
-  setNextFollowUpInterval(input: { scheduleId: string; ownerAIId: string; runId: string; minutes: number }): Promise<AIScheduleCommandOutcome<'updated'>>;
+  stopFollowUpForRun(input: {
+    ownerAIId: string;
+    conversationId: string;
+    runId: string;
+    canCommit: (tx: DatabaseTransactionExecutor) => Promise<boolean>;
+  }): Promise<StopFollowUpOutcome>;
   /** 对当前投递作版本裁决，收口过期安排，并将已到期的旧安排归并到最新安排。 */
   prepareDispatch(input: AIScheduleDispatchInput): Promise<AISchedule | null>;
   expireScheduled(occurredAt: string, ownerAIId?: string): Promise<void>;
-  mergeDueIntoChat(ownerAIId: string, occurredAt: string): Promise<boolean>;
+  mergeDueIntoChat(ownerAIId: string, occurredAt: string, includeUnanswered?: boolean): Promise<boolean>;
   mergeScheduled(scheduleId: string, targetScheduleId: string | null, occurredAt: string, failureCode?: string): Promise<void>;
   mergeClaimedRun(runId: string, targetScheduleId: string | null, occurredAt: string, firstVisibleAt?: string | null): Promise<void>;
   listPendingContext(ownerAIId: string, targetScheduleId: string | null): Promise<AIScheduleContextItem[]>;
@@ -120,6 +136,8 @@ export interface AIScheduleRepository {
     completionDisposition: AIScheduleCompletionDisposition;
     failureCode?: string;
     firstVisibleAt?: string | null;
+    hadAction?: boolean;
+    countsAsSilence?: boolean;
   }): Promise<AIScheduleCommandOutcome<'consumed'>>;
   /** 供 projection reconcile 读取全部 scheduled 真值（不依赖 owner 或时间范围）。 */
   listAllScheduled(): Promise<AISchedule[]>;
@@ -129,7 +147,7 @@ export interface AIScheduleRepository {
    */
   listAllClaimed(): Promise<AISchedule[]>;
   /**
-   * 系统级 authority invalidation：owner 已不再是当前主理 AI 时终结该 schedule。
+   * 系统级 authority invalidation：owner 已离开有效身份池时终结该 schedule。
    * 与用户 / AI cancel 不同，这里不要求 `now < remindAt`，也不改写 owner identity。
    */
   terminalizeScheduledForOwnerInvalidation(input: {

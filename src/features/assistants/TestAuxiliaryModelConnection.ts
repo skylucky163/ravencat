@@ -112,7 +112,7 @@ export async function testAuxiliaryModelConnection(
       success: false,
       result,
       rawError: result.error,
-      errorInfo: getErrorDisplayInfo(result.error || '', { includeDetails: true }),
+      errorInfo: getErrorDisplayInfo(result.error || ''),
     };
   } catch (error) {
     const rawError = error instanceof Error ? error.message : String(error || '');
@@ -120,7 +120,7 @@ export async function testAuxiliaryModelConnection(
       skipped: false,
       success: false,
       rawError,
-      errorInfo: getErrorDisplayInfo(error as Error | string, { includeDetails: true }),
+      errorInfo: getErrorDisplayInfo(error as Error | string),
     };
   }
 }

@@ -154,7 +154,8 @@ export async function updateGroupChatProfile(
     : input.avatarMediaAssetId === null
       ? null
       : String(input.avatarMediaAssetId).trim() || null;
-  if (name === undefined && avatar === undefined && avatarMediaAssetId === undefined) {
+  if (name === undefined && avatar === undefined && avatarMediaAssetId === undefined
+    && input.streamingReply === undefined && input.allowMultipleBubbles === undefined) {
     throw new Error('没有需要更新的群聊资料');
   }
 
@@ -167,6 +168,7 @@ export async function updateGroupChatProfile(
   }
 
   const updated = await getChatGroupRuntimeDependencies().groups.updateProfile(normalizedGroupId, {
+    ...input,
     name,
     avatar,
     ...(avatarMediaAssetId !== undefined ? { avatarMediaAssetId } : {}),

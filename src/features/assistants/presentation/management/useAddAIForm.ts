@@ -13,7 +13,7 @@ function showModelDiscoveryFeedback(error: ErrorDisplayInfo | null): void {
     showAppDialog({ title: error.title, message: error.message, tone: 'error' });
     console.log('[AddAI] Fetch models failed:', error.message);
   } else {
-    showAppDialog({ title: '未获取到模型', message: '当前接口没有返回可用模型，请检查账号权限或接口配置。', tone: 'warning' });
+    showAppDialog({ title: '未获取到模型', message: '可以手动填写模型 ID，再测试连接。', tone: 'warning' });
   }
 }
 
@@ -44,6 +44,7 @@ interface UseAddAIFormResult {
 
   handleApiBaseUrlChange: (text: string) => void;
   handleApiKeyChange: (text: string) => void;
+  handleModelChange: (text: string) => void;
   handleFetchModels: () => Promise<void>;
   handleSelectModel: (modelId: string) => void;
   handleTestConnection: () => Promise<void>;
@@ -75,6 +76,7 @@ export default function useAddAIForm({ onAdded, onBack }: UseAddAIFormOptions): 
 
   const {
     availableModels,
+    selectedInfo,
     isLoadingModels,
     showModelPicker,
     setShowModelPicker,
@@ -97,14 +99,14 @@ export default function useAddAIForm({ onAdded, onBack }: UseAddAIFormOptions): 
   } = useAddAIConnectionTest({
     apiBaseUrl: trimmedConfig.apiBaseUrl,
     apiKey: trimmedConfig.apiKey,
-    selectedModel,
+    selectedModel: selectedModel.trim(),
+    supportedParameters: selectedInfo?.supportedParameters,
   });
 
   const resetModelFlow = useCallback(() => {
-    setSelectedModel('');
     resetModelSelection();
     resetConnectionTest();
-  }, [setSelectedModel, resetModelSelection, resetConnectionTest]);
+  }, [resetModelSelection, resetConnectionTest]);
 
   const handleApiBaseUrlChange = useCallback((text: string) => {
     setApiBaseUrl(text);
@@ -117,9 +119,17 @@ export default function useAddAIForm({ onAdded, onBack }: UseAddAIFormOptions): 
   }, [setApiKey, resetModelFlow]);
 
   const handleFetchModels = useCallback(async () => {
-    resetConnectionTest();
+    if (!trimmedConfig.apiBaseUrl || !trimmedConfig.apiKey) {
+      showAppDialog({ title: '请补全连接信息', message: '填写 API 地址和 API Key 后即可获取模型列表。' });
+      return;
+    }
     await fetchModels();
-  }, [fetchModels, resetConnectionTest]);
+  }, [fetchModels, trimmedConfig.apiBaseUrl, trimmedConfig.apiKey]);
+
+  const handleModelChange = (value: string) => {
+    setSelectedModel(value);
+    resetConnectionTest();
+  };
 
   const handleSelectModel = useCallback((modelId: string) => {
     selectModel(modelId);
@@ -149,9 +159,10 @@ export default function useAddAIForm({ onAdded, onBack }: UseAddAIFormOptions): 
 
     handleApiBaseUrlChange,
     handleApiKeyChange,
+    handleModelChange,
     handleFetchModels,
     handleSelectModel,
     handleTestConnection,
-    handleSave,
+    handleSave: () => handleSave(selectedInfo?.supportedParameters),
   };
 }

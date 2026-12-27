@@ -189,7 +189,9 @@ const registration = loadTypeScriptModule(
     '@features/calls': featureProxy,
     '@features/memory': featureProxy,
     '@features/deviceControl': featureProxy,
-    '@features/companion': featureProxy,
+    '@features/companion': new Proxy({ getLongingSettings: async () => ({ enabled: true }), isFollowUpAvailable: async () => true }, {
+      get: (target, key) => target[key] ?? featureProxy[key],
+    }),
     '@features/phoneTools': new Proxy({
       getPhoneToolPackageById: catalog.getPhoneToolPackageById,
       ...xiaohongshuTools,
@@ -248,8 +250,10 @@ assert.deepEqual(
   '非主理 AI 不得仅凭 caller-supplied allowlist 获得 package child',
 );
 assert.ok(
-  expectedNames.every((name) => registration.getToolPermissionDescriptors().some((tool) => tool.name === name && tool.hostOnly)),
-  '手机 child 必须进入带主理属性的权限目录，普通 AI 仍由 policy 隔离',
+  expectedNames.every((name) => registration.getToolPermissionDescriptors().some((tool) => (
+    tool.name === name && tool.packageId === 'neteaseMusic' && tool.hostOnly
+  ))),
+  '网易云工具在权限目录与模型拆包中共享归属，主理权限独立标记',
 );
 const resolvedHostNames = await registration.resolveAllowedToolNames('host-ai');
 assert.ok(expectedNames.every((name) => resolvedHostNames.includes(name)));
@@ -316,10 +320,10 @@ assert.doesNotMatch(registration.buildToolsDescription(['create_ai_schedule']), 
   '创建权限不带出修改工具名称');
 const packageExposure = loadTypeScriptModule('src/host/composition/agent/ToolPackageExposure.ts', {});
 const runExposure = packageExposure.registerToolPackagesForHostRun({
-  registry, allowedToolNames: expectedNames, bindings, openPackageIds: [],
+  registry, allowedToolNames: expectedNames, bindings,
 });
 assert.deepEqual(runExposure.packageToolNames, expectedNames);
-assert.deepEqual(runExposure.metaToolNames, ['open_tool_package', 'close_tool_package']);
+assert.deepEqual(runExposure.metaToolNames, ['open_tool_package']);
 assert.deepEqual(runExposure.visibleToolNames(), []);
 assert.match(runExposure.instructions().catalog, /网易云音乐/u);
 assert.doesNotMatch(runExposure.instructions().catalog, /"properties"|"required"/u);
@@ -334,8 +338,12 @@ const context = {
   toolCallId: 'call-1', abortSignal: new AbortController().signal, getAIId: () => 'host-ai',
 };
 const opened = await registry.get('open_tool_package').execute({ package_id: 'neteaseMusic' }, context);
-assert.deepEqual(opened.metadata.toolPackageChange, { packageId: 'neteaseMusic', action: 'open' });
+assert.equal(opened.status, 'success');
+assert.equal(opened.metadata.currentRunOnly, true, '拆包调用与回执仅用于当前运行');
 assert.deepEqual(runExposure.visibleToolNames(), expectedNames);
+assert.deepEqual(packageExposure.registerToolPackagesForHostRun({
+  registry: new AgentToolRegistry(), allowedToolNames: expectedNames, bindings,
+}).visibleToolNames(), [], '新的运行默认不继承已展开工具包');
 const callTool = { async execute(input, executionContext) {
   const prepared = executor.prepare({ id: executionContext.toolCallId, name: input.tool_name,
     arguments: JSON.stringify(input.arguments) }, context.task);

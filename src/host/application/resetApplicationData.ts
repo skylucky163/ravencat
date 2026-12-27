@@ -19,7 +19,7 @@ import {
   withMediaFileLifetime,
   setBackgroundRuntimeEnabled,
 } from '@platform/device';
-import { clearSessionTimelineCache } from '@features/chat/composition';
+import { clearSessionTimelineCache, resetChatBubbleSkins } from '@features/chat/composition';
 import { runHostAuthorityMutation } from '@features/assistants';
 import {
   clearCompanionNativeDataForFactoryReset,
@@ -184,5 +184,6 @@ export async function resetApplicationData(): Promise<void> {
       resumeDeviceControlAfterFactoryReset();
     }
     clearSessionTimelineCache();
+    resetChatBubbleSkins();
   }
 }

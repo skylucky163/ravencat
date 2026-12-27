@@ -53,7 +53,7 @@ function removeModelServiceSchema() {
   // 旧版本夹具不能保留 170 新增的列，否则重跑迁移会重复建列。
   database.exec(`ALTER TABLE raven_cat_contact_settings DROP COLUMN follow_up_enabled;
     ALTER TABLE raven_cat_contact_settings DROP COLUMN follow_up_interval_minutes;`);
-  for (const column of ['recurrence_json', 'series_id', 'trigger_kind', 'conversation_id', 'reply_revision', 'next_follow_up_minutes']) {
+  for (const column of ['recurrence_json', 'series_id', 'trigger_kind', 'conversation_id', 'reply_revision']) {
     database.exec(`ALTER TABLE raven_cat_ai_schedules DROP COLUMN ${column};`);
   }
   // 两处旧版本夹具都早于 175，不能保留朋友圈编辑迁移新增的列。
@@ -146,6 +146,9 @@ const registration = load('src/host/composition/agent/createAgentToolRegistry.ts
   './ChatCodeWorkTools': proxy,
   './ShareMomentTool': { ShareMomentTool: placeholder('share_moment') },
   ...Object.fromEntries(featureNames.map((name) => [`@features/${name}`, proxy])),
+  '@features/companion': new Proxy({ getLongingSettings: async () => ({ enabled: true }), isFollowUpAvailable: async () => true }, {
+    get: (target, key) => target[key] ?? proxy[key],
+  }),
   '@features/phoneTools': new Proxy(load('src/features/phoneTools/toolPackages/ToolPackageCatalog.ts'), {
     get: (target, key) => target[key] ?? placeholder(String(key).startsWith('Xiaohongshu')
       ? String(key).replace(/Tool$/, '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
@@ -182,7 +185,7 @@ assert.ok(!allowed.includes('download_file'));
 const registry = registration.createAgentToolRegistry({ createLegacyContext: () => ({}) });
 const { registerToolPackagesForHostRun } = load('src/host/composition/agent/ToolPackageExposure.ts');
 const exposure = registerToolPackagesForHostRun({ registry, allowedToolNames: ['web_search', 'web_fetch'],
-  bindings: registration.getToolPackageRuntimeBindings(registry), openPackageIds: [] });
+  bindings: registration.getToolPackageRuntimeBindings(registry) });
 assert.deepEqual(exposure.visibleToolNames(), []);
 const executor = new AgentToolExecutor(registry);
 const controller = new AbortController();
@@ -421,13 +424,13 @@ const officialTask = { allowedToolNames: [...kimiNames, 'open_tool_package'] };
 const officialController = new AbortController();
 const officialContext = { ...context, task: officialTask, abortSignal: officialController.signal };
 const officialExposure = registerToolPackagesForHostRun({ registry: officialRegistry, allowedToolNames: kimiNames,
-  bindings: registration.getToolPackageRuntimeBindings(officialRegistry), openPackageIds: [], directToolNames: ['kimi_web_search'] });
+  bindings: registration.getToolPackageRuntimeBindings(officialRegistry), directToolNames: ['kimi_web_search'] });
 assert.deepEqual(officialExposure.visibleToolNames(), ['kimi_web_search']);
 await officialRegistry.get('open_tool_package').execute({ package_id: 'kimiOfficial' }, officialContext);
 assert.deepEqual(officialExposure.visibleToolNames(), kimiNames);
 const blockedRegistry = registration.createAgentToolRegistry({ createLegacyContext: () => ({}) });
 const blockedExposure = registerToolPackagesForHostRun({ registry: blockedRegistry, allowedToolNames: [],
-  bindings: registration.getToolPackageRuntimeBindings(blockedRegistry), openPackageIds: ['kimiOfficial'], directToolNames: kimiNames });
+  bindings: registration.getToolPackageRuntimeBindings(blockedRegistry), directToolNames: kimiNames });
 assert.deepEqual(blockedExposure.visibleToolNames(), []);
 assert.ok(!blockedExposure.instructions().catalog.includes('kimi_web_search'));
 assert.equal(officialExecutor.prepare({ name: 'kimi_web_search', arguments: '{"query":"新闻"}' }, { allowedToolNames: [] }).status, 'rejected');
@@ -553,13 +556,12 @@ const deepseekExecutor = new AgentToolExecutor(deepseekRegistry);
 const deepseekTask = { allowedToolNames: [...deepseekNames, 'open_tool_package'] };
 const deepseekContext = { ...context, task: deepseekTask, abortSignal: deepseekController.signal };
 const deepseekExposure = registerToolPackagesForHostRun({ registry: deepseekRegistry, allowedToolNames: deepseekNames,
-  bindings: registration.getToolPackageRuntimeBindings(deepseekRegistry), openPackageIds: [], directToolNames: ['deepseek_web_search'] });
+  bindings: registration.getToolPackageRuntimeBindings(deepseekRegistry), directToolNames: ['deepseek_web_search'] });
 assert.deepEqual(deepseekExposure.visibleToolNames(), ['deepseek_web_search']);
 await deepseekRegistry.get('open_tool_package').execute({ package_id: 'deepseekOfficial' }, deepseekContext);
 assert.deepEqual(deepseekExposure.visibleToolNames(), deepseekNames);
 const blockedDeepseek = registerToolPackagesForHostRun({ registry: registration.createAgentToolRegistry({ createLegacyContext: () => ({}) }),
-  allowedToolNames: [], bindings: registration.getToolPackageRuntimeBindings(deepseekRegistry),
-  openPackageIds: ['deepseekOfficial'], directToolNames: deepseekNames });
+  allowedToolNames: [], bindings: registration.getToolPackageRuntimeBindings(deepseekRegistry), directToolNames: deepseekNames });
 assert.deepEqual(blockedDeepseek.visibleToolNames(), []);
 for (const input of [{ query: ' ' }, { query: '字'.repeat(129) }, { query: '新闻', limit: 51 }]) {
   assert.equal(deepseekExecutor.prepare({ name: 'deepseek_web_search', arguments: JSON.stringify(input) }, deepseekTask).status, 'rejected');
@@ -655,10 +657,6 @@ assert.equal(officialRequests.length, requestsBeforeCancel, '取消后不得继�
   });
   const { ApplicationBackupSourceGateway } = load('src/features/backup/infrastructure/ApplicationBackupSourceGateway.ts', {
     '@platform/persistence': {},
-    '@platform/ai': { aiHttpDiagnostics: {
-      exportBackupState: async () => ({ version: 1, enabled: false, records: [] }),
-      validateBackupState: () => {}, restoreBackupState: async () => {},
-    } },
     '@platform/device': { getPersistentMediaRootUri: () => 'file:///source/persistent-media/' },
     '@platform/device/DeviceMediaService': {
       PERSISTENT_IMAGE_CATEGORY: { chatCodeCover: 'chatCodeCover' },

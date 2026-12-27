@@ -15,7 +15,7 @@ const MAX_STRUCTURE_LABEL_CHARACTERS = 160;
 
 export const definition = {
   name: 'read_screen_accessibility',
-  description: '读取当前 Android 页面通过 Accessibility 暴露的文字和必要界面结构。',
+  description: '看看对方手机此刻这个页面上有什么文字、界面大致怎么排的。只能读到系统允许读到的那部分。',
   parameters: {
     type: 'object',
     properties: {},

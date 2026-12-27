@@ -41,7 +41,7 @@ internal object RavenCatCompanionWakeDispatcher {
     source: String,
     eventId: String? = null,
     scheduleRevision: Long = -1L,
-    hostAIId: String? = null,
+    ownerAIId: String? = null,
     triggerKind: String? = null,
     expectedRemindAtEpochMs: Long? = null,
     projectionToken: String? = null,
@@ -59,7 +59,7 @@ internal object RavenCatCompanionWakeDispatcher {
         eventId = resolvedEventId,
         createdAtEpochMs = System.currentTimeMillis(),
         scheduleRevision = scheduleRevision,
-        hostAIId = hostAIId,
+        ownerAIId = ownerAIId,
         triggerKind = triggerKind,
         expectedRemindAtEpochMs = expectedRemindAtEpochMs,
         projectionToken = projectionToken,
@@ -81,7 +81,7 @@ internal object RavenCatCompanionWakeDispatcher {
     triggerKind: String?,
     projectionToken: String?,
   ): String {
-    return if (triggerKind == "ai_schedule" && !projectionToken.isNullOrBlank()) {
+    return if ((triggerKind == "ai_schedule" || triggerKind == "longing") && !projectionToken.isNullOrBlank()) {
       "$eventId@$projectionToken"
     } else {
       eventId

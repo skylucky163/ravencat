@@ -59,9 +59,9 @@ export async function selectImageGenerationModel(id: string | null): Promise<voi
 export class ImageGenerationModelError extends Error {
   constructor(public readonly code: 'IMAGE_GENERATION_UNCONFIGURED' | 'IMAGE_GENERATION_MODEL_UNAVAILABLE', message: string) { super(message); }
 }
-export async function resolveImageGenerationModel(expectedConnection?: CustomImageConnection): Promise<ImageGenerationConnection> {
+export async function resolveImageGenerationModel(expectedConnection?: CustomImageConnection, modelId?: string): Promise<ImageGenerationConnection> {
   const deps = slot.get();
-  const id = await deps.repository.getModelId();
+  const id = modelId ?? await deps.repository.getModelId();
   if (id === null) throw new ImageGenerationModelError('IMAGE_GENERATION_UNCONFIGURED', '请先在「AI 生图」页面选择生图模型');
   const config = evaluateImageGenerationModelConfig(await deps.getModel(id));
   if (!config) throw new ImageGenerationModelError('IMAGE_GENERATION_MODEL_UNAVAILABLE', '所选生图模型不可用，请检查配置或重新选择');

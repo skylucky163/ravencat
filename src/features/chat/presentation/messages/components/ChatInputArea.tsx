@@ -20,8 +20,7 @@ import { isMoonKimiTheme, ThemedSurface, useTheme } from '@shared/theme';
 import { MoonKimiComposer } from './MoonKimiComposer';
 import type { MoonKimiQuickAction } from './MoonKimiComposer';
 import { resolveTogetherListeningToolPanelHandler } from './chatToolPanelCapability';
-import { CHAT_TEXT_ATTACHMENT_MAX_LENGTH } from '../../../messages/domain/ChatAttachment';
-import { ChatComposerTextInput } from './ChatComposerTextInput';
+import { ChatComposerTextInput, type OverflowPastePayload } from './ChatComposerTextInput';
 import type { ChatComposerSurface } from './useChatComposerSurface';
 import type { ChatVoiceMessageReviewDraft, ChatVoiceRecordingState } from './chatTypes';
 
@@ -69,6 +68,7 @@ interface ChatInputAreaProps {
   onCameraPress?: () => Promise<unknown> | unknown;
   onFilePress?: () => Promise<unknown> | unknown;
   onAttachPastedText?: (text: string) => Promise<void>;
+  onAttachPastedFile?: (fileUri: string, byteSize: number) => Promise<void>;
   onStickerPress?: (sticker: StickerMessageSnapshot) => Promise<unknown> | unknown;
   onVideoCallPress?: () => Promise<unknown> | unknown;
   onTogetherListeningPress?: () => Promise<unknown> | unknown;
@@ -113,6 +113,7 @@ export default function ChatInputArea({
   onCameraPress,
   onFilePress,
   onAttachPastedText,
+  onAttachPastedFile,
   onStickerPress,
   onVideoCallPress,
   onTogetherListeningPress,
@@ -130,13 +131,16 @@ export default function ChatInputArea({
   surfaceHeight,
 }: ChatInputAreaProps) {
   const theme = useTheme();
-  const handleOverflowPaste = onAttachPastedText && !disabled
-    ? (text: string | null) => {
-      if (text == null) {
-        showAppDialog({ title: '粘贴文本过长', message: `转为 TXT 最多支持 ${CHAT_TEXT_ATTACHMENT_MAX_LENGTH.toLocaleString('zh-CN')} 字符，请分段粘贴。`, tone: 'warning' });
+  const handleOverflowPaste = (onAttachPastedText || onAttachPastedFile) && !disabled
+    ? (payload: OverflowPastePayload) => {
+      if (payload === null) {
+        showAppDialog({ title: '粘贴文本过长', message: '转为 TXT 最多支持 15 MB，请拆分后粘贴', tone: 'warning' });
         return;
       }
-      void onAttachPastedText(text).catch((error: unknown) => {
+      const task = 'fileUri' in payload
+        ? onAttachPastedFile?.(payload.fileUri, payload.byteSize)
+        : onAttachPastedText?.(payload.text);
+      void Promise.resolve(task).catch((error: unknown) => {
         showAppDialog({ title: '附件处理失败', message: error instanceof Error ? error.message : '无法将粘贴文本转为 TXT', tone: 'error' });
       });
     }

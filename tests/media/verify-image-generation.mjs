@@ -84,6 +84,7 @@ try {
   };
   assert.deepEqual(await client.generateImage(config, '画只猫', signal), { success: true, image: { kind: 'base64', base64: 'AQID' } });
   assert.equal(calls, 1);
+  assert.equal(captures[0].scope, 'non_chat');
   assert.ok(!JSON.stringify(captures).includes('private') && !JSON.stringify(captures).includes('AQID'));
   const reference = { uri: 'file:///reference.png', mimeType: 'image/png', base64: 'REF' };
   const kling = { ...config, baseURL: 'https://api-beijing.klingai.com', model: 'kling-4.0', profile: { provider: 'kling' } };
@@ -265,10 +266,11 @@ try {
   assert.equal(qwenError.code, 'IMAGE_GENERATION_REQUEST');
   assert.equal(qwenError.httpStatus, 400);
   assert.equal(qwenError.retryable, false);
-  assert.match(qwenError.error, /InvalidParameter/);
-  assert.match(qwenError.error, /qwen-request-404/);
+  assert.match(qwenError.error, /HTTP 400/);
+  assert.ok(!qwenError.error.includes('InvalidParameter'), '面向用户错误不暴露原始 JSON 字段');
+  assert.ok(!qwenError.error.includes('qwen-request-404'), '面向用户错误不暴露原始 request_id');
   assert.ok(!qwenError.error.includes('secret-key'));
-  assert.equal(calls, 1, '百炼拒绝时保留具体错误，不回退兼容接口或重放计费请求');
+  assert.equal(calls, 1, '百炼拒绝时不回退兼容接口或重放计费请求');
   const openai = { ...config, profile: { provider: 'openai' } };
   const edit = imageRequest.buildImageGenerationRequest(openai, '人像', { quality: 'high', outputFormat: 'jpeg', outputCompression: 80 }, reference, true);
   assert.equal(edit.url, 'https://api.openai.com/v1/images/edits');
@@ -615,7 +617,6 @@ try {
     } else {
       assert.equal(result.status, 'uncertain');
       assert.match(result.reason, new RegExp(`HTTP ${status}`));
-      if (error.message === '生成失败') assert.match(result.reason, /生成失败/, '保留接口提供的原因');
       if (status === 401) assert.match(result.reason, /API Key/);
       if (status === 504) assert.match(result.reason, /超时/);
     }
@@ -623,14 +624,14 @@ try {
     assert.equal(customRequests.splice(0).length, 1, '错误不触发自动重试');
   }
   for (const [reply, expectedReason] of [
-    [() => Response.json({ code: 20012, message: `Model does not exist. secret-key ${signedURL}` }, { status: 400 }), /HTTP 400.*Model does not exist/],
-    [() => new Response('<html>bad gateway page</html>', { status: 400 }), /HTTP 400.*服务未返回具体原因/],
+    [() => Response.json({ code: 20012, message: `Model does not exist. secret-key ${signedURL}` }, { status: 400 }), /生图接口拒绝了请求.*HTTP 400/],
+    [() => new Response('<html>bad gateway page</html>', { status: 400 }), /生图接口拒绝了请求.*HTTP 400/],
   ]) {
     customReply = reply;
     const result = await checkSelectedImageParameter(customTarget, { field: 'size', value: '1x1' }, customSignal);
     assert.equal(result.status, 'uncertain', '请求被拒绝时，整次请求的错误不能证明尺寸不支持');
     assert.match(result.reason, expectedReason);
-    assert.ok(!/secret-key|private-output|<html>/.test(result.reason));
+    assert.ok(!/secret-key|private-output|<html>|Model does not exist/.test(result.reason));
     assert.equal(customRequests.splice(0).length, 1);
   }
   const timeout = globalThis.setTimeout;
@@ -673,6 +674,10 @@ assert.match(urlImage.fileName, /\.png$/);
 urlImage.cleanup();
 imageResponse = { kind: 'base64', base64: png.toString('base64') };
 await assert.rejects(prepare.prepareGeneratedImage('  ', new AbortController().signal), error => error.code === 'IMAGE_GENERATION_PROMPT_REQUIRED');
+const longPrompt = '山水、花鸟 🌿\n'.repeat(1_000);
+const longPromptImage = await prepare.prepareGeneratedImage(longPrompt, new AbortController().signal);
+assert.equal(JSON.parse(preparedRequest.body).prompt, longPrompt.trim(), '超出旧限制的多行提示词完整送到供应商');
+longPromptImage.cleanup();
 const beforeUnsupported = generationCalls;
 await assert.rejects(prepare.prepareGeneratedImage('图片', new AbortController().signal, undefined, { parameters: { resolution: '4K' } }), error => error.code === 'IMAGE_GENERATION_PARAMETERS_UNSUPPORTED');
 assert.equal(generationCalls, beforeUnsupported, '不支持的参数在计费请求之前明确拒绝');
@@ -747,8 +752,10 @@ const generated = new (load('src/features/media/infrastructure/SQLiteAIGenerated
 }).SQLiteAIGeneratedImageRepository)();
 const chatReplyVersionSql = load('src/features/chat/reply/infrastructure/ChatReplyVersionSql.ts');
 const turns = new (load('src/features/chat/reply/infrastructure/SQLiteConversationTurnRepository.ts', {
+  '../../messages/domain/SubstantiveUserMessage': {},
   './ChatReplyVersionSql': chatReplyVersionSql,
-  '@platform/persistence': {}, '../../messages/infrastructure/ChatMessageMutationSql': {},
+  '@platform/persistence': {}, '../../messages/infrastructure/ChatMessageMutationSql': { configureRegenerationPresentationInterrupt() {} },
+  '../application/ChatReplyErrors': { EXECUTION_TIMEOUT_ERROR_MESSAGE: '本轮回复等待超时，已自动中止', buildErrorMessagePayload: () => ({ message: {}, previewText: '' }) },
   './ChatTurnPresentationSql': load('src/features/chat/reply/infrastructure/ChatTurnPresentationSql.ts', {
     './ChatReplyVersionSql': chatReplyVersionSql,
     '../../messages/infrastructure/SQLiteMessageRepository': {}, '../../messages/domain/chatMessageMetadata': {},
@@ -794,8 +801,8 @@ for (const provider of imageConfigDomain.IMAGE_GENERATION_PROVIDERS) {
     for (const value of [60, 80, 100, 0, 90, 101]) assert.equal(accepts(tool, {
       ...input, output_format: 'jpeg', output_compression: value,
     }), capabilities.outputFormat && [60, 80, 100].includes(value), `${model} 压缩质量与页面选项一致`);
-    assert.equal(accepts(tool, { ...input, prompt: '图'.repeat(capabilities.promptMaxLength) }), true);
-    assert.equal(accepts(tool, { ...input, prompt: '图'.repeat(capabilities.promptMaxLength + 1) }), false);
+    assert.equal(accepts(tool, { ...input, prompt: longPrompt }), true);
+    assert.equal(accepts(tool, { ...input, prompt: '' }), false);
     assert.equal(accepts(tool, { ...input, seed: 123 }), false, '模型未暴露的参数不能执行');
   }
 }
@@ -884,10 +891,15 @@ await models.selectImageGenerationModel(imageConfig.id);
 let saves = 0;
 let failSave = true;
 const user = load('src/features/media/application/GenerateImageForUser.ts', {
-  './PrepareGeneratedImage': prepare, '@shared/runtime/abortSignal': abort,
-  '@platform/device': { saveImageToGallery: async () => { saves++; if (failSave) throw new Error('存储空间不足'); return { uri: 'content://media/1' }; } },
+  './PrepareGeneratedImage': prepare, './ImageGenerationModels': models, '@shared/runtime/abortSignal': abort,
+  '@platform/device': { saveImageToGallery: async (_uri, _mime, _signal, options) => {
+    assert.equal(options.allowInBackground, true, '用户生图将保存交给任务取消信号');
+    saves++;
+    if (failSave) throw new Error('存储空间不足');
+    return { uri: 'content://media/1' };
+  } },
 });
-const pending = await user.generateImageForUser('图片', new AbortController().signal);
+const pending = await user.generateImageForUser('图片', imageConfig.id, new AbortController().signal, {});
 assert.equal(pending.status, 'save_failed');
 assert.equal(files.size, 2, '保存失败保留用户暂存');
 const beforeRetry = generationCalls;
@@ -905,7 +917,7 @@ assert.deepEqual(Object.keys(customTool.definition.parameters.properties), ['pro
 assert.equal(generationCalls, beforeCustomTool, '自定义工具装配不试单');
 assert.equal((await customTool.execute({ prompt: '助手生成', quality: 'high', output_format: 'webp' }, actor())).status, 'success');
 assert.deepEqual(JSON.parse(preparedRequest.body), { model: customAsset.model, prompt: '助手生成', n: 1 });
-assert.equal((await user.generateImageForUser('用户生成', customSignal, { customConnection: customTarget,
+assert.equal((await user.generateImageForUser('用户生成', imageConfig.id, customSignal, { customConnection: customTarget,
   parameters: { custom: { size: '1024x1024', outputFormat: 'png' } } })).status, 'saved');
 assert.deepEqual(JSON.parse(preparedRequest.body), { model: customAsset.model, prompt: '用户生成', n: 1, size: '1024x1024', output_format: 'png' });
 assert.equal((await executor.withExclusiveTransactionAsync(tx => media.releaseUnreferencedAssetsInTransaction(tx, [first.data.mediaAssetId]))).length, 0);

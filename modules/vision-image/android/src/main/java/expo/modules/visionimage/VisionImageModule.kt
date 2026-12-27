@@ -6,6 +6,7 @@ import android.net.Uri
 import android.util.Base64
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import java.io.File
 
 /** 文件采样检查、静态帧读取和请求用图重编码。 */
 class VisionImageModule : Module() {
@@ -16,6 +17,16 @@ class VisionImageModule : Module() {
     Name("VisionImage")
     AsyncFunction("validateImageFile") { uri: String ->
       VisionImageResizer.validate(source(uri))
+    }
+    AsyncFunction("resizeStaticPng") { uri: String, maxEdge: Int, maxBytes: Int ->
+      val target = File.createTempFile("resized-", ".png", requireNotNull(appContext.reactContext).cacheDir)
+      try {
+        val (width, height) = VisionImageResizer.writeStaticPng(source(uri), target, maxEdge, maxBytes)
+        mapOf("uri" to Uri.fromFile(target).toString(), "width" to width, "height" to height, "byteSize" to target.length())
+      } catch (error: Throwable) {
+        target.delete()
+        throw error
+      }
     }
     AsyncFunction("readFirstFrame") { uri: String ->
       VisionImageResizer.readFirstFrame(source(uri)).toPayload()

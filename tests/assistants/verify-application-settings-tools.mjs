@@ -559,7 +559,9 @@ for (const table of ['auxiliary_model_configs', 'ai_assistants', 'group_chat_adm
 upgrade.exec('DROP TABLE model_service_configs; DROP TABLE model_service_settings;');
 upgrade.exec(`INSERT INTO ai_assistants (id,agent_id,name,model,created_at,updated_at) VALUES ('old','agent-old','旧名称','model','${now}','${now}');
   INSERT INTO chat_conversations (id,kind) VALUES ('old-chat','direct');
-  INSERT INTO chat_tool_package_exposure VALUES ('old-chat','old','media');
+  CREATE TABLE chat_tool_package_exposure (session_id TEXT NOT NULL, assistant_id TEXT NOT NULL,
+    package_id TEXT NOT NULL, idle_turns INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session_id, assistant_id, package_id));
+  INSERT INTO chat_tool_package_exposure VALUES ('old-chat','old','media',0);
   INSERT INTO assistant_tool_permissions VALUES ('old','change_own_avatar',0,'${now}');
   INSERT INTO assistant_direct_tools VALUES ('old','change_own_avatar');
   INSERT INTO prompt_default_switches VALUES ('tool:change_own_avatar',0);
@@ -585,7 +587,8 @@ assert.equal(upgrade.prepare("SELECT enabled FROM assistant_tool_permissions WHE
 assert.equal(upgrade.prepare("SELECT enabled FROM prompt_default_switches WHERE key='tool:set_ai_avatar'").get().enabled, 0);
 assert.equal(upgrade.prepare("SELECT tool_name FROM assistant_direct_tools WHERE assistant_id='old'").get().tool_name, 'set_ai_avatar');
 assert.equal(upgrade.prepare("SELECT COUNT(*) AS n FROM assistant_tool_permissions WHERE tool_name='change_own_avatar'").get().n, 0);
-assert.equal(upgrade.prepare("SELECT package_id FROM chat_tool_package_exposure WHERE session_id='old-chat'").get().package_id, 'media');
+assert.equal(upgrade.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='chat_tool_package_exposure'").get().n, 0,
+  '旧跨轮工具包展开表在升级中退役');
 assert.equal(upgrade.prepare("SELECT name FROM ai_assistants WHERE id='old'").get().name, '旧名称');
 await bootstrapSqlite(upgradeExecutor);
 assert.equal(upgrade.prepare("SELECT enabled FROM assistant_tool_permissions WHERE tool_name='set_ai_avatar'").get().enabled, 0);

@@ -40,6 +40,7 @@ const identity = {
 let currentExecutor = null;
 
 const mocks = {
+  '@platform/device': { postApplicationExecution: async () => true },
   '@platform/persistence': {
     databaseCoordinator: { openTaskExecutor: () => currentExecutor },
   },
@@ -797,16 +798,6 @@ await createUserMomentAt(aclDb, aclRepository, '仅乙 2', ts_(40), { mode: 'sel
 
 {
   const commentModalSource = read('src/features/moments/presentation/momentItem/modals.tsx');
-  assert.match(
-    commentModalSource,
-    /onSubmit:\s*\(\)\s*=>\s*Promise<void>/,
-    'CommentInputModal.onSubmit 必须是 Promise 契约',
-  );
-  assert.match(
-    commentModalSource,
-    /await onSubmit\(\)/,
-    'handlePressSubmit 必须 await 真实提交结果',
-  );
   assert.doesNotMatch(
     commentModalSource,
     /requestAnimationFrame/,

@@ -7,7 +7,8 @@ import { deriveStickerName, normalizeStickerName, normalizeStickerTags, StickerN
 import type { Sticker, StickerMetadataPatch } from '../domain/Sticker';
 import type { AIStickerOperation, AIStickerTask } from '../domain/AIStickerProcessing';
 import { getStickersRuntimeDependencies } from './StickerRuntime';
-import { resolveStickerEmbeddingModel } from './StickerSystemModels';
+import { requireStickerCapabilityEnabled, resolveStickerEmbeddingModel, withStickerModelRequest } from './StickerSystemModels';
+import { StickerCapabilityDisabledError } from '../domain/StickerSystemConfig';
 
 export class AIStickerCommandError extends Error {
   constructor(readonly code: string, message: string) { super(message); this.name = 'AIStickerCommandError'; }
@@ -58,6 +59,8 @@ export async function addAISticker(input: { media_asset_id: string; name?: strin
   if (info.byteSize > STICKER_MAX_FILE_SIZE_BYTES || info.width > STICKER_MAX_DIMENSION_PX || info.height > STICKER_MAX_DIMENSION_PX) {
     throw new AIStickerCommandError('STICKER_TOO_LARGE', '表情最多 5 MiB，最长边最多 2048 像素');
   }
+  // 导入必然跟随识别；识别关闭时在写入前拒绝，避免留下无法识别的收藏。
+  await requireStickerCapabilityEnabled('recognition');
   const name = normalizeStickerName(input.name ?? deriveStickerName(null));
   const created = await runtime.aiProcessing.repository.create(context.task.assistantId,
     { ...media.asset, mimeType: info.mimeType, width: info.width, height: info.height }, name, null,
@@ -66,11 +69,24 @@ export async function addAISticker(input: { media_asset_id: string; name?: strin
   if (created.reused) return { sticker: created.sticker, reused: true, vector: await getStickerVectorState(created.sticker) };
   const recognition = await processAISticker(created.sticker.id, 'recognize', context);
   if (recognition.status !== 'succeeded') return { stickerId: created.sticker.id, reused: false, recognition };
-  const embedding = await processAISticker(created.sticker.id, 'embed', context);
-  return { stickerId: created.sticker.id, reused: false, recognition, embedding };
+  // 识别期间用户可能更改开关，向量化按执行时的设置决定，保留已完成的识别。
+  try {
+    const embedding = await processAISticker(created.sticker.id, 'embed', context);
+    return { stickerId: created.sticker.id, reused: false, recognition, embedding };
+  } catch (error) {
+    if (!(error instanceof StickerCapabilityDisabledError)) throw error;
+    return { stickerId: created.sticker.id, reused: false, recognition,
+      embedding: { status: 'skipped', message: error.message } };
+  }
 }
 
 export async function processAISticker(id: string, operation: AIStickerOperation, context: AgentToolExecutionContext) {
+  const capability = operation === 'recognize' ? 'recognition' : 'vectorization';
+  return withStickerModelRequest(capability, context.abortSignal, abortSignal =>
+    runAIStickerOperation(id, operation, { ...context, abortSignal }));
+}
+
+async function runAIStickerOperation(id: string, operation: AIStickerOperation, context: AgentToolExecutionContext) {
   const runtime = getStickersRuntimeDependencies();
   const own = await requireOwnSticker(id, context);
   if (operation === 'embed') {
@@ -95,6 +111,7 @@ export async function processAISticker(id: string, operation: AIStickerOperation
       } else {
         const model = await resolveStickerEmbeddingModel();
         if (!model) throw new Error('向量模型未配置或不可用，请先修正表情系统的模型选择');
+        throwIfAbortSignalAborted(context.abortSignal);
         const vectors = await runtime.embeddings.embedTexts([buildStickerSemanticText(claim.sticker)], model, context.abortSignal);
         const vector = vectors[0];
         if (vectors.length !== 1 || !Array.isArray(vector) || vector.length === 0 || vector.some(value => !Number.isFinite(value))) throw new Error('向量模型返回的向量无效');

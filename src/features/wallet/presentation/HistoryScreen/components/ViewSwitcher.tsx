@@ -3,9 +3,7 @@
  */
 
 import React from 'react';
-import { Text, TouchableOpacity } from 'react-native';
-import { ThemedSurface } from '@shared/theme';
-import { useHistoryStyles } from '../styles';
+import { SegmentedTabs } from '@shared/ui';
 import type { ViewType } from '../../historyTypes';
 
 interface ViewSwitcherProps {
@@ -20,31 +18,5 @@ const VIEW_OPTIONS: { value: ViewType; label: string }[] = [
 ];
 
 export function ViewSwitcher({ currentView, onChange }: ViewSwitcherProps) {
-  const styles = useHistoryStyles();
-
-  return (
-    <ThemedSurface variant="card" style={styles.switcherContainer}>
-      {VIEW_OPTIONS.map((option) => (
-        <TouchableOpacity
-          key={option.value}
-          style={[
-            styles.switcherButton,
-            currentView === option.value && styles.switcherButtonActive,
-          ]}
-          onPress={() => onChange(option.value)}
-          accessibilityRole="tab"
-          accessibilityState={{ selected: currentView === option.value }}
-        >
-          <Text
-            style={[
-              styles.switcherText,
-              currentView === option.value && styles.switcherTextActive,
-            ]}
-          >
-            {option.label}
-          </Text>
-        </TouchableOpacity>
-      ))}
-    </ThemedSurface>
-  );
+  return <SegmentedTabs options={VIEW_OPTIONS} value={currentView} onChange={onChange} />;
 }

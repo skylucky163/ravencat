@@ -90,6 +90,10 @@ export function discardAssistantDownload() {
   return getDeviceObserver().discardAssistantDownload();
 }
 
+export function addAccessibilityStateChangeListener(listener: () => void) {
+  return getDeviceObserver().addAccessibilityStateChangeListener(listener);
+}
+
 export function addAssistantDownloadProgressListener(
   listener: (progress: AssistantDownloadProgress) => void,
 ) {

@@ -36,22 +36,6 @@ const deferred = () => { let resolve; const promise = new Promise((done) => { re
 function screen(kind = 'settings') {
   const state = []; let cursor = 0; let editor; let latestSave; let avatarFailure = false; let avatarWork; let infoFailure = false;
   const writes = []; const updates = []; const alerts = []; let returned = 0;
-  const backgrounds = new Map([['ai', 'file:///ai-background.jpg'], ['other-ai', 'file:///other-background.jpg']]);
-  const backgroundReads = []; const backgroundWrites = [];
-  let cancelBackground = false;
-  const imagePicker = {
-    requestMediaLibraryPermissionsAsync: async () => ({ granted: true }),
-    launchImageLibraryAsync: async (options) => {
-      assert.equal(options.allowsEditing, true, '更换通话背景先进入裁剪');
-      assert.deepEqual(options.aspect, [1080, 2400]);
-      return cancelBackground ? { canceled: true, assets: null }
-        : { canceled: false, assets: [{ uri: 'file:///cropped-background.jpg', width: 1080 }] };
-    },
-  };
-  const cropping = load('src/platform/device/pickCroppedImage.ts', {
-    'react-native': { Dimensions: { get: () => ({ width: 360, height: 800, scale: 3 }) } },
-    'expo-image-picker': imagePicker,
-  });
   const persisted = { id: 'ai', name: '旧名称', systemPrompt: '原始人设', avatar: 'old.jpg', avatarMediaAssetId: 'old-asset', model: 'chat', updatedAt: 'old',
     privateContextPrimaryLimit: 30, privateContextSecondaryLimit: 10, groupContextPrimaryLimit: 40, groupContextSecondaryLimit: 5,
     allowMultipleBubbles: true, streamingReply: null, showTokenUsage: true, showActionSteps: true, manualReply: true };
@@ -76,20 +60,13 @@ function screen(kind = 'settings') {
       state[index] = { dependencies, cleanup: effect() };
     },
   };
-  const { default: renderHook } = load(kind === 'profile' ? 'src/features/assistants/presentation/profile/useAssistantProfile.ts' : kind === 'context' ? 'src/features/chat/presentation/conversation/useContextSettings.ts' : 'src/features/chat/presentation/conversation/useChatSettings.ts', {
+  const { default: renderHook } = load(kind === 'profile' ? 'src/features/assistants/presentation/profile/useAssistantProfileAvatar.ts' : kind === 'context' ? 'src/features/chat/presentation/conversation/useContextSettings.ts' : 'src/features/chat/presentation/conversation/useChatSettings.ts', {
     react,
     './chatSettingsDraft': chatSettingsDraft,
     './contextSettingsDraft': contextSettingsDraft,
     './assistantProfileDraft': assistantProfileDraft,
     '@shared/ui': { showAppDialog: ({ title, buttons }) => alerts.push({ title, buttons }) },
     'react-native': { Alert: { alert: (title, _message, buttons) => alerts.push({ title, buttons }) } },
-    'expo-image-picker': imagePicker,
-    '@features/calls': {
-      subscribeCallBackgroundChanged: () => () => {},
-      loadCallBackgroundUri: async (id) => { backgroundReads.push(id); return backgrounds.get(id) ?? null; },
-      setCustomCallBackground: async (input) => { backgroundWrites.push(input); backgrounds.set(input.assistantId, input.sourceUri); },
-      clearCallBackground: async (id) => { backgroundWrites.push({ clearedAssistantId: id }); backgrounds.delete(id); },
-    },
     [kind === 'profile' ? '../../AIAssistantManagement' : '@features/assistants']: {
       getAIAssistantById: async () => ({ ...persisted }),
       updateAIAssistantSettings: async (_id, patch) => { if (infoFailure) throw new Error('资料写入失败'); writes.push(patch); Object.assign(persisted, patch); return true; },
@@ -103,7 +80,6 @@ function screen(kind = 'settings') {
       },
     },
     '@platform/device/DeviceMediaService': {
-      ...cropping,
       PERSISTENT_IMAGE_CATEGORY: { aiAvatar: 'ai' },
       usePersistentAvatarDraft: () => ({
         avatarUri: uri, isPickingAvatar: false, isCommittingAvatar: false,
@@ -132,16 +108,16 @@ function screen(kind = 'settings') {
   });
   const render = () => {
     cursor = 0;
-    const result = renderHook({ aiAssistant: { ...persisted }, onUpdated: (patch) => updates.push(patch), onBack: () => { returned++; } });
-    return kind === 'profile' ? { ...result, back: async () => { if (await result.flush()) returned++; } } : result;
+    return kind === 'profile'
+      ? renderHook({ assistant: { ...persisted } })
+      : renderHook({ aiAssistant: { ...persisted }, onUpdated: (patch) => updates.push(patch), onBack: () => { returned++; } });
   };
   const chooseAvatar = async () => {
     render().handleAvatarPress();
     alerts.at(-1).buttons.find((button) => button.text === '从相册选择').onPress();
     await tick();
   };
-  return { render, chooseAvatar, writes, updates, alerts, persisted, backgrounds, backgroundReads, backgroundWrites,
-    cancelBackground: () => { cancelBackground = true; },
+  return { render, chooseAvatar, writes, updates, alerts, persisted,
     failAvatar: (value) => { avatarFailure = value; },
     failInfo: (value) => { infoFailure = value; },
     delayAvatar: () => { avatarWork = deferred(); return avatarWork; },
@@ -195,13 +171,11 @@ try {
     useState: (initial) => [initial, () => {}], useMemo: (factory) => factory() };
   const { default: Settings } = load('src/features/chat/presentation/conversation/ChatSettings.tsx', {
     react: { ...react, default: react },
-    'react-native': { View: 'View', Text: 'Text', ScrollView: 'ScrollView', Pressable: 'Pressable' },
-    'lucide-react-native': { ChevronRight: 'ChevronRight' },
+    'react-native': { View: 'View', Text: 'Text', ScrollView: 'ScrollView' },
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
     '@shared/ui/NavigationHeader': { default: 'NavigationHeader' },
-    '@shared/ui': { AIInfoCard: 'AIInfoCard', BackgroundPickerCard: 'BackgroundPickerCard', InputField: 'InputField', KeyboardAvoidingContainer: 'KeyboardAvoidingContainer', ToggleField: 'ToggleField' },
+    '@shared/ui': { AIInfoCard: 'AIInfoCard', InputField: 'InputField', KeyboardAvoidingContainer: 'KeyboardAvoidingContainer', ToggleField: 'ToggleField' },
     '@features/assistants': { ContextLimitsApply: 'ContextLimitsApply' },
-    '@features/calls': { CallRingtoneSettings: 'CallRingtoneSettings' },
     '@shared/ui/AutoSaveErrors': { AutoSaveErrors: 'AutoSaveErrors' },
     './useChatSettings': { default: () => tokenPage.render() },
     './chatSettingsStyles': { createStyles: () => ({}) },
@@ -218,7 +192,7 @@ try {
     for (const child of node?.children ?? []) { const found = findToggle(child, label); if (found) return found; }
     return null;
   };
-  const toggle = (label) => findToggle(Settings({ aiAssistant: tokenPage.persisted, onOpenContextSettings() {} }), label);
+  const toggle = (label) => findToggle(Settings({ aiAssistant: tokenPage.persisted }), label);
   assert.equal(toggle('手动召唤回复').props.value, true, '设置页面默认开启手动召唤');
   toggle('手动召唤回复').props.onValueChange(false); await tick();
   assert.deepEqual(tokenPage.writes.pop(), { manualReply: false });
@@ -226,8 +200,17 @@ try {
   for (const id of ['default-light', 'default-dark', 'liquid-glass', 'paper-note', 'moon-kimi']) {
     theme = { ...theme, id };
     assert.equal(toggle('流式输出').props.value, ['paper-note', 'moon-kimi'].includes(id), `${id} 的开关采用主题默认`);
+    const canSplit = !['paper-note', 'moon-kimi'].includes(id);
+    const bubbles = toggle('允许多气泡回复').props;
+    assert.equal(bubbles.value, canSplit, `${id} 展示实际分段状态`);
+    assert.equal(bubbles.disabled, !canSplit, `${id} 按主题限制分段`);
     assert.equal(tokenPage.writes.length, 0, '查看默认开关不写入手动选择');
   }
+  theme = { ...theme, id: 'liquid-glass' };
+  assert.equal(toggle('允许多气泡回复').props.value, true, '切回玻璃主题恢复原有多气泡选择');
+  toggle('允许多气泡回复').props.onValueChange(false); await tick();
+  assert.deepEqual(tokenPage.writes.pop(), { allowMultipleBubbles: false });
+  assert.equal(toggle('允许多气泡回复').props.value, false);
   for (const id of ['default-light', 'default-dark', 'liquid-glass', 'paper-note', 'moon-kimi']) {
     const writesBeforeTheme = tokenPage.writes.length;
     theme = { ...theme, id };
@@ -285,89 +268,34 @@ try {
   contextFailure.failInfo(false); await contextFailure.render().flush();
   assert.equal(contextFailure.persisted.privateContextPrimaryLimit, 50);
 
-  const roleBackground = screen();
-  roleBackground.render(); await tick();
-  assert.deepEqual(roleBackground.backgroundReads, ['ai']);
-  assert.equal(roleBackground.render().callBackgroundUri, 'file:///ai-background.jpg');
-  await roleBackground.render().handlePickCallBackground();
-  assert.equal(roleBackground.backgroundWrites.at(-1).assistantId, 'ai', '选图绑定设置页中的角色');
-  assert.equal(roleBackground.backgroundWrites.at(-1).sourceUri, 'file:///cropped-background.jpg', '保存裁剪后的图片');
-  assert.equal(roleBackground.backgroundWrites.at(-1).sourceWidth, 1080, '压缩使用裁剪后的宽度');
-  roleBackground.cancelBackground();
-  await roleBackground.render().handlePickCallBackground();
-  assert.equal(roleBackground.backgroundWrites.length, 1, '取消裁剪不写入、不替换现有通话背景');
-  assert.equal(roleBackground.backgrounds.get('other-ai'), 'file:///other-background.jpg');
-  roleBackground.persisted.id = 'other-ai';
-  roleBackground.render(); await tick();
-  assert.deepEqual(roleBackground.backgroundReads, ['ai', 'other-ai'], '切换角色后重新读取该角色背景');
-  assert.equal(roleBackground.render().callBackgroundUri, 'file:///other-background.jpg');
-  roleBackground.render().handleClearCallBackground();
-  await roleBackground.alerts.at(-1).buttons.find((button) => button.text === '恢复默认').onPress();
-  assert.deepEqual(roleBackground.backgroundWrites.at(-1), { clearedAssistantId: 'other-ai' });
-  assert.equal(roleBackground.backgrounds.get('ai'), 'file:///cropped-background.jpg', '清除只影响当前角色');
-
   const page = screen('profile');
-  page.render().setName(' 新名称 ');
-  mock.timers.tick(999); await tick();
-  assert.deepEqual(page.writes, []);
-  mock.timers.tick(10000); await tick();
-  assert.deepEqual(page.writes, [], '名称停输后仍等待失焦');
-  await page.render().commit();
-  assert.deepEqual(page.writes, [{ name: '新名称' }]);
-
-  page.render().setSystemPrompt(' 新人设\n保持原始排版 ');
-  await page.render().commit();
-  assert.deepEqual(page.writes.at(-1), { systemPrompt: ' 新人设\n保持原始排版 ' });
-  assert.equal(page.persisted.systemPrompt, ' 新人设\n保持原始排版 ', '提示词消费者读取助手持久化的人设');
-  page.render().setSystemPrompt(''); await page.render().flush();
-  assert.equal(page.persisted.systemPrompt, '', '允许清除人设');
-
-  page.render().setName(''); await page.render().commit();
-  assert.ok(page.render().nameError);
-  page.render().setSystemPrompt('空名称不阻止人设保存');
-  await page.render().flush();
-  assert.equal(page.persisted.systemPrompt, '空名称不阻止人设保存');
+  assert.equal(page.render().avatarUrl, 'old.jpg');
   await page.chooseAvatar();
   assert.deepEqual(page.writes.at(-1), { avatar: 'new.jpg' });
-  assert.equal(page.render().name, '', '头像确认不得覆盖名称草稿');
-  await page.render().back(); assert.equal(page.returned(), 0);
-  await page.render().restoreInfo(); await page.render().back(); assert.equal(page.returned(), 1);
-  assert.ok(page.alerts.every(({ title }) => title !== '成功'), '正常自动保存不弹成功提示');
-
-  const personaFailure = screen('profile'); personaFailure.failInfo(true);
-  personaFailure.render().setSystemPrompt('未保存的人设');
-  await personaFailure.render().back();
-  assert.equal(personaFailure.returned(), 0);
-  assert.equal(personaFailure.render().systemPrompt, '未保存的人设');
-  assert.ok(personaFailure.render().infoSaveError);
-  assert.equal(personaFailure.persisted.systemPrompt, '原始人设');
-  personaFailure.failInfo(false); await personaFailure.render().flush();
-  assert.equal(personaFailure.persisted.systemPrompt, '未保存的人设');
-  personaFailure.render().setSystemPrompt('待恢复的人设'); await personaFailure.render().restoreInfo();
-  assert.equal(personaFailure.render().systemPrompt, '未保存的人设');
+  assert.equal(page.render().avatarUrl, 'new.jpg');
+  assert.ok(page.alerts.every(({ title }) => title !== '成功'), '正常保存不弹成功提示');
 
   const failed = screen('profile'); failed.failAvatar(true);
   await failed.chooseAvatar();
   assert.equal(failed.render().avatarUrl, 'new.jpg');
-  assert.ok(failed.render().avatarError);
-  await failed.render().back(); assert.equal(failed.returned(), 0);
-  failed.failAvatar(false); failed.render().retryAvatar(); await tick();
-  assert.equal(failed.render().avatarError, null);
-  await failed.render().back(); assert.equal(failed.returned(), 1);
+  assert.ok(failed.render().error);
+  assert.equal(await failed.render().flush(), false, '头像失败保留草稿并阻止返回');
+  failed.failAvatar(false); failed.render().retry(); await tick();
+  assert.equal(failed.render().error, null);
+  assert.deepEqual(failed.writes.at(-1), { avatar: 'new.jpg' });
+  assert.equal(await failed.render().flush(), true);
 
   const restored = screen('profile'); restored.failAvatar(true); await restored.chooseAvatar();
-  await restored.render().restoreAvatar();
+  await restored.render().restore();
   assert.equal(restored.render().avatarUrl, 'old.jpg');
-  assert.equal(restored.render().avatarError, null);
-  await restored.render().back(); assert.equal(restored.returned(), 1);
+  assert.equal(restored.render().error, null);
+  assert.equal(await restored.render().flush(), true);
 
   const pending = screen('profile'); const work = pending.delayAvatar(); await pending.chooseAvatar();
-  pending.render().setName('头像保存期间的新名称');
-  await pending.render().commit();
-  let left = false; const leaving = pending.render().back().then(() => { left = true; });
+  let left = false; const leaving = pending.render().flush().then((saved) => { if (saved) left = true; });
   await tick(); assert.equal(left, false, '返回必须等待已开始的头像提交');
-  work.resolve(); await leaving; assert.equal(pending.returned(), 1);
-  assert.equal(pending.render().name, '头像保存期间的新名称');
+  work.resolve(); await leaving; assert.equal(left, true);
+  assert.deepEqual(pending.writes.at(-1), { avatar: 'new.jpg' });
 
   const reset = screen('profile'); reset.render().handleAvatarPress();
   reset.alerts.at(-1).buttons.find((button) => button.text === '恢复默认').onPress();

@@ -19,6 +19,7 @@ import type { MomentAudience } from '../domain/MomentRepository';
 import type { MomentEditDraft, MomentEditorMedia } from '../application/EditMoment';
 import { MediaAssetImage } from '@features/media';
 import { listMomentAudienceCandidates } from '../presentationFacade';
+import { MomentMentions, useMomentMentions } from './MomentMentions';
 import MomentAudienceSelectorModal from './MomentAudienceSelectorModal';
 import { describeMomentEditFailure, describeMomentPublishFailure } from './momentActionFeedback';
 import {
@@ -31,6 +32,7 @@ import {
 
 /** 发布页交给调用方的完整 draft；结构化传参，不依赖参数顺序。 */
 export interface PublishMomentDraft {
+  mentionAgentIds: readonly string[];
   content: string;
   media: readonly MomentMediaDraft[];
   locationLabel: string | null;
@@ -202,6 +204,7 @@ export default function PublishMomentScreen(props: PublishMomentScreenProps) {
   const theme = useTheme();
   const styles = useMemo(() => createPublishStyles(theme), [theme]);
   const [content, setContent] = useState(initialDraft?.content ?? '');
+  const mentions = useMomentMentions(content, setContent);
   const [publishing, setPublishing] = useState(false);
   const [media, setMedia] = useState<MomentEditorMedia[]>(() => [...(initialDraft?.media ?? [])]);
   const [locationLabel, setLocationLabel] = useState(initialDraft?.locationLabel ?? '');
@@ -246,7 +249,7 @@ export default function PublishMomentScreen(props: PublishMomentScreenProps) {
       if (props.mode === 'edit') await props.onPublish(draft);
       else {
         // 发布模式没有初始资产引用，图片只可能来自本页相册选择。
-        await props.onPublish({ ...draft, media: media as MomentMediaDraft[] });
+        await props.onPublish({ ...draft, mentionAgentIds: mentions.ids, media: media as MomentMediaDraft[] });
       }
     } catch (error) {
       // 失败时保留正文 / 图片 / 地点 / 可见范围，用户可以直接改完重试。
@@ -325,15 +328,17 @@ export default function PublishMomentScreen(props: PublishMomentScreenProps) {
             <AppTextInput
               style={styles.textInput}
               autoGrow
-              placeholder="这一刻的想法..."
+              placeholder={initialDraft ? '这一刻的想法...' : '这一刻的想法… 输入 @ 邀请 AI 回应'}
               placeholderTextColor={theme.colors.text.tertiary}
               value={content}
-              onChangeText={setContent}
+              onChangeText={initialDraft ? setContent : mentions.change}
+              onSelectionChange={event => mentions.setCursor(event.nativeEvent.selection.end)}
               submitBehavior="newline"
               autoFocus
               maxLength={2000}
               textAlignVertical="top"
             />
+            {!initialDraft && <MomentMentions mentions={mentions} audience={audienceDraft} disabled={publishing} />}
             <Text style={styles.charCount}>{content.length}/2000</Text>
           </View>
 

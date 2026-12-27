@@ -21,14 +21,14 @@ interface RespondArgs { decision: 'accept' | 'decline' }
 
 export const definition = {
   name: 'respond_to_listening_invitation',
-  description: '接收或拒绝用户发起的 Together Listening 邀请。',
+  description: '接受或者拒绝对方发起的一起听歌。',
   parameters: {
     type: 'object' as const,
     properties: {
       decision: {
         type: 'string' as const,
         enum: ['accept', 'decline'],
-        description: '接受会进入一起听状态，拒绝则不进入。',
+        description: 'accept 接受邀请、开始一起听；decline 拒绝',
       },
     },
     required: ['decision'],

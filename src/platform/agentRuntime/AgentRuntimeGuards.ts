@@ -10,10 +10,11 @@ import {
 export const AGENT_RUNTIME_HARD_LIMITS = {
   maxSteps: 30,
   maxToolCalls: 30,
-  maxToolCallsPerStep: 3,
+  maxToolCallsPerStep: 8,
 } as const;
 
 export const AGENT_TOOL_BATCH_TIMEOUT_MS = 10 * 60 * 1000;
+export const AGENT_MODEL_TURN_TIMEOUT_MS = 15 * 60 * 1000;
 
 export interface AgentClock {
   now(): number;
@@ -23,6 +24,13 @@ export class AgentToolExecutionTimeoutError extends Error {
   constructor() {
     super('Agent tool execution timed out');
     this.name = 'AgentToolExecutionTimeoutError';
+  }
+}
+
+export class AgentModelTurnTimeoutError extends Error {
+  constructor() {
+    super('单次模型请求超过 15 分钟未完成，已自动中止');
+    this.name = 'AgentModelTurnTimeoutError';
   }
 }
 
@@ -105,7 +113,13 @@ export class AgentOperationGuard {
     signal: AbortSignal,
     operation: (operationSignal: AbortSignal) => Promise<T>
   ): Promise<T> {
-    return this.run(signal, null, operation);
+    return this.run(
+      signal,
+      this.clock.now() + AGENT_MODEL_TURN_TIMEOUT_MS,
+      'AGENT_MODEL_TURN_TIMEOUT',
+      () => new AgentModelTurnTimeoutError(),
+      operation,
+    );
   }
 
   runToolExecution<T>(
@@ -113,20 +127,28 @@ export class AgentOperationGuard {
     deadlineAt: number,
     operation: (operationSignal: AbortSignal) => Promise<T>
   ): Promise<T> {
-    return this.run(signal, deadlineAt, operation);
+    return this.run(
+      signal,
+      deadlineAt,
+      'AGENT_TOOL_EXECUTION_TIMEOUT',
+      () => new AgentToolExecutionTimeoutError(),
+      operation,
+    );
   }
 
   private run<T>(
     signal: AbortSignal,
     deadlineAt: number | null,
+    timeoutReason: string,
+    createTimeoutError: () => Error,
     operation: (operationSignal: AbortSignal) => Promise<T>
   ): Promise<T> {
     this.budgetGuard.assertNotCancelled(signal);
     const operationController = new AbortController();
     const remainingMs = deadlineAt === null ? null : deadlineAt - this.clock.now();
     if (remainingMs !== null && remainingMs <= 0) {
-      operationController.abort('AGENT_TOOL_EXECUTION_TIMEOUT');
-      return Promise.reject(new AgentToolExecutionTimeoutError());
+      operationController.abort(timeoutReason);
+      return Promise.reject(createTimeoutError());
     }
 
     return new Promise<T>((resolve, reject) => {
@@ -144,14 +166,14 @@ export class AgentOperationGuard {
         complete();
       };
       const cancel = (): void => {
-        operationController.abort();
+        operationController.abort(signal.reason);
         settle(() => reject(new AgentRuntimeTerminalError(
           terminalCodeForAgentCancellation(signal)
         )));
       };
       const expire = (): void => {
-        operationController.abort('AGENT_TOOL_EXECUTION_TIMEOUT');
-        settle(() => reject(new AgentToolExecutionTimeoutError()));
+        operationController.abort(timeoutReason);
+        settle(() => reject(createTimeoutError()));
       };
       signal.addEventListener('abort', cancel, { once: true });
       if (signal.aborted) {

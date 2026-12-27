@@ -49,7 +49,8 @@ export function normalizeModelConfigInput({
 export async function fetchModelsWithConfig({
   apiBaseUrl,
   apiKey,
-}: NormalizeModelConfigInput): Promise<FetchModelsWithConfigResult> {
+  useConfiguredBaseURL,
+}: NormalizeModelConfigInput & { useConfiguredBaseURL?: boolean }): Promise<FetchModelsWithConfigResult> {
   const normalizedConfig = normalizeModelConfigInput({ apiBaseUrl, apiKey });
 
   if (!normalizedConfig.apiBaseUrl || !normalizedConfig.apiKey) {
@@ -63,7 +64,8 @@ export async function fetchModelsWithConfig({
   try {
     const models = await fetchModelList(
       normalizedConfig.apiBaseUrl,
-      normalizedConfig.apiKey
+      normalizedConfig.apiKey,
+      { useConfiguredBaseURL },
     );
 
     return {
@@ -76,7 +78,7 @@ export async function fetchModelsWithConfig({
       skipped: false,
       models: [],
       error,
-      errorInfo: getErrorDisplayInfo(error as Error | string, { includeDetails: true }) as ErrorDisplayInfo,
+      errorInfo: getErrorDisplayInfo(error as Error | string) as ErrorDisplayInfo,
     };
   }
 }
@@ -126,7 +128,7 @@ export async function runConnectionTestByConfig({
       success: false,
       result: result as ConnectionTestResult,
       rawError: result.error,
-      errorInfo: getErrorDisplayInfo(result.error || '', { includeDetails: true }) as ErrorDisplayInfo,
+      errorInfo: getErrorDisplayInfo(result.error || '') as ErrorDisplayInfo,
     };
   } catch (error) {
     const rawError = error instanceof Error ? error.message : String(error || '');
@@ -136,11 +138,11 @@ export async function runConnectionTestByConfig({
       success: false,
       error,
       rawError,
-      errorInfo: getErrorDisplayInfo(error as Error | string, { includeDetails: true }) as ErrorDisplayInfo,
+      errorInfo: getErrorDisplayInfo(error as Error | string) as ErrorDisplayInfo,
     };
   }
 }
 
 export function getAIConnectionErrorInfo(error: Error | string): ErrorDisplayInfo {
-  return getErrorDisplayInfo(error, { includeDetails: true }) as ErrorDisplayInfo;
+  return getErrorDisplayInfo(error) as ErrorDisplayInfo;
 }

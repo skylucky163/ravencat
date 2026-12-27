@@ -6,5 +6,6 @@ import { ChatImageModelPicker } from '@features/chat';
 export default function AssistantModelSettingsRouteContent({ aiId }: { aiId: string }) {
   const router = useRouter();
   return <AssistantModelSettingsScreen key={aiId} aiId={aiId} onBack={() => router.back()}
+    onConfigureDirectTools={() => router.push({ pathname: '/prompt-center/tools', params: { assistantId: aiId } })}
     auxiliaryModelSettings={<ChatImageModelPicker assistantId={aiId} />} />;
 }

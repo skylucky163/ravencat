@@ -84,7 +84,7 @@ AI 或用户同意接听只通过 CAS 领取 `connecting`；系统音频建立�
 
 ## 6. 模型、语音与字幕
 
-ProcessCallAIReply 使用当前角色主模型与 resolved Chat Pack，通过 Host 复用唯一 AgentRunLoop、工具包与 MCP 装配。Host 根据持久授权、主理身份及通话场景提供同一份 Prompt 工具说明与 task allowlist；通话不暴露再次来电、普通消息发送及依赖 Chat 媒体 intent 的工具。预算为 10 个工具回合、每回合最多 3 次、总计 30 次，工具错误作为 observation 继续交给模型。
+ProcessCallAIReply 使用当前角色主模型与 resolved Chat Pack，通过 Host 复用唯一 AgentRunLoop、工具包与 MCP 装配。Host 根据持久授权、主理身份及通话场景提供同一份 Prompt 工具说明与 task allowlist；通话不暴露再次来电、普通消息发送及依赖 Chat 媒体 intent 的工具。预算为 10 个工具回合、每回合最多 8 次、总计 30 次，工具错误作为 observation 继续交给模型。
 
 每次模型回合的正文流式分句进入 TTS，回合结束补齐未流出的尾部并结束当前语音段；思考和工具 observation 不朗读。全部回合正文仍由 Calls 一次提交 aiSpeechText，逐句正式播放事件即时驱动歌词流。Calls 继续拥有通话取消、语音队列与事实提交，Runtime 不提交消息或控制 Android 生命周期。
 

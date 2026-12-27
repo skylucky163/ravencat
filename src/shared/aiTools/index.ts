@@ -26,11 +26,10 @@ export type {
   AgentToolRisk,
   JsonSchema,
   ModelTransportMode,
-  ToolPackageExposureChange,
 } from './AgentToolContracts';
 export type { ModelImageInput, VisionImageSourceMetadata } from './VisionImageMetadata';
 export { assertAgentToolInputSchema, matchesAgentToolInputSchema } from './AgentToolInputSchema';
-export { COMPLETION_INTENT_PARAMETER, COMPLETION_INTENT_RULE } from './ToolCompletionIntent';
+export { COMPLETION_INTENT_PARAMETER } from './ToolCompletionIntent';
 export { applyHostModelRunToolExposure } from './HostModelRunPreparation';
 export type {
   HostModelRunPreparationInput,

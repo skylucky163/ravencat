@@ -2787,10 +2787,6 @@ await act(async () => { ui.unmount(); });
   });
   const { ApplicationBackupSourceGateway } = loadTypeScriptModule('src/features/backup/infrastructure/ApplicationBackupSourceGateway.ts', {
     '@platform/persistence': {},
-    '@platform/ai': { aiHttpDiagnostics: {
-      exportBackupState: async () => ({ version: 1, enabled: false, records: [] }),
-      validateBackupState: () => {}, restoreBackupState: async () => {},
-    } },
     '@platform/device': { getPersistentMediaRootUri: () => 'file:///source/persistent-media/' },
     '@platform/device/DeviceMediaService': {
       PERSISTENT_IMAGE_CATEGORY: { chatCodeCover: 'chatCodeCover' },

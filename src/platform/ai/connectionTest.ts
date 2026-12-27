@@ -24,6 +24,8 @@ function createTestClient(
     maxTokens: options.skipParams ? null : options.maxTokens,
     maxTokensField: options.maxTokensField,
     topP: options.skipParams ? null : options.topP,
+    thinkingMode: options.thinkingMode,
+    thinkingPolicy: options.thinkingPolicy,
     disableThinking: options.disableThinking,
     reasoningEffort: options.reasoningEffort,
   });

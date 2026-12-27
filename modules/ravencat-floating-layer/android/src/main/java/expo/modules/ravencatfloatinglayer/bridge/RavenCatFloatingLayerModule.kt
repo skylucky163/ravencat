@@ -14,6 +14,7 @@ import expo.modules.ravencatfloatinglayer.BubbleSkinStore
 import expo.modules.ravencatfloatinglayer.retireLegacySelfWakeProjection
 import expo.modules.ravencatfloatinglayer.RavenCatCompanionWakeStore
 import expo.modules.ravencatfloatinglayer.RavenCatAIScheduleProjection
+import expo.modules.ravencatfloatinglayer.LONGING_REVIEW_ID
 import expo.modules.ravencatfloatinglayer.RavenCatAIScheduleScheduler
 import expo.modules.ravencatfloatinglayer.RavenCatAIScheduleStore
 import expo.modules.ravencatfloatinglayer.RavenCatFloatingMessageTaskStore
@@ -237,6 +238,7 @@ class RavenCatFloatingLayerModule : Module() {
           "batteryOptimizationExempt" to power.isIgnoringBatteryOptimizations(context.packageName),
         ),
         "companionSchedulingEnabled" to RavenCatAIScheduleStore.isEnabled(context),
+        "nextLongingReviewAtEpochMs" to RavenCatAIScheduleStore.get(context, LONGING_REVIEW_ID)?.expectedRemindAtEpochMs,
         "events" to RavenCatCompanionWakeStore.scheduleDiagnostics(context),
       )
     }
@@ -245,6 +247,11 @@ class RavenCatFloatingLayerModule : Module() {
       val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
       RavenCatAIScheduleScheduler.setEnabled(context, enabled)
       null
+    }
+
+    AsyncFunction("scheduleLongingReview") { aiId: String?, reviewAtEpochMs: Long ->
+      val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
+      RavenCatAIScheduleScheduler.scheduleLongingReview(context, aiId, reviewAtEpochMs)
     }
 
     AsyncFunction("scheduleAIScheduleTrigger") { payload: Map<String, Any?> ->

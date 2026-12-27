@@ -2,8 +2,8 @@
  * Agent run 的短生命周期时间线。
  *
  * 按 Runtime 事件首次可见的顺序分配 run-local sequence，并把发送意图和最终
- * 时间线转换为同一回合提交项。图片／表情可提前取得正式消息身份，T3 只绑定
- * 它们在整轮中的最终顺序；正文、语音与重写仍沿各自原有提交策略。
+ * 时间线转换为同一回合提交项。语音／图片／表情可提前取得正式消息身份，T3 只绑定
+ * 它们在整轮中的最终顺序；正文与重写仍沿各自原有提交策略。
  *
  * Legacy（persistence.persistsIntermediates=true）不使用这里的提交转换，仍由
  * 原有流式草稿和工具状态 projector 负责逐条落库。
@@ -52,7 +52,7 @@ import { buildChatVoiceMessageMetadata } from '../../messages/domain/chatMessage
 import { isImageSendIntent, type ImageSendIntent } from './SendImageTool';
 import { isReplyToMessageIntent, type ReplyToMessageIntent } from './ReplyToMessageIntent';
 
-export type FinalAssistantPolicy = 'commit_as_reply' | 'autonomous_reply' | 'user_reply_may_decline';
+export type FinalAssistantPolicy = 'group_speech' | 'commit_as_reply' | 'autonomous_reply' | 'user_reply_may_decline';
 
 export type AgentTimelineItemKind = 'reasoning' | 'assistant' | 'tool';
 
@@ -94,6 +94,7 @@ export interface AgentTimelineItemSnapshot {
 }
 
 interface AgentTimelineItem extends AgentTimelineItemSnapshot {
+  readonly deliveries?: ReadonlyMap<string, string>;
   readonly startedToolCallIds?: readonly string[];
   readonly toolCalls: readonly ModelToolCall[];
   readonly outcomes: ReadonlyMap<string, AgentToolOutcome>;
@@ -317,7 +318,6 @@ export class ChatAgentTimeline {
       throw new Error(`Chat Agent tool call ${toolCallId} completed more than once`);
     }
     step.outcomes.set(toolCallId, outcome);
-    if (step.toolItem) this.markDirty(step.toolItem);
     if (outcome.status === 'success' && isStickerSendIntent(outcome.data)) {
       step.stickerItems.push(this.createStickerTimelineItem(step, toolCallId, outcome.data.sticker));
     }
@@ -338,20 +338,11 @@ export class ChatAgentTimeline {
         time: formatMessageTime(now),
       });
     }
-    if (!step.toolItem || !step.turn || step.outcomes.size !== step.turn.toolCalls.length) {
-      this.publish();
-      return;
+    if (step.toolItem) {
+      const status = step.outcomes.size < step.toolItem.toolCalls.length ? 'running'
+        : [...step.outcomes.values()].some(isToolStatusFailure) ? 'failed' : 'completed';
+      step.toolItem = this.replaceItem(step.toolItem, { status, ...this.toolStatus(step, status) });
     }
-    const toolCalls = this.timelineToolCalls(step);
-    const toolDisplayNames = this.resolveToolDisplayNames(toolCalls);
-    const failed = [...step.outcomes.values()].some(isToolStatusFailure);
-    step.toolItem = this.replaceItem(step.toolItem, {
-      text: buildToolStatusText(joinToolDisplayNames(toolDisplayNames), failed ? 'failed' : 'completed', step.outcomes.values())
-        + this.outputDeliveryText(step),
-      status: failed ? 'failed' : 'completed',
-      toolNames: toolCalls.map((toolCall) => toolCall.name),
-      toolDisplayNames,
-    });
     this.publish();
   }
 
@@ -361,7 +352,7 @@ export class ChatAgentTimeline {
     const item = step.toolItem!;
     const replacement = { ...item, toolExecutionStarted: true,
       startedToolCallIds: [...(item.startedToolCallIds ?? []), toolCallId], status: 'running' as const,
-      text: buildToolStatusText(joinToolDisplayNames([...(item.toolDisplayNames ?? [])]), 'running') };
+      ...this.toolStatus(step, 'running') };
     this.items[this.items.indexOf(item)] = replacement;
     this.markDirty(replacement);
     step.toolItem = replacement;
@@ -374,26 +365,11 @@ export class ChatAgentTimeline {
       return;
     }
     for (const step of this.steps.values()) {
-      if (step.toolItem && step.outcomes.size < (step.turn?.toolCalls.length ?? 0)) {
-        const toolCalls = this.timelineToolCalls(step);
-        step.toolItem = this.replaceItem(step.toolItem, {
-          status: 'failed',
-          text: buildToolStatusText(
-            joinToolDisplayNames(this.resolveToolDisplayNames(toolCalls)),
-            'failed',
-            step.outcomes.values(),
-          ),
-          toolNames: toolCalls.map((toolCall) => toolCall.name),
-          toolDisplayNames: this.resolveToolDisplayNames(toolCalls),
-        });
-      }
-      if (step.toolItem && (step.stickerItems.length > 0 || step.contentItems.some(item => isImageSendIntent(item.intent)))) {
+      if (step.toolItem && (step.toolItem.status === 'streaming' || step.toolItem.status === 'running' || step.toolItem.deliveries?.size)) {
+        const status = step.toolItem.status === 'completed' ? 'completed' : 'failed';
         const reason = terminalCode === 'CANCELLED_BY_USER' ? '本轮已取消'
           : terminalCode === 'SUPERSEDED' ? '已被新输入替代' : `本轮回复失败（${terminalCode}）`;
-        step.toolItem = this.replaceItem(step.toolItem, {
-          text: buildToolStatusText(joinToolDisplayNames(this.resolveToolDisplayNames(this.timelineToolCalls(step))),
-            step.toolItem.status === 'failed' ? 'failed' : 'completed', step.outcomes.values()) + this.outputDeliveryText(step, reason),
-        });
+        step.toolItem = this.replaceItem(step.toolItem, { status, ...this.toolStatus(step, status, 'snapshot', reason) });
       }
       if (step.reasoningItem && step.reasoningItem.status !== 'sent') {
         step.reasoningItem = this.replaceItem(step.reasoningItem, { status: 'failed' });
@@ -425,7 +401,7 @@ export class ChatAgentTimeline {
     return this.snapshotItems(this.items);
   }
 
-  /** 只转换已有素材的工具输出；语音暂存物化和重写策略仍由原提交 owner 裁决。 */
+  /** 媒体物化与重写策略由回合提交 owner 裁决。 */
   buildImmediateOutputItem(
     stepIndex: number,
     toolCallId: string,
@@ -434,6 +410,8 @@ export class ChatAgentTimeline {
     const step = this.requireStep(stepIndex);
     const sticker = step.stickerItems.find(item => item.toolCallId === toolCallId);
     if (sticker) return { message: this.buildStickerMessage(sticker, params) };
+    const voice = step.voiceItems.find(item => item.toolCallId === toolCallId);
+    if (voice) return this.buildVoiceMessage(voice, params);
     const image = step.contentItems.find(item => item.toolCallId === toolCallId && isImageSendIntent(item.intent));
     return image ? { message: this.buildContentMessage(image, params) } : null;
   }
@@ -444,35 +422,48 @@ export class ChatAgentTimeline {
     if (step.toolItem) {
       const status = step.toolItem.status === 'failed' ? 'failed'
         : step.toolItem.status === 'completed' ? 'completed' : 'running';
-      step.toolItem = this.replaceItem(step.toolItem, {
-        text: buildToolStatusText(joinToolDisplayNames(this.resolveToolDisplayNames(this.timelineToolCalls(step))), status, step.outcomes.values())
-          + this.outputDeliveryText(step),
-      });
+      step.toolItem = this.replaceItem(step.toolItem, this.toolStatus(step, status));
     }
     // 交接一条已提交消息，不清除仍在执行的时间线或宣布整轮完成。
     this.sink.onCommitted?.({ runId: this.runId, messages, outcome: 'committed' });
     this.publish();
   }
 
-  private outputDeliveryText(step: TimelineStep, failureReason?: string): string {
-    return [
+  /** 媒体准备成功与消息提交是两件事。正式工具记录和剩余媒体同事务落库，过程快照只认已经提交的消息。 */
+  private toolStatus(step: TimelineStep, status: 'running' | 'completed' | 'failed',
+    phase: 'snapshot' | 'commit' = 'snapshot', failureReason?: string) {
+    const deliveries = new Map<string, string>();
+    for (const { label, items } of [
       { label: '表情', items: step.stickerItems },
+      { label: '语音', items: step.voiceItems },
       { label: '图片', items: step.contentItems.filter(item => isImageSendIntent(item.intent)) },
-    ].flatMap(({ label, items }) => {
-      const committed = items.filter(item => step.committedOutputs.has(item.toolCallId)).length;
-      return [
-        ...(committed > 0 ? [`\n${label}消息已提交。`] : []),
-        ...(committed < items.length ? [failureReason
-          ? `\n${label}未发送：${failureReason}。` : `\n${label}已准备，等待提交。`] : []),
-      ];
-    }).join('');
+    ]) {
+      for (const { toolCallId } of items) {
+        deliveries.set(toolCallId, phase === 'commit' || step.committedOutputs.has(toolCallId)
+          ? `${label}消息已提交。`
+          : failureReason
+            ? `${label}未发送：${failureReason}。`
+            : `${label}已准备，等待提交。`);
+      }
+    }
+    const names = step.toolItem!.toolDisplayNames!;
+    const heading = buildToolStatusText(joinToolDisplayNames(names), status, step.outcomes.values());
+    return { text: [heading, ...new Set(deliveries.values())].join('\n'), deliveries };
   }
 
   private snapshotItems(items: readonly AgentTimelineItem[]): AgentTimelineItemSnapshot[] {
     return items.flatMap(item => {
+      // 群成员可以整轮略过。确认会发言前，连同思考一起暂缓展示，避免短暂出现空白署名。
+      if (this.finalAssistantPolicy === 'group_speech') {
+        const step = this.requireStep(item.stepIndex);
+        const text = (step.turn?.assistantText ?? step.assistantItem?.text ?? '').trim();
+        if (text.startsWith(AUTONOMOUS_SILENT_REPLY)
+          || (!step.turn && AUTONOMOUS_SILENT_REPLY.startsWith(text))) return [];
+      }
       let snapshot = toSnapshot(item);
       // 静默控制信号尚未收齐时也不能泄漏到普通气泡；其余正文沿统一流式分段展示。
-      if (this.finalAssistantPolicy !== 'commit_as_reply' && item.kind === 'assistant'
+      if ((this.finalAssistantPolicy === 'autonomous_reply' || this.finalAssistantPolicy === 'user_reply_may_decline')
+        && item.kind === 'assistant'
         && (AUTONOMOUS_SILENT_REPLY.startsWith(item.text.trim())
           || item.text.trimStart().startsWith(AUTONOMOUS_SILENT_REPLY))) return [];
       if (item.kind === 'assistant' && item.status === 'streaming') snapshot = { ...snapshot, streamingDelivery: true };
@@ -487,6 +478,45 @@ export class ChatAgentTimeline {
         } : {}),
       }));
     });
+  }
+
+  private frozenText?: { items: ConversationTurnCommitItem[]; holders: number };
+
+  /** 停止与新消息可能并发。共用首个打断时的画面，全部回滚后才继续展示累积的增量。 */
+  freezeVisibleText(params: Pick<BuildAgentTimelineItemsParams, 'sessionId' | 'aiConfig' | 'runtimeContext'>) {
+    const frozen = this.frozenText ??= { items: this.buildVisibleTextItems(params), holders: 0 };
+    frozen.holders++;
+    return {
+      items: frozen.items,
+      resume: () => {
+        if (--frozen.holders === 0) {
+          this.frozenText = undefined;
+          this.publish();
+        }
+      },
+    };
+  }
+
+  /** 打断时只封存已经展示的正文。未闭合的围栏前缀、静默标记和待发送媒体不进入历史。 */
+  private buildVisibleTextItems(params: Pick<BuildAgentTimelineItemsParams, 'sessionId' | 'aiConfig' | 'runtimeContext'>): ConversationTurnCommitItem[] {
+    const items: ConversationTurnCommitItem[] = [];
+    for (const step of this.steps.values()) {
+      const item = step.assistantItem;
+      if (!item) continue;
+      const visibleSegments = this.snapshotItems([item]).map(segment => segment.text);
+      if (!visibleSegments.length) continue;
+      const normalizedText = visibleSegments.join('\n\n');
+      const built = buildAssistantTurnItems({
+        ...params, visibleSegments, normalizedText,
+        response: { ...toAIResponseForStep(step), text: normalizedText, reasoningText: '', modelReplayJson: undefined },
+      });
+      for (const [index, entry] of built.entries()) {
+        const message = this.withStableIdentity(entry.message, item, index);
+        message.metadataJson = JSON.stringify({ ...parseMetadata(message.metadataJson), interrupted: true });
+        items.push({ message });
+      }
+    }
+    return items;
   }
 
   /** canonical T3 的唯一纯转换边界。顺序只由 run-local sequence 决定。 */
@@ -506,7 +536,7 @@ export class ChatAgentTimeline {
     for (const step of this.steps.values()) {
       const reasoningItem = step.reasoningItem;
       const assistantItem = step.assistantItem;
-      const silenceReason = params.finalAssistantPolicy !== 'commit_as_reply' && assistantItem
+      const silenceReason = (canDeclineUserReply || params.finalAssistantPolicy === 'autonomous_reply') && assistantItem
         ? readPrivateChatSilenceReason(assistantItem.text) : null;
       const isFinalSilentReply = silenceReason !== null && step.stepIndex === params.finalStepIndex;
       const silentText = isFinalSilentReply
@@ -514,6 +544,7 @@ export class ChatAgentTimeline {
         : null;
       if (reasoningItem || assistantItem) {
         const response = toAIResponseForStep(step);
+        if (isFinalSilentReply) response.modelReplayJson = undefined;
         const normalized = silentText
           ? { text: silentText, segments: [silentText] }
           : assistantItem && silenceReason === null
@@ -588,7 +619,7 @@ export class ChatAgentTimeline {
           sourceSequence: voiceItem.sequence,
           segmentIndex: 0,
           item: voiceItem,
-          commitItem: this.buildVoiceMessage(voiceItem, params),
+          commitItem: this.buildVoiceMessage(voiceItem, params, step.committedOutputs.get(voiceItem.toolCallId)),
         });
       }
       for (const contentItem of step.contentItems) {
@@ -634,7 +665,7 @@ export class ChatAgentTimeline {
         });
       }
       for (const item of step.voiceItems) {
-        // clear 只在本 run 确定不会提交时执行，因此按“事务未提交”语义清理。
+        if (step.committedOutputs.has(item.toolCallId)) continue;
         void item.intent.preparedMedia.discardAfterRollback().catch((error) => {
           console.warn('[ChatAgentTimeline] 清理未提交语音媒体失败', error);
         });
@@ -774,7 +805,7 @@ export class ChatAgentTimeline {
 
   private replaceItem(
     item: AgentTimelineItem,
-    updates: Partial<Pick<AgentTimelineItem, 'text' | 'status' | 'toolNames' | 'toolDisplayNames'>>,
+    updates: Partial<Pick<AgentTimelineItem, 'text' | 'status' | 'deliveries'>>,
   ): AgentTimelineItem {
     const replacement = { ...item, ...updates };
     const index = this.items.findIndex((candidate) => candidate.sequence === item.sequence);
@@ -826,11 +857,8 @@ export class ChatAgentTimeline {
     const toolNames = [...(item.toolNames ?? [])];
     const toolDisplayNames = [...(item.toolDisplayNames ?? [])];
     const status = item.status === 'failed' ? 'failed' : item.status === 'completed' ? 'completed' : 'running';
-    // 选择结果与表情消息同属 T3；正式工具记录不再保留提交前的等待文案。
     const step = this.requireStep(item.stepIndex);
-    const text = step.stickerItems.length > 0
-      ? buildToolStatusText(joinToolDisplayNames(toolDisplayNames), status, step.outcomes.values())
-      : item.text;
+    const { text, deliveries } = this.toolStatus(step, status, 'commit');
     const metadata = buildChatToolStatusMessageMetadata({
       aiConfig: params.aiConfig,
       runtimeContext,
@@ -845,6 +873,7 @@ export class ChatAgentTimeline {
       isMe: false,
       senderType: 'system',
       agentId: params.aiConfig.agentId,
+      modelReplayJson: step.assistantItem?.text.trim() ? undefined : step.turn?.modelReplayJson,
       apiMessageId: item.turn?.messageId ?? null,
       clientMessageId: item.clientMessageId,
       time: item.time,
@@ -864,7 +893,7 @@ export class ChatAgentTimeline {
         timelineKind: item.kind,
         stepIndex: item.stepIndex,
         // 群聊工具参数和原始结果只供本次 run 观察，持久群时间线用批次状态展示行动步骤。
-        toolExecutions: runtimeContext.groupChat ? undefined : toSnapshot(item).toolExecutions,
+        toolExecutions: runtimeContext.groupChat ? undefined : toSnapshot(item, deliveries).toolExecutions,
       }),
     };
   }
@@ -951,6 +980,7 @@ export class ChatAgentTimeline {
   private buildVoiceMessage(
     item: VoiceTimelineItem,
     params: BuildAgentTimelineItemsParams,
+    committedMessageId?: number,
   ): ConversationTurnCommitItem {
     const runtimeContext = params.runtimeContext ?? {};
     const clientMessageId = buildAgentTimelineClientMessageId(this.runId, item.sequence);
@@ -982,6 +1012,7 @@ export class ChatAgentTimeline {
       logicalMessageId: buildAgentTimelineLogicalMessageId(this.runId, item.stepIndex),
       metadataJson: JSON.stringify(baseMetadata),
     };
+    if (committedMessageId !== undefined) return { message, committedMessageId };
     return {
       message,
       materializeInTransaction: async (transaction, input) => {
@@ -1004,12 +1035,12 @@ export class ChatAgentTimeline {
         };
       },
       finalizeAfterCommit: () => item.intent.preparedMedia.finalizeAfterCommit(),
-      // T3 已确认未提交（fence 失败或事务回滚）时才允许按回滚清理 prepared backing。
       discardAfterRollback: () => item.intent.preparedMedia.discardAfterRollback(),
     };
   }
 
   private publish(): void {
+    if (this.frozenText) return;
     this.sink.onDirty?.(this.readChanges);
     this.sink.onChanged?.({
       runId: this.runId,
@@ -1038,7 +1069,7 @@ export function buildAgentTimelineLogicalMessageId(runId: string, stepIndex: num
   return `agent_timeline:${encodeURIComponent(runId)}:step:${stepIndex}`;
 }
 
-function toSnapshot(item: AgentTimelineItem): AgentTimelineItemSnapshot {
+function toSnapshot(item: AgentTimelineItem, deliveries = item.deliveries): AgentTimelineItemSnapshot {
   return {
     runId: item.runId,
     sequence: item.sequence,
@@ -1061,11 +1092,19 @@ function toSnapshot(item: AgentTimelineItem): AgentTimelineItemSnapshot {
     toolExecutionStarted: item.toolExecutionStarted,
     toolExecutions: item.kind === 'tool' ? item.toolCalls.map(call => {
       const outcome = item.outcomes.get(call.id);
+      const deliveryText = deliveries?.get(call.id);
+      const currentRunOnly = call.name === 'open_tool_package' || outcome?.metadata?.currentRunOnly === true;
+      const omitModelContent = currentRunOnly
+        || (outcome?.status === 'success' && outcome.metadata?.modelContentForCurrentRunOnly === true);
       // 邮件调用参数包含私信正文、关键词或 ID；提案快照也不把这些资料交给共享历史。
-      return { toolCallId: call.id, name: call.name, arguments: MAIL_TOOL_NAMES.includes(call.name) ? '{}' : call.arguments,
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        arguments: MAIL_TOOL_NAMES.includes(call.name) ? '{}' : call.arguments,
         status: outcome?.status ?? (item.startedToolCallIds?.includes(call.id) ? 'running' : 'proposed'),
-        ...(outcome && !(outcome.status === 'success' && outcome.metadata?.modelContentForCurrentRunOnly)
-          ? { modelContent: outcome.modelContent } : {}),
+        ...(currentRunOnly ? { currentRunOnly: true as const } : {}),
+        ...(deliveryText ? { deliveryText } : {}),
+        ...(outcome && !omitModelContent ? { modelContent: outcome.modelContent } : {}),
       };
     }) : undefined,
     toolDisplayNames: item.toolDisplayNames,
@@ -1076,6 +1115,7 @@ function toAIResponseForStep(step: TimelineStep): AIResponse {
   const turn = step.turn;
   return {
     success: true,
+    modelReplayJson: turn?.modelReplayJson,
     text: step.assistantItem?.text ?? '',
     reasoningText: step.reasoningItem?.text,
     messageId: turn?.messageId ?? null,

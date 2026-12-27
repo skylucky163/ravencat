@@ -176,12 +176,14 @@ export function normalizeStickerOptionalText(
   return normalized || null;
 }
 
+/** 没有可读主体的文件名不能用来完成标注。 */
+export function stickerFileStem(fileName: string | null | undefined): string | undefined {
+  return fileName?.trim().split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '').trim() || undefined;
+}
+
 /** 文件名没有可读主体时提供稳定的人工编辑起点。 */
 export function deriveStickerName(fileName: string | null | undefined): string {
-  const normalized = fileName?.trim() ?? '';
-  const withoutPath = normalized.split(/[\\/]/).pop() ?? normalized;
-  const withoutExtension = withoutPath.replace(/\.[^.]+$/, '').trim();
-  return withoutExtension || '未命名表情';
+  return stickerFileStem(fileName) ?? '未命名表情';
 }
 
 export function inferAnimatedSticker(

@@ -34,6 +34,11 @@ import type {
 import { createRuntimeSlot } from '@shared/runtime/RuntimeSlot';
 
 export interface CompanionRuntimeDependencies {
+  longing: {
+    linkedContent(aiId: string, type: 'memory' | 'protocol', id: string): Promise<string | null>;
+    social(aiId: string): Promise<import('../domain/Longing').SocialSignals>;
+    detail(aiId: string, score: import('../domain/Longing').LongingScore): Promise<string | null>;
+  };
   /** Companion 只持有真实跨 Feature 用例所需的 Chat 窄端口。 */
   chat: CompanionChatPort;
   runPreparation: {
@@ -55,6 +60,7 @@ export interface CompanionRuntimeDependencies {
     companionState: CompanionStateRepository;
     aiSchedules: AIScheduleRepository;
     proactiveLife: ProactiveLifeReadRepository;
+    longing: import('../domain/Longing').LongingRepository;
   };
   chatDelivery: {
     persistImageAttachment(params: {
@@ -80,14 +86,16 @@ export interface CompanionRuntimeDependencies {
 }
 
 export interface CompanionChatPort {
+  isRunCurrentInTransaction: typeof import('@features/chat').isChatReplyRunCurrentInTransaction;
   listTurnStates: typeof import('@features/chat').listChatTurnStates;
   /** 只仲裁本次机会；聊天优先，新日程替代旧日程，不排队补跑。 */
   runInConversation<T>(
     sessionId: string, runId: string,
-    priority: { plannedAt: string; updatedAt: string; scheduleId: string; triggerKind: 'scheduled' | 'unanswered' },
+    priority: { plannedAt: string; updatedAt: string; scheduleId: string; triggerKind: 'scheduled' | 'unanswered' | 'longing' | 'longing_follow_up' },
     execute: (context: { signal: AbortSignal; displacedRunId?: string }) => Promise<T>,
     signal?: AbortSignal,
   ): Promise<{ status: 'ran'; value: T } | { status: 'chat_busy' } | { status: 'superseded'; scheduleId: string }>;
+  listActivityActions(runIds: readonly string[]): Promise<{ runId: string; text: string }[]>;
   listAgentActivityEvidence: typeof listChatAgentActivityEvidence;
   getCanonicalConversation: typeof getCanonicalChatConversation;
   resolveCanonicalConversation: typeof resolveCanonicalConversation;

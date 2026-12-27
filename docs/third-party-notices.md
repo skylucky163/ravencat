@@ -41,7 +41,6 @@ lockfile 的 `dev` 标记与 APK 实际打包范围不是同一回事，例如 E
 
 | 组件 | 声明版本 | 许可或条款 | 引入用途 |
 |---|---|---|---|
-| `com.qmdeve.liquidglass:core` | `1.0.3` | MIT | 液态玻璃渲染 |
 | `com.squareup.okhttp3:okhttp` | `4.12.0` | Apache-2.0 | 原生网页请求 |
 | `org.jsoup:jsoup` | `1.21.2` | MIT | 网页内容解析 |
 | `com.caverock:androidsvg-aar` | `1.4` | Apache-2.0 | 悬浮层 SVG 渲染 |
@@ -56,13 +55,11 @@ lockfile 的 `dev` 标记与 APK 实际打包范围不是同一回事，例如 E
 | `com.github.gkonovalov.android-vad:webrtc` | `2.0.10` | MIT（Android 封装）与 BSD（WebRTC VAD） | 通话本地人声检测 |
 | `com.facebook.react:react-android` | 由 React Native 工程解析 | MIT，另含各自许可的第三方组件 | React Native 原生接口 |
 
-测试还使用 JUnit `4.13.2`（[EPL-1.0](https://github.com/junit-team/junit4/blob/r4.13.2/LICENSE-junit.txt)）、Robolectric `4.14.1`（MIT）、`org.json:json:20240303`（该版本的上游 [Public Domain 声明](https://github.com/stleary/JSON-java/blob/20240303/LICENSE)）和 WorkManager 测试组件；这些不因仅用于测试就变成项目原创代码。
+测试还使用 JUnit `4.13.2`（[EPL-1.0](https://github.com/junit-team/junit4/blob/r4.13.2/LICENSE-junit.txt)）、Robolectric `4.14.1`（MIT）、Mockito `5.14.2`（MIT）、`org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3`（Apache-2.0）、`org.json:json:20240303`（该版本的上游 [Public Domain 声明](https://github.com/stleary/JSON-java/blob/20240303/LICENSE)）和 WorkManager 测试组件；这些不因仅用于测试就变成项目原创代码。
 
 ### 液态玻璃
 
-本项目通过本地 Expo 模块封装 [QmDeve/AndroidLiquidGlassView](https://github.com/QmDeve/AndroidLiquidGlassView)。当前固定使用 `com.qmdeve.liquidglass:core:1.0.3`，版权所有：Copyright (c) 2025-2026 Donny Yale。完整 [MIT 原文](third-party/upstream/liquid-glass-1.0.3-LICENSE.txt)随本目录保存。
-
-选择 `1.0.3` 是因为该版本以 compileSdk 36 发布，符合当前 Expo SDK 54 工程；`1.0.4` 与 `1.0.5` 已切换到 compileSdk 37，不适用于当前配置。原有核对记录中的传递依赖包括 `androidx.annotation:annotation-jvm:1.9.1` 与 `androidx.dynamicanimation:dynamicanimation:1.1.0`，最终以实际构建解析结果为准。
+本地 Expo 模块 `modules/liquid-glass` 直接加载改写自 [QmDeve/AndroidLiquidGlassView](https://github.com/QmDeve/AndroidLiquidGlassView) 的 AGSL 着色器，不依赖上游 Android 组件库。着色器保留原文件的 `Copyright (c) 2025 QmDeve` 和完整 MIT 许可。随附的上游许可涵盖 [1.0.3 原始版本](third-party/upstream/liquid-glass-1.0.3-LICENSE.txt)和 [1.1.0 法线修复](third-party/upstream/liquid-glass-1.1.0-LICENSE.txt)。
 
 ### 其他原生许可原文
 

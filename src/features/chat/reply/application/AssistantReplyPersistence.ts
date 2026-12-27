@@ -17,7 +17,6 @@ import type {
 import type { AIReplyPolicy } from './ReplyPolicy';
 import { segmentAssistantReplyText } from './AssistantReplySegmentation';
 import { deliverCommittedAssistantSegment } from './CommittedAssistantSegmentDelivery';
-import type { ToolPackageExposureChange } from '@shared/aiTools';
 
 export interface NormalizedAssistantResponse {
   text: string;
@@ -27,8 +26,6 @@ export interface NormalizedAssistantResponse {
 export interface PersistCompletedAssistantReplyParams {
   sessionId: string;
   response: AIResponse;
-  /** 本次运行的开关操作按执行顺序交给正式回复提交 owner。 */
-  toolPackageChanges?: readonly ToolPackageExposureChange[];
   repository: IMessageRepository;
   callbacks?: ProcessAIReplyCallbacks;
   aiConfig?: AIReplyConfig;
@@ -70,6 +67,7 @@ export async function persistCompletedAssistantReply({
         text: reasoningText,
         isMe: false,
         senderType: 'reasoning',
+        modelReplayJson: !normalizedText && !response.isToolCall ? response.modelReplayJson : undefined,
         agentId: aiConfig?.agentId || null,
         apiMessageId: null,
         time: timeStr,
@@ -103,6 +101,7 @@ export async function persistCompletedAssistantReply({
       text: normalizedText,
       isMe: false,
       senderType: 'assistant',
+      modelReplayJson: response.modelReplayJson,
       agentId: aiConfig?.agentId || null,
       apiMessageId: response.messageId || null,
       time: timeStr,

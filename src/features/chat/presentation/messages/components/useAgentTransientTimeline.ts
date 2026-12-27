@@ -57,8 +57,8 @@ export function mergeTimelineRenderMessages({
       (message) => getAgentTimelineRenderKey(message) === identity
     );
     if (existingIndex >= 0) {
-      // 同一 identity 的 committed replacement 覆盖 transient；不依赖正文匹配。
-      merged[existingIndex] = transientMessage;
+      // 正 ID 的 committed replacement 覆盖 transient；负 ID 合成 transient 不能反向降级已落库 canonical 消息。
+      if (transientMessage.id > 0) merged[existingIndex] = transientMessage;
       continue;
     }
     // Agent run 只在当前会话尾部产生展示条目，按 store 的 run/sequence 顺序追加。

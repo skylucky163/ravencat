@@ -4,7 +4,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ScrollView, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { TRANSLATION_PROVIDERS, testTranslationModelConnection, type TranslationProvider } from '@features/integrations';
-import { fetchModelList, type ModelInfo } from '@platform/ai';
+import { fetchModelList, getErrorDisplayInfo, type ModelInfo } from '@platform/ai';
+import { sanitizeUserFacingErrorMessage } from '@shared/errors/userFacingError';
 import { KeyboardAvoidingContainer, Button, DropdownField, InputField, ModelPickerField, ModelPickerModal, NavigationHeader, showAppDialog } from '@shared/ui';
 import { ThemedSurface, useTheme } from '@shared/theme';
 import { createCommonStyles } from '@shared/ui/commonStyles';
@@ -73,7 +74,7 @@ export default function TranslationModelEditScreen({ modelId, initialData, savin
       const result = await fetchModelList(draft.baseUrl.trim(), draft.apiKey.trim());
       if (revision === requestRevision.current) setModels(result);
     } catch (error) {
-      if (revision === requestRevision.current) setRequestError(error instanceof Error ? error.message : '获取模型列表失败');
+      if (revision === requestRevision.current) setRequestError(getErrorDisplayInfo(error as Error | string).message);
     } finally { if (revision === requestRevision.current) setLoadingModels(false); }
   };
   const create = async () => {
@@ -83,7 +84,7 @@ export default function TranslationModelEditScreen({ modelId, initialData, savin
     setCreationError(null);
     const { baseURL, ...settings } = config;
     try { await onCreate({ ...settings, baseUrl: baseURL, name: draft.name.trim(), serviceConfigId: draft.serviceConfigId || null }); }
-    catch (error) { setCreationError(error instanceof Error ? error.message : '创建失败，你的输入已保留'); }
+    catch (error) { setCreationError(sanitizeUserFacingErrorMessage(error, '创建失败，你的输入已保留')); }
   };
   const test = async () => {
     const config = validatedConfiguration();
@@ -94,7 +95,7 @@ export default function TranslationModelEditScreen({ modelId, initialData, savin
       const text = await testTranslationModelConnection(config);
       if (revision === requestRevision.current) showAppDialog({ title: '翻译测试成功', message: text, tone: 'success' });
     } catch (error) {
-      if (revision === requestRevision.current) setRequestError(error instanceof Error ? error.message : '翻译测试失败');
+      if (revision === requestRevision.current) setRequestError(sanitizeUserFacingErrorMessage(error, '翻译测试失败'));
     } finally { if (revision === requestRevision.current) setTesting(false); }
   };
   const reset = () => { void restore().then(() => feedback.setBlocked(false)); };

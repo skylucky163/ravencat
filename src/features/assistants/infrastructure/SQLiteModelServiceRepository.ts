@@ -1,16 +1,20 @@
 /** 分组拥有地址，连接 ID 拥有具体 Key；所有写入与引用资格变更共享事务。 */
 import { databaseCoordinator, type DatabaseReadExecutor, type DatabaseTransactionExecutor } from '@platform/persistence';
+import { getModelServiceConnection } from '../domain/ModelService';
 import type { CreateModelServiceGroupInput, ModelServiceConfig, ModelServiceConnection, ModelServiceGroup, ModelServiceKeyInput } from '../domain/ModelService';
 import { getAuxiliaryModelInitialization } from '../application/AuxiliaryModelInitialization';
 import { ModelServiceOperationError } from '../ModelServiceErrors';
+import type { ThinkingFormat, ThinkingPolicy } from '@platform/ai';
+import type { ThinkingPolicyChange } from '../domain/AssistantRepository';
 
 interface ServiceRow {
   id: string; group_id: string; group_name: string; key_name: string; ordinal: number;
   base_url: string; api_key: string; auth_type: ModelServiceConnection['authType'];
   credentials_json: string; created_at: string; updated_at: string; next_key_ordinal: number;
+  thinking_policies_json: string | null;
 }
 const projection = `SELECT k.id, g.id AS group_id, g.name AS group_name, k.name AS key_name, k.ordinal,
-  g.base_url, k.api_key, g.auth_type, k.credentials_json, k.created_at, k.updated_at, g.next_key_ordinal
+  g.base_url, k.api_key, g.auth_type, k.credentials_json, k.created_at, k.updated_at, g.next_key_ordinal, k.thinking_policies_json
   FROM model_service_groups g LEFT JOIN model_service_configs k ON k.group_id = g.id`;
 function map(row: ServiceRow): ModelServiceConfig {
   return { id: row.id, groupId: row.group_id, name: row.group_name, keyName: row.key_name || String(row.ordinal), ordinal: row.ordinal,
@@ -19,12 +23,96 @@ function map(row: ServiceRow): ModelServiceConfig {
 }
 function executor() { return databaseCoordinator.openTaskExecutor({ name: 'assistants.modelServices', feature: 'assistants', priority: 'interactive' }); }
 function newId(prefix: string) { return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`; }
-export async function readModelService(db: DatabaseReadExecutor, id: string): Promise<ModelServiceConfig> {
+type ServiceSnapshot = ModelServiceConfig & { thinkingPoliciesJson: string | null };
+function snapshot(row: ServiceRow): ServiceSnapshot {
+  return { ...map(row), thinkingPoliciesJson: row.thinking_policies_json };
+}
+async function readServiceRow(db: DatabaseReadExecutor, id: string) {
   const row = await db.getFirstAsync<ServiceRow>(`${projection} WHERE k.id = ?`, [id]);
   if (!row) throw new Error('服务 Key 已删除，请重新选择');
-  return map(row);
+  return row;
+}
+export async function readModelService(db: DatabaseReadExecutor, id: string): Promise<ModelServiceConfig> {
+  return map(await readServiceRow(db, id));
+}
+export async function readModelServiceSnapshot(db: DatabaseReadExecutor, id: string): Promise<ServiceSnapshot> {
+  return snapshot(await readServiceRow(db, id));
+}
+/** 批量按 ID 读取服务配置，复用同一 projection；任意引用缺失直接抛出原语义错误。 */
+export async function readModelServicesByIds(
+  db: DatabaseReadExecutor,
+  ids: readonly string[],
+): Promise<Map<string, ServiceSnapshot>> {
+  const uniqueIds = [...new Set(ids)];
+  const services = new Map<string, ServiceSnapshot>();
+  if (uniqueIds.length === 0) return services;
+  const placeholders = uniqueIds.map(() => '?').join(', ');
+  const rows = await db.getAllAsync<ServiceRow>(`${projection} WHERE k.id IN (${placeholders})`, uniqueIds);
+  for (const row of rows) services.set(row.id, snapshot(row));
+  for (const id of uniqueIds) {
+    if (!services.has(id)) throw new Error('服务 Key 已删除，请重新选择');
+  }
+  return services;
 }
 export async function getModelService(id: string): Promise<ModelServiceConfig> { return readModelService(executor(), id); }
+
+const parameterNames = ['thinking', 'enable_thinking', 'reasoning_effort', 'reasoning'];
+const formats: readonly ThinkingFormat[] = ['thinking', 'enable_thinking', 'reasoning_effort', 'reasoning', 'none'];
+
+/** SQLite 与备份是外部边界。模型 ID 可为任意字符串，包括对象原型上的名称。 */
+function decodePolicies(json: string | null): Map<string, ThinkingPolicy> {
+  if (json === null) return new Map();
+  const data = JSON.parse(json);
+  const invalid = () => new Error('模型思考参数配置无效');
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw invalid();
+  const result = new Map<string, ThinkingPolicy>();
+  for (const [id, entry] of Object.entries(data)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw invalid();
+    const { format, supportedParameters } = entry as ThinkingPolicy;
+    if (format !== undefined && !formats.includes(format)) throw invalid();
+    if (supportedParameters !== undefined && (!Array.isArray(supportedParameters)
+      || !supportedParameters.every(name => parameterNames.includes(name)))) throw invalid();
+    result.set(id, { ...(format && { format }), ...(supportedParameters && { supportedParameters }) });
+  }
+  return result;
+}
+export function readThinkingPolicy(json: string | null, model: string) {
+  return decodePolicies(json).get(model);
+}
+
+/** 只修改目标模型的一项，手动选择、重置和刷新列表互不覆盖。 */
+export async function writeThinkingPolicy(tx: DatabaseTransactionExecutor, owner: {
+  serviceId: string | null; assistantId: string; model: string; json: string | null;
+}, change: ThinkingPolicyChange) {
+  const policies = decodePolicies(owner.json);
+  const next = { ...policies.get(owner.model) };
+  if ('format' in change) {
+    if (change.format === null) delete next.format;
+    else next.format = change.format;
+  } else next.supportedParameters = change.supportedParameters;
+  if (next.format || next.supportedParameters) policies.set(owner.model, next);
+  else policies.delete(owner.model);
+  const json = policies.size ? JSON.stringify(Object.fromEntries(policies)) : null;
+  if (owner.serviceId) {
+    await tx.runAsync('UPDATE model_service_configs SET thinking_policies_json = ? WHERE id = ?', [json, owner.serviceId]);
+  } else {
+    await tx.runAsync('UPDATE ai_assistants SET thinking_policies_json = ? WHERE id = ?', [json, owner.assistantId]);
+  }
+  return { policy: policies.get(owner.model), json };
+}
+
+/** 新建与未提交输入的本地预览，查询本身不创建连接。 */
+export async function getServiceThinkingPolicy(apiBaseUrl: string, apiKey: string, model: string, assistantId?: string) {
+  const db = executor();
+  if (assistantId) {
+    const direct = await db.getFirstAsync<{ thinking_policies_json: string | null }>(
+      'SELECT thinking_policies_json FROM ai_assistants WHERE id = ? AND service_config_id IS NULL AND api_base_url = ? AND api_key = ?',
+      [assistantId, apiBaseUrl, apiKey]);
+    if (direct) return readThinkingPolicy(direct.thinking_policies_json, model);
+  }
+  const service = await findConnection(db, getModelServiceConnection(apiBaseUrl, apiKey));
+  return service ? readThinkingPolicy(service.thinking_policies_json, model) : undefined;
+}
 function groupRows(rows: ServiceRow[]): ModelServiceGroup[] {
   const groups = new Map<string, ModelServiceGroup>();
   for (const row of rows) {
@@ -50,7 +138,7 @@ export async function setAutoSaveModelServices(value: boolean): Promise<void> {
   await executor().runAsync('UPDATE model_service_settings SET auto_save = ? WHERE id = 1', [value ? 1 : 0]);
 }
 async function findConnection(db: DatabaseReadExecutor, connection: ModelServiceConnection, exceptId: string | null = null) {
-  return db.getFirstAsync<{ id: string }>(`SELECT k.id FROM model_service_configs k JOIN model_service_groups g ON g.id = k.group_id
+  return db.getFirstAsync<{ id: string; thinking_policies_json: string | null }>(`SELECT k.id, k.thinking_policies_json FROM model_service_configs k JOIN model_service_groups g ON g.id = k.group_id
     WHERE g.base_url = ? AND k.api_key = ? AND g.auth_type = ? AND k.credentials_json = ? AND (? IS NULL OR k.id <> ?)
     ORDER BY k.created_at, k.id LIMIT 1`, [connection.baseUrl, connection.apiKey, connection.authType, connection.credentialsJson, exceptId, exceptId]);
 }
@@ -89,6 +177,7 @@ export async function bindModelService(tx: DatabaseTransactionExecutor, connecti
   return group.keys[0].id;
 }
 async function invalidateKey(tx: DatabaseTransactionExecutor, id: string, now: string): Promise<void> {
+  await tx.runAsync('UPDATE model_service_configs SET thinking_policies_json = NULL WHERE id = ?', [id]);
   const references = getAuxiliaryModelInitialization();
   const models = await tx.getAllAsync<{ id: string }>('SELECT id FROM auxiliary_model_configs WHERE service_config_id = ?', [id]);
   await tx.runAsync('UPDATE auxiliary_model_configs SET updated_at = ? WHERE service_config_id = ?', [now, id]);

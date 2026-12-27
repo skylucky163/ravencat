@@ -14,13 +14,13 @@ export interface NetEaseGetSongLyricsArgs {
 
 export const netEaseGetSongLyricsDefinition = {
   name: 'netease_get_song_lyrics',
-  description: '读取指定网易云歌曲的歌词，保留 available、no_lyrics、uncollected 状态。',
+  description: '读一首歌的歌词。没有歌词或还没收录时会告诉你。',
   parameters: {
     type: 'object',
     properties: {
       song_id: {
         type: 'integer',
-        description: '网易云歌曲的正 JS safe integer ID',
+        description: '网易云歌曲的数字 ID（正整数）',
         minimum: 1,
         maximum: Number.MAX_SAFE_INTEGER,
       },

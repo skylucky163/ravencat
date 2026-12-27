@@ -5,6 +5,7 @@
 
 import { repoRoot as ROOT } from '../../helpers/repo-root.mjs';
 import { SCHEMAS } from '../../helpers/sqlite-bootstrap-fixture.mjs';
+import { loadTypeScriptModule } from '../../helpers/load-typescript-module.mjs';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
@@ -243,7 +244,10 @@ async function loadGroupSpeakerPlanning() {
   const errorMappingUrl = transpileToModuleUrl(read('src/platform/ai/errorMapping.ts'));
   const aiUrl = transpileToModuleUrl(`
     export { getErrorDisplayInfo } from '${errorMappingUrl}';
-    export function createAIClient() {
+    export function createAIClient(config) {
+      if (globalThis.__GROUP_ADMIN_REAL_CLIENT_FACTORY__) {
+        return globalThis.__GROUP_ADMIN_REAL_CLIENT_FACTORY__(config);
+      }
       return {
         async chat() {
           const state = globalThis.__GROUP_ADMIN_PLANNING_STATE__;
@@ -371,19 +375,7 @@ function createAdminConfigDatabase() {
 
 function createGroupProfileDatabase() {
   const db = new DatabaseSync(':memory:');
-  db.exec(`
-    CREATE TABLE group_chats (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      avatar TEXT,
-      avatar_media_asset_id TEXT,
-      last_message TEXT,
-      last_time TEXT,
-      is_pinned INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-  `);
+  db.exec(SCHEMAS.groupChats);
   db.prepare(`
     INSERT INTO group_chats (
       id, name, avatar, last_message, last_time, is_pinned, created_at, updated_at
@@ -406,7 +398,13 @@ async function verifyGroupProfilePersistence(GroupChatRepository) {
   globalThis.__GROUP_CLAIM_COORDINATOR__ = createCoordinator(db);
   const repository = new GroupChatRepository();
 
+  const streaming = await repository.updateProfile('g-profile', { streamingReply: true });
+  assert.equal(streaming.streamingReply, true);
+  assert.equal(streaming.allowMultipleBubbles, true);
+  await repository.updateProfile('g-profile', { allowMultipleBubbles: false });
   const renamed = await repository.updateProfile('g-profile', { name: '新群名' });
+  assert.equal(renamed.streamingReply, true);
+  assert.equal(renamed.allowMultipleBubbles, false);
   assert.equal(renamed.name, '新群名');
   assert.equal(
     renamed.avatar,
@@ -791,13 +789,14 @@ async function verifyAdminSelectionSemantics(prepareGroupSpeechPlan) {
     '管理员请求失败时不得发起第二次请求，必须直接召唤全部可用成员',
   );
   assert.ok(
-    failedSelection.adminRequestFailureNotice.text.includes('network down'),
-    '管理员请求失败必须使用统一错误映射并明确告知已切换全量召唤',
+    failedSelection.adminRequestFailureNotice.text.includes('无法完成回复')
+      && !failedSelection.adminRequestFailureNotice.text.includes('network down'),
+    '管理员请求失败必须使用统一友好错误映射并隐藏原始英文详情',
   );
   assert.equal(state.adminCalls, 3);
 
   state.adminError = null;
-  state.adminRequestResult = { success: false, text: '', error: '401 invalid api key' };
+  state.adminRequestResult = { success: false, text: '', error: 'HTTP 401: invalid api key' };
   const rejectedRequest = await prepareGroupSpeechPlan(details, [{
     id: 5, text: '再试一次', isMe: true, senderType: 'user', metadataJson: null,
   }]);
@@ -806,16 +805,79 @@ async function verifyAdminSelectionSemantics(prepareGroupSpeechPlan) {
     ['ai-A', 'ai-B', 'ai-C'],
   );
   assert.ok(
-    rejectedRequest.adminRequestFailureNotice.text.includes('401 invalid api key'),
-    '模型客户端返回失败结果时也必须提示统一错误并全量召唤',
+    rejectedRequest.adminRequestFailureNotice.text.includes('API Key 无效或已过期')
+      && rejectedRequest.adminRequestFailureNotice.text.includes('HTTP 401')
+      && !rejectedRequest.adminRequestFailureNotice.text.includes('invalid api key'),
+    '模型客户端返回失败结果时也必须提示统一友好错误并保留 HTTP 状态码',
   );
   const providerReason = 'unsupported multipart type for this model, only support text and audio';
   state.adminRequestResult = { success: false, text: '', error: `HTTP 400: ${providerReason}` };
   const unsupportedInput = await prepareGroupSpeechPlan(details, [{
     id: 6, text: '输入不被支持', isMe: true, senderType: 'user', metadataJson: null,
   }]);
-  assert.ok(unsupportedInput.adminRequestFailureNotice.text.includes(providerReason));
-  assert.doesNotMatch(unsupportedInput.adminRequestFailureNotice.text, /模型服务暂时无法完成回复/);
+  assert.ok(unsupportedInput.adminRequestFailureNotice.text.includes('HTTP 400'));
+  assert.ok(!unsupportedInput.adminRequestFailureNotice.text.includes(providerReason));
+}
+
+// 管理员入口经真实 BaseAIClient 遇 reasoning-only 截断也只发一次 HTTP。
+async function verifyAdminReasoningLengthSingleRequest(prepareGroupSpeechPlan) {
+  const { BaseAIClient } = loadTypeScriptModule('src/platform/ai/BaseAIClient.ts', {
+    './OpenAIMessageDecoder': loadTypeScriptModule('src/platform/ai/OpenAIMessageDecoder.ts'),
+    './reasoning': loadTypeScriptModule('src/platform/ai/reasoning.ts'),
+    './VisionRequestImages': loadTypeScriptModule('src/platform/ai/VisionRequestImages.ts', {
+      '@shared/runtime/abortSignal': loadTypeScriptModule('src/shared/runtime/abortSignal.ts'),
+      '@shared/runtime/RuntimeSlot': loadTypeScriptModule('src/shared/runtime/RuntimeSlot.ts'),
+    }),
+    './HttpExchangeCapture': { beginAIHttpCapture: async () => null },
+    './errorMapping': loadTypeScriptModule('src/platform/ai/errorMapping.ts'),
+    './baseUrl': loadTypeScriptModule('src/platform/ai/baseUrl.ts'),
+  });
+  const memberIds = ['ai-A', 'ai-B'];
+  const details = {
+    group: { id: 'g-admin-length', name: '测试群' },
+    members: memberIds.map((aiAssistantId, index) => ({
+      id: `m-${index}`, groupId: 'g-admin-length', aiAssistantId, agentId: `agent-${index}`,
+      displayOrder: index, enabled: true, muted: false, name: `成员${index}`,
+    })),
+    adminConfig: {
+      groupId: 'g-admin-length', name: '管理员', model: 'admin-model', apiKey: 'synthetic-only',
+      apiBaseUrl: 'https://relay.invalid/v1', systemPrompt: null, temperature: 0.7, topP: 1,
+      maxTokens: 512, contextMessageCount: 0,
+    },
+  };
+  globalThis.__GROUP_ADMIN_PLANNING_STATE__ = {};
+  globalThis.__GROUP_ADMIN_PLANNING_MESSAGE_DEPS__ = {
+    messages: { getRecentPreviewMessages: async () => [] },
+  };
+  globalThis.__GROUP_ADMIN_PLANNING_GROUP_DEPS__ = {
+    assistantDirectory: { getById: async (id) => ({ id, isBlocked: false }) },
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.__GROUP_ADMIN_REAL_CLIENT_FACTORY__ = (config) => new BaseAIClient(config);
+  try {
+    for (const maxTokens of [512, 8192]) {
+      details.adminConfig.maxTokens = maxTokens;
+      const bodies = [];
+      globalThis.fetch = async (_url, options) => {
+        bodies.push(JSON.parse(options.body));
+        return new Response(JSON.stringify({
+          id: 'admin-truncated', usage: { prompt_tokens: 7, completion_tokens: 512, total_tokens: 519 },
+          choices: [{ finish_reason: 'length', message: { role: 'assistant', content: '', reasoning_content: '管理员思考耗尽额度' } }],
+        }), { status: 200 });
+      };
+      const plan = await prepareGroupSpeechPlan(details, [
+        { id: 1, text: '大家聊聊', isMe: true, senderType: 'user', metadataJson: null },
+      ]);
+      assert.equal(bodies.length, 1, `群管理员 maxTokens=${maxTokens} 未传开关时只能请求一次`);
+      assert.equal(bodies[0].max_tokens, maxTokens, '群管理员请求保持配置额度，不由客户端扩额');
+      assert.deepEqual(plan.sequenceMembers.map((member) => member.aiAssistantId), memberIds,
+        '管理员仅返回思考时按既有空正文规则全量召唤，不制造正文');
+      assert.equal(plan.adminRequestFailureNotice, null);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete globalThis.__GROUP_ADMIN_REAL_CLIENT_FACTORY__;
+  }
 }
 
 async function verifyGroupParticipantDirectory(getGroupParticipantDirectory) {
@@ -1028,6 +1090,7 @@ async function verifyInvocationContextCapture(captureGroupInvocationContext) {
 
 async function loadGroupChatMessaging() {
   const eventUrl = transpileToModuleUrl(`
+    export function emitChatMessagesUpdated() {}
     export function emitChatTypingStatusChanged(groupId, isTyping) {
       globalThis.__GROUP_MESSAGING_STATE__.typing.push({ groupId, isTyping });
     }
@@ -1390,6 +1453,7 @@ await verifyGroupProfileValidation(updateGroupChatProfile);
 await verifyGroupParticipantDirectory(getGroupParticipantDirectory);
 await verifyAdminRecentContext(prepareGroupSpeechPlan);
 await verifyAdminSelectionSemantics(prepareGroupSpeechPlan);
+await verifyAdminReasoningLengthSingleRequest(prepareGroupSpeechPlan);
 await verifyInvocationFlow(GroupChatRepository, invokeGroupChat, interruptAbandonedGroupSpeechPlans);
 
 console.log('群聊召唤 claim 与管理员上下文行为验证通过。');

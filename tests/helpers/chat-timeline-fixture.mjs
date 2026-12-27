@@ -19,6 +19,10 @@ const compile = (url) => ts.transpileModule(fs.readFileSync(url, 'utf8'), {
 }).outputText;
 export function installChatTimelineSchema(database) {
   const { SCHEMAS } = loadSource(new URL('../../src/platform/persistence/sqlite/schema.ts', import.meta.url));
+  const messageColumns = database.prepare("PRAGMA table_info('messages')").all();
+  if (!messageColumns.some(column => column.name === 'model_replay_json')) {
+    database.exec('ALTER TABLE messages ADD COLUMN model_replay_json TEXT');
+  }
   database.exec(SCHEMAS.chatSummary);
   // 有些用例先写入消息，再装配时间线，此处补齐触发器建立前的回合锚点。
   database.exec(`

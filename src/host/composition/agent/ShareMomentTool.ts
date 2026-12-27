@@ -8,7 +8,7 @@ import { throwIfAbortSignalAborted } from '@shared/runtime/abortSignal';
 export const ShareMomentTool = {
   name: 'share_moment',
   definition: {
-    name: 'share_moment', description: '将一条你可见的时刻作为真实卡片分享到当前单聊或群聊。只需传入 momentId，正文、图片和原作者身份由系统取得。分享不包含评论和点赞，也不改变原帖权限。不要在正文中伪造分享卡片。',
+    name: 'share_moment', description: '分享一条时刻到当前对话。',
     parameters: { type: 'object', properties: { momentId: { type: 'string', minLength: 1, description: '从时刻查询、详情或已有分享中取得的时刻 ID' } }, required: ['momentId'], additionalProperties: false },
   } satisfies ToolDefinition,
   async execute(input: { momentId: string }, context: AgentToolExecutionContext): Promise<AgentToolExecutionResult<ReturnType<typeof createSharedMomentSendIntent>>> {

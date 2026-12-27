@@ -9,9 +9,10 @@
 import { getErrorDisplayInfo, redactAIErrorMessage } from './errorMapping';
 import { normalizeAIBaseURL } from './baseUrl';
 import { beginAIHttpCapture } from './HttpExchangeCapture';
-import { buildThinkingParameters } from './reasoning';
+import type { AIHttpDiagnosticCorrelation } from './HttpDiagnosticSummary';
+import { resolveThinkingDisabled, resolveThinkingPlan } from './reasoning';
 import { countRequestImages, stripVisionImageSourceMetadata, visionRequestImageLimits } from './VisionRequestImages';
-import { OpenAIMessageDecoder, usesLeadingThinkTags, reasoningReplayContract, type AssistantTextResult, type ReasoningCompletionContext } from './OpenAIMessageDecoder';
+import { OpenAIMessageDecoder, encodeAssistantReplay, readThoughtSignatures, usesLeadingThinkTags, reasoningReplayContract, type AssistantTextResult, type ReasoningCompletionContext } from './OpenAIMessageDecoder';
 import type {
   AIClientConfig,
   ChatMessage,
@@ -33,12 +34,16 @@ import type {
 } from './types';
 
 interface DecodedCompletionResponse extends OpenAIChatCompletionResponse {
+  rawAssistantMessage: OpenAIAssistantPayload;
   extraction: AssistantTextResult;
   parsedToolCalls: ToolCall[];
 }
 /** HTTP 状态保留给调用方分类失败，不要求业务层猜测服务端错误文案。 */
 class AIHttpError extends Error {
-  constructor(readonly status: number, message: string) { super(`HTTP ${status}: ${message}`); }
+  constructor(readonly status: number, rawText: string, statusText: string) {
+    const reason = parseHTTPErrorBody(rawText).trim() || statusText || '服务商未提供错误详情';
+    super(`HTTP ${status}: ${reason}`);
+  }
 }
 
 /** Provider 错误属于外部协议；保留 code/message，纯文本拒绝也不能丢失。 */
@@ -61,7 +66,8 @@ export class BaseAIClient {
   private readonly parseThinkTags: boolean;
 
   private reasoningContext(hasToolCalls: boolean): ReasoningCompletionContext {
-    return { hasToolCalls, replayContract: reasoningReplayContract(this.baseURL), thinkingDisabled: this.config.disableThinking };
+    return { hasToolCalls, replayContract: reasoningReplayContract(this.baseURL),
+      thinkingDisabled: resolveThinkingDisabled(this.baseURL, this.config.model, this.config.thinkingMode ?? this.config.disableThinking) };
   }
 
   constructor(config: AIClientConfig) {
@@ -127,72 +133,43 @@ export class BaseAIClient {
       requestBody.response_format = { type: responseFormat };
     }
 
-    Object.assign(requestBody, buildThinkingParameters({ ...this.config, baseURL: this.baseURL }));
+    const thinkingPlan = resolveThinkingPlan({ ...this.config, baseURL: this.baseURL });
+    Object.assign(requestBody, thinkingPlan.parameters);
 
-    // DeepSeek 默认启用思考；带工具的首次请求也要求历史 assistant 提供该字段。
-    // 这里只补纯对话历史的空记录；真实工具轮的思考必须由调用链原样回传。
-    if (providerHostname === 'api.deepseek.com' && tools && tools.length > 0
-      && this.config.disableThinking !== true) {
-      requestBody.messages = withDeepSeekHistoryReasoning(messages);
-    }
-
-    // 原始思考只在本次工具续轮回放；内部载荷不能作为未知请求字段泄漏给服务商。
-    requestBody.messages = (requestBody.messages as ChatMessage[]).map(({ reasoningReplay, ...message }) => {
+    // 已提交历史和执行内工具续轮在同一个协议边界展开，不把展示思考当作第二份推理状态。
+    requestBody.messages = messages.map(({ reasoningReplay, modelReplay: _internal, ...message }) => {
       if (!reasoningReplay) return message;
       const { reasoning_content: _displayReasoning, ...wireMessage } = message;
-      return { ...wireMessage, ...reasoningReplay };
+      return { ...wireMessage, ...encodeAssistantReplay(providerHostname, reasoningReplay) };
     });
+
+    // 协议展开后只补 DeepSeek 纯对话历史的空记录，不能覆盖真实原文或补造工具步骤的思考。
+    if (providerHostname === 'api.deepseek.com' && tools && tools.length > 0
+      && thinkingPlan.thinkingDisabled !== true) {
+      requestBody.messages = withDeepSeekHistoryReasoning(requestBody.messages as ChatMessage[]);
+    }
 
     // 图片元数据只服务本次请求组装，不进入出站报文。
     requestBody.messages = stripVisionImageSourceMetadata(requestBody.messages as ChatMessage[]);
 
-    if (this.config.temperature !== null && this.config.temperature !== undefined) {
-      requestBody.temperature = this.config.temperature;
+    if (!thinkingPlan.fixedSampling) {
+      if (this.config.temperature != null) requestBody.temperature = this.config.temperature;
+      if (this.config.topP != null) requestBody.top_p = this.config.topP;
     }
     if (this.config.maxTokens !== null && this.config.maxTokens !== undefined) {
       const field = this.config.maxTokensField ?? (providerHostname === 'api.openai.com' ? 'max_completion_tokens' : 'max_tokens');
       requestBody[field] = this.config.maxTokens;
     }
-    if (this.config.topP !== null && this.config.topP !== undefined) {
-      requestBody.top_p = this.config.topP;
-    }
 
     return requestBody;
-  }
-
-  private async sendRequest(
-    requestBody: Record<string, unknown>,
-    options: { signal?: AbortSignal; allowImageContentFallback?: boolean } = {}
-  ): Promise<DecodedCompletionResponse> {
-    const data = await this.sendRequestOnce(requestBody, options);
-    return data;
   }
 
   private async sendStreamingRequest(
     requestBody: Record<string, unknown>,
     options: {
       signal?: AbortSignal;
-      allowImageContentFallback?: boolean;
       onDelta?: (delta: ChatStreamDelta) => void | Promise<void>;
-    } = {}
-  ): Promise<ChatResponse> {
-    try {
-      return await this.sendStreamingRequestOnce(requestBody, options);
-    } catch (error) {
-      // HTTP 拒绝发生在模型输出前；这里只对明确的图片参数错误做一次文字降级。
-      const fallback = options.allowImageContentFallback === false || !(error instanceof AIHttpError)
-        || (error.status !== 400 && error.status !== 422) ? null
-        : this.buildImageContentFallbackRequestBody(requestBody, error.message);
-      if (!fallback) throw error;
-      return this.sendStreamingRequestOnce(fallback, options);
-    }
-  }
-
-  private async sendStreamingRequestOnce(
-    requestBody: Record<string, unknown>,
-    options: {
-      signal?: AbortSignal;
-      onDelta?: (delta: ChatStreamDelta) => void | Promise<void>;
+      correlation?: AIHttpDiagnosticCorrelation;
     } = {}
   ): Promise<ChatResponse> {
     if (typeof XMLHttpRequest !== 'undefined') {
@@ -200,9 +177,9 @@ export class BaseAIClient {
         url: `${this.baseURL}/chat/completions`,
         apiKey: this.config.apiKey,
         requestBody,
-        omitHttpDiagnosticBodies: this.config.omitHttpDiagnosticBodies,
         signal: options.signal,
         onDelta: options.onDelta,
+        correlation: options.correlation,
         parseThinkTags: this.parseThinkTags,
         reasoningContext: this.reasoningContext(false),
       });
@@ -210,8 +187,9 @@ export class BaseAIClient {
 
     const url = `${this.baseURL}/chat/completions`;
     const body = JSON.stringify(requestBody);
-    let capture = await beginAIHttpCapture({ url, requestBody: body,
-      model: String(requestBody.model ?? ''), transport: 'stream' }, this.config.apiKey, this.config.omitHttpDiagnosticBodies);
+    const capture = await beginAIHttpCapture({ url, requestBody: body,
+      model: String(requestBody.model ?? ''), transport: 'stream', scope: 'chat', signal: options.signal,
+      correlation: options.correlation, parseThinkTags: this.parseThinkTags }, this.config.apiKey);
     let failure: unknown;
     let protocolIssues: readonly AIProtocolIssue[] = [];
     try {
@@ -228,21 +206,8 @@ export class BaseAIClient {
 
       if (!response.ok) {
         const rawText = await response.text();
-        const errorMessage = parseHTTPErrorBody(rawText) || response.statusText;
-        const httpError = new AIHttpError(response.status, errorMessage);
         capture?.setResponse(response.status, rawText);
-        await capture?.finish(httpError);
-        capture = null;
-        const responseFormatFallbackRequestBody = this.buildResponseFormatFallbackRequestBody(
-          requestBody,
-          errorMessage
-        );
-
-        if (responseFormatFallbackRequestBody) {
-          return this.sendStreamingRequestOnce(responseFormatFallbackRequestBody, options);
-        }
-
-        throw httpError;
+        throw new AIHttpError(response.status, rawText, response.statusText);
       }
 
       return await readOpenAICompatibleSSE(response, options.onDelta,
@@ -257,56 +222,27 @@ export class BaseAIClient {
     }
   }
 
-  private async sendRequestOnce(
+  private async sendRequest(
     requestBody: Record<string, unknown>,
-    options: { signal?: AbortSignal; allowImageContentFallback?: boolean } = {}
+    signal?: AbortSignal,
+    correlation?: AIHttpDiagnosticCorrelation
   ): Promise<DecodedCompletionResponse> {
     const url = `${this.baseURL}/chat/completions`;
     const body = JSON.stringify(requestBody);
-    let capture = await beginAIHttpCapture({ url, requestBody: body,
-      model: String(requestBody.model ?? ''), transport: 'complete' }, this.config.apiKey, this.config.omitHttpDiagnosticBodies);
+    const capture = await beginAIHttpCapture({ url, requestBody: body,
+      model: String(requestBody.model ?? ''), transport: 'complete', scope: 'chat', signal, correlation,
+      parseThinkTags: this.parseThinkTags }, this.config.apiKey);
     let failure: unknown;
     let protocolIssues: readonly AIProtocolIssue[] = [];
     try {
       const response = await fetch(url, { method: 'POST', headers: {
         'Content-Type': 'application/json', Authorization: `Bearer ${this.config.apiKey}`,
-      }, signal: options.signal, body });
+      }, signal, body });
       capture?.setResponse(response.status, '');
       const rawText = await response.text();
       capture?.setResponse(response.status, rawText);
       if (!response.ok) {
-        const errorMessage = parseHTTPErrorBody(rawText) || response.statusText;
-        const httpError = new AIHttpError(response.status, errorMessage);
-        await capture?.finish(httpError);
-        capture = null;
-        const imageFallbackRequestBody = options.allowImageContentFallback === false || (response.status !== 400 && response.status !== 422)
-          ? null
-          : this.buildImageContentFallbackRequestBody(requestBody, errorMessage);
-
-        if (imageFallbackRequestBody) {
-          console.warn('[BaseAIClient] Retrying request without image_url content parts', {
-            model: this.config.model,
-            requestURL: `${this.baseURL}/chat/completions`,
-          });
-
-          return this.sendRequestOnce(imageFallbackRequestBody, options);
-        }
-
-        const responseFormatFallbackRequestBody = this.buildResponseFormatFallbackRequestBody(
-          requestBody,
-          errorMessage
-        );
-
-        if (responseFormatFallbackRequestBody) {
-          console.warn('[BaseAIClient] Retrying request without response_format', {
-            model: this.config.model,
-            requestURL: `${this.baseURL}/chat/completions`,
-          });
-
-          return this.sendRequestOnce(responseFormatFallbackRequestBody, options);
-        }
-
-        throw httpError;
+        throw new AIHttpError(response.status, rawText, response.statusText);
       }
 
       const data = JSON.parse(rawText) as OpenAIChatCompletionResponse;
@@ -321,54 +257,15 @@ export class BaseAIClient {
       decoder.finish();
       protocolIssues = decoder.protocolIssues;
       const parsedToolCalls = normalizeToolCalls(choice.message.tool_calls);
-      const extraction = decoder.complete(this.reasoningContext(parsedToolCalls.length > 0 || choice.finish_reason === 'tool_calls'), true);
-      return { ...data, extraction, parsedToolCalls };
+      const extraction = decoder.complete({
+        ...this.reasoningContext(parsedToolCalls.length > 0 || choice.finish_reason === 'tool_calls'),
+        toolCalls: parsedToolCalls,
+      }, true);
+      return { ...data, rawAssistantMessage: choice.message, extraction, parsedToolCalls };
     } catch (error) {
       failure = error;
       throw error;
     } finally { await capture?.finish(failure, protocolIssues); }
-  }
-
-  private buildImageContentFallbackRequestBody(
-    requestBody: Record<string, unknown>,
-    errorMessage: string
-  ): Record<string, unknown> | null {
-    if (!requestBody || typeof requestBody !== 'object') {
-      return null;
-    }
-
-    if (!shouldRetryWithoutImageParts(errorMessage)) {
-      return null;
-    }
-
-    const normalizedMessages = stripImagePartsFromMessages(requestBody.messages as ChatMessage[]);
-    if (!normalizedMessages) {
-      return null;
-    }
-
-    return {
-      ...requestBody,
-      messages: normalizedMessages,
-    };
-  }
-
-  private buildResponseFormatFallbackRequestBody(
-    requestBody: Record<string, unknown>,
-    errorMessage: string
-  ): Record<string, unknown> | null {
-    if (!requestBody || typeof requestBody !== 'object') {
-      return null;
-    }
-
-    if (!Object.prototype.hasOwnProperty.call(requestBody, 'response_format')) {
-      return null;
-    }
-
-    if (!shouldRetryWithoutResponseFormat(errorMessage)) {
-      return null;
-    }
-
-    return omitKey(requestBody, 'response_format');
   }
 
   private createSuccessResponse(
@@ -379,6 +276,7 @@ export class BaseAIClient {
   ): ChatResponse {
     const extraction = data.extraction;
     return {
+      rawAssistantMessage: data.rawAssistantMessage,
       text: extraction.text,
       reasoningText: extraction.reasoningText || '',
       ...(extraction.reasoningReplay ? { reasoningReplay: extraction.reasoningReplay } : {}),
@@ -399,8 +297,6 @@ export class BaseAIClient {
   private createErrorResponse(errorMessage: string, httpStatus: number | null = null): ChatResponse {
     return {
       httpStatus,
-      parameterRejected: (httpStatus === null || httpStatus === 400 || httpStatus === 422)
-        && getErrorDisplayInfo(errorMessage).isParamError === true,
       text: '',
       messageId: null,
       promptTokens: 0,
@@ -459,7 +355,8 @@ export class BaseAIClient {
           : response.status === 404 ? 'model_unavailable' : response.status === 413 ? 'input_too_long'
           : response.status === 429 ? 'rate_limit' : response.status >= 500 ? 'service'
           : response.status === 400 || response.status === 422 ? 'configuration' : 'unknown';
-        return this.createEmbeddingErrorResponse(errorData.error?.message || `HTTP ${response.status}: ${response.statusText}`, code);
+        const reason = errorData.error?.message || response.statusText || '服务商未提供错误详情';
+        return this.createEmbeddingErrorResponse(`HTTP ${response.status}: ${reason}`, code);
       }
 
       const data = await response.json() as OpenAIEmbeddingResponse;
@@ -486,7 +383,7 @@ export class BaseAIClient {
         error: null,
       };
     } catch (error) {
-      if (isAbortLikeError(error)) {
+      if (isRequestCancelled(error, options.signal)) {
         throw error;
       }
 
@@ -506,10 +403,9 @@ export class BaseAIClient {
   async chat(messages: ChatMessage[], options: ChatOptions = {}): Promise<ChatResponse> {
     const {
       includeSystemPrompt = true,
-      allowReasoningLengthRetry = true,
-      allowImageContentFallback = true,
       responseFormat,
       signal,
+      diagnosticContext,
     } = options;
 
     try {
@@ -523,7 +419,7 @@ export class BaseAIClient {
         signal,
       });
 
-      const data = await this.sendRequest(requestBody, { signal, allowImageContentFallback });
+      const data = await this.sendRequest(requestBody, signal, diagnosticContext);
 
       const choice = data.choices?.[0];
       if (!choice) {
@@ -531,24 +427,6 @@ export class BaseAIClient {
       }
 
       const toolCalls = data.parsedToolCalls;
-      const extraction = data.extraction;
-
-      const maxTokens = this.config.maxTokens;
-      if (
-        allowReasoningLengthRetry
-        && maxTokens != null
-        && shouldRetryForReasoningOnlyCompletion(choice, extraction)
-      ) {
-        const nextMaxTokens = getExpandedMaxTokens(maxTokens);
-
-        return this.runWithTemporaryMaxTokens(nextMaxTokens, () => this.chat(messages, {
-          includeSystemPrompt,
-          allowReasoningLengthRetry: false,
-          allowImageContentFallback,
-          responseFormat,
-          signal,
-        }));
-      }
 
       if (toolCalls.length > 0) {
         return {
@@ -559,7 +437,7 @@ export class BaseAIClient {
 
       return this.createSuccessResponse(data, [], false, choice.finish_reason);
     } catch (error) {
-      if (isAbortLikeError(error)) {
+      if (isRequestCancelled(error, options.signal)) {
         throw error;
       }
 
@@ -574,9 +452,9 @@ export class BaseAIClient {
   async chatStream(messages: ChatMessage[], options: ChatStreamOptions = {}): Promise<ChatResponse> {
     const {
       includeSystemPrompt = true,
-      allowImageContentFallback = true,
       signal,
       onDelta,
+      diagnosticContext,
     } = options;
 
     try {
@@ -590,9 +468,9 @@ export class BaseAIClient {
         signal,
       });
 
-      return await this.sendStreamingRequest(requestBody, { signal, onDelta, allowImageContentFallback });
+      return await this.sendStreamingRequest(requestBody, { signal, onDelta, correlation: diagnosticContext });
     } catch (error) {
-      if (isAbortLikeError(error)) {
+      if (isRequestCancelled(error, options.signal)) {
         throw error;
       }
 
@@ -612,9 +490,9 @@ export class BaseAIClient {
     const {
       toolChoice = 'auto',
       includeSystemPrompt = true,
-      allowImageContentFallback = true,
       signal,
       onDelta,
+      diagnosticContext,
     } = options;
 
     try {
@@ -632,12 +510,12 @@ export class BaseAIClient {
 
       const response = await this.sendStreamingRequest(requestBody, {
         signal,
-        allowImageContentFallback,
         onDelta,
+        correlation: diagnosticContext,
       });
       return response;
     } catch (error) {
-      if (isAbortLikeError(error)) {
+      if (isRequestCancelled(error, options.signal)) {
         throw error;
       }
 
@@ -662,9 +540,8 @@ export class BaseAIClient {
     const {
       toolChoice = 'auto',
       includeSystemPrompt = true,
-      allowReasoningLengthRetry = true,
-      allowImageContentFallback = true,
       signal,
+      diagnosticContext,
     } = options;
 
     try {
@@ -676,7 +553,7 @@ export class BaseAIClient {
         signal,
       });
 
-      const data = await this.sendRequest(requestBody, { signal, allowImageContentFallback });
+      const data = await this.sendRequest(requestBody, signal, diagnosticContext);
 
       const choice = data.choices?.[0];
       if (!choice) {
@@ -684,25 +561,6 @@ export class BaseAIClient {
       }
 
       const toolCalls = data.parsedToolCalls;
-      const extraction = data.extraction;
-
-      const maxTokens = this.config.maxTokens;
-      if (
-        allowReasoningLengthRetry
-        && maxTokens != null
-        && toolCalls.length === 0
-        && shouldRetryForReasoningOnlyCompletion(choice, extraction)
-      ) {
-        const nextMaxTokens = getExpandedMaxTokens(maxTokens);
-
-        return this.runWithTemporaryMaxTokens(nextMaxTokens, () => this.chatWithTools(messages, tools, {
-          toolChoice,
-          includeSystemPrompt,
-          allowReasoningLengthRetry: false,
-          allowImageContentFallback,
-          signal,
-        }));
-      }
 
       const isToolCall = choice.finish_reason === 'tool_calls' || toolCalls.length > 0;
 
@@ -716,7 +574,7 @@ export class BaseAIClient {
 
       return this.createSuccessResponse(data, [], false, choice.finish_reason);
     } catch (error) {
-      if (isAbortLikeError(error)) {
+      if (isRequestCancelled(error, options.signal)) {
         throw error;
       }
 
@@ -757,7 +615,7 @@ export class BaseAIClient {
     try {
       const response = await this.chat(
         [{ role: 'user', content: 'Hi' }],
-        { includeSystemPrompt: false, allowReasoningLengthRetry: false }
+        { includeSystemPrompt: false }
       );
 
       return {
@@ -769,21 +627,6 @@ export class BaseAIClient {
         success: false,
         error: error instanceof Error ? error.message : 'Connection failed',
       };
-    }
-  }
-
-  private async runWithTemporaryMaxTokens<T>(maxTokens: number, callback: () => Promise<T>): Promise<T> {
-    if (!Number.isFinite(maxTokens) || maxTokens <= 0 || maxTokens === this.config.maxTokens) {
-      return callback();
-    }
-
-    const previousMaxTokens = this.config.maxTokens;
-    this.config.maxTokens = maxTokens;
-
-    try {
-      return await callback();
-    } finally {
-      this.config.maxTokens = previousMaxTokens;
     }
   }
 }
@@ -824,6 +667,7 @@ function normalizeToolCalls(toolCalls: unknown): ToolCall[] {
 
       return {
         id: tcObj.id || tcObj.tool_call_id || `tool_call_${index}`,
+        ...readThoughtSignatures(tcObj),
         type: (tcObj.type as 'function') || 'function',
         function: {
           name,
@@ -835,6 +679,7 @@ function normalizeToolCalls(toolCalls: unknown): ToolCall[] {
 }
 
 interface StreamingToolCallState {
+  signatures: import('@shared/prompt').PromptThoughtSignatures;
   index: number;
   id: string;
   name: string;
@@ -855,6 +700,7 @@ function createStreamingToolCallAccumulator(
     }
 
     const state: StreamingToolCallState = {
+      signatures: {},
       index,
       id: `tool_call_${index}`,
       name: '',
@@ -882,13 +728,13 @@ function createStreamingToolCallAccumulator(
 
   const processRawToolCalls = async (
     rawToolCalls: unknown,
-    options: { finalize?: boolean } = {}
+    options: { snapshot?: boolean } = {}
   ): Promise<void> => {
     if (!Array.isArray(rawToolCalls)) {
       return;
     }
 
-    for (const rawToolCall of rawToolCalls) {
+    for (const [position, rawToolCall] of rawToolCalls.entries()) {
       const raw = rawToolCall as {
         index?: number;
         id?: string;
@@ -897,13 +743,18 @@ function createStreamingToolCallAccumulator(
         function_call?: { name?: string; arguments?: unknown };
         name?: string;
       };
-      const fallbackIndex = rawToolCalls.indexOf(rawToolCall);
-      const index = Number.isInteger(raw.index) ? Number(raw.index) : fallbackIndex;
-      const state = getState(index);
-      const fn = raw.function || raw.function_call || {};
       const nextId = raw.id || raw.tool_call_id;
+      const index = Number.isInteger(raw.index) ? Number(raw.index)
+        : (nextId ? Array.from(statesByIndex.values()).find(call => call.id === nextId)?.index : undefined) ?? position;
+      const state = getState(index);
+      Object.assign(state.signatures, readThoughtSignatures(raw));
+      const fn = raw.function || raw.function_call || {};
       const nextName = fn.name || raw.name;
-      const argumentsDelta = normalizeToolCallArgumentsDelta(fn.arguments);
+      let argumentsDelta = normalizeToolCallArgumentsDelta(fn.arguments);
+      if (options.snapshot && argumentsDelta) {
+        if (!argumentsDelta.startsWith(state.arguments)) throw new Error('工具快照与已接收的参数冲突');
+        argumentsDelta = argumentsDelta.slice(state.arguments.length);
+      }
 
       if (nextId) {
         state.id = nextId;
@@ -924,18 +775,6 @@ function createStreamingToolCallAccumulator(
           toolCallId: state.id,
           index: state.index,
           argumentsDelta,
-        });
-      }
-
-      if (options.finalize && state.name && !state.done) {
-        await emitStartIfNeeded(state);
-        state.done = true;
-        await onDelta?.({
-          type: 'tool_call_done',
-          toolCallId: state.id,
-          index: state.index,
-          name: state.name,
-          arguments: state.arguments || '{}',
         });
       }
     }
@@ -966,6 +805,7 @@ function createStreamingToolCallAccumulator(
       .filter((state) => Boolean(state.name))
       .map((state) => ({
         id: state.id,
+        ...state.signatures,
         type: 'function' as const,
         function: {
           name: state.name,
@@ -1001,15 +841,16 @@ async function sendStreamingRequestWithXMLHttpRequest(params: {
   url: string;
   apiKey: string;
   requestBody: Record<string, unknown>;
-  omitHttpDiagnosticBodies?: true;
   signal?: AbortSignal;
   onDelta?: (delta: ChatStreamDelta) => void | Promise<void>;
+  correlation?: AIHttpDiagnosticCorrelation;
   parseThinkTags: boolean;
   reasoningContext: ReasoningCompletionContext;
 }): Promise<ChatResponse> {
   const body = JSON.stringify(params.requestBody);
   const capture = await beginAIHttpCapture({ url: params.url, requestBody: body,
-    model: String(params.requestBody.model ?? ''), transport: 'stream' }, params.apiKey, params.omitHttpDiagnosticBodies);
+    model: String(params.requestBody.model ?? ''), transport: 'stream', scope: 'chat', signal: params.signal,
+    correlation: params.correlation, parseThinkTags: params.parseThinkTags }, params.apiKey);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const parser = createOpenAICompatibleSSEParser(params.onDelta, params.parseThinkTags, params.signal, params.reasoningContext);
@@ -1108,7 +949,7 @@ async function sendStreamingRequestWithXMLHttpRequest(params: {
       xhr.onload = () => {
         // HTTP 拒绝正文不属于成功的 SSE，不能提前发布 done 或让解析错误遮住状态码。
         if (xhr.status < 200 || xhr.status >= 300) {
-          settleReject(new AIHttpError(xhr.status, extractXHRStreamingError(xhr)));
+          settleReject(new AIHttpError(xhr.status, xhr.responseText, xhr.statusText));
           return;
         }
         consumeNewText(true);
@@ -1117,15 +958,6 @@ async function sendStreamingRequestWithXMLHttpRequest(params: {
       xhr.send(body);
     } catch (error) { settleReject(error); }
   });
-}
-
-function extractXHRStreamingError(xhr: XMLHttpRequest): string {
-  const rawText = String(xhr.responseText || '').trim();
-  if (!rawText) {
-    return xhr.statusText || 'Request failed';
-  }
-
-  return parseHTTPErrorBody(rawText);
 }
 
 function createOpenAICompatibleSSEParser(
@@ -1159,8 +991,9 @@ function createOpenAICompatibleSSEParser(
     if (finished) return;
     await emitText(decoder.finish());
     await toolCallAccumulator.finalizeOpenCalls();
-    completedText = decoder.complete({ ...context,
-      hasToolCalls: toolCallAccumulator.getToolCalls().length > 0 || finishReason === 'tool_calls' });
+    const toolCalls = toolCallAccumulator.getToolCalls();
+    completedText = decoder.complete({ ...context, toolCalls,
+      hasToolCalls: toolCalls.length > 0 || finishReason === 'tool_calls' });
     finished = true;
     await emit({ type: 'done' });
   };
@@ -1174,7 +1007,8 @@ function createOpenAICompatibleSSEParser(
       choices?: { delta?: OpenAIAssistantPayload; message?: OpenAIAssistantPayload; finish_reason?: string | null }[];
       usage?: OpenAIChatUsage | null;
     };
-    if (payload.error != null) throw new Error(`模型流式接口错误：${readProviderError(payload)}`);
+    const providerError = readProviderError(payload);
+    if (providerError !== null) throw new Error(`模型流式接口错误：${providerError}`);
     messageId = payload.id || messageId;
     if (payload.usage) {
       promptTokens = payload.usage.prompt_tokens || promptTokens;
@@ -1190,14 +1024,16 @@ function createOpenAICompatibleSSEParser(
     if (message) await emitText(decoder.snapshot(message));
     if (delta?.tool_calls || message?.tool_calls || choice?.finish_reason === 'tool_calls') {
       isToolCall = true;
-      await toolCallAccumulator.processRawToolCalls(delta?.tool_calls, { finalize: choice?.finish_reason === 'tool_calls' });
-      await toolCallAccumulator.processRawToolCalls(message?.tool_calls, { finalize: true });
-      if (choice?.finish_reason === 'tool_calls') await toolCallAccumulator.finalizeOpenCalls();
+      await toolCallAccumulator.processRawToolCalls(delta?.tool_calls);
+      await toolCallAccumulator.processRawToolCalls(message?.tool_calls, { snapshot: true });
+      if (choice?.finish_reason === 'tool_calls' || message?.tool_calls) await toolCallAccumulator.finalizeOpenCalls();
     }
   };
   const consumeEvent = async (raw: string) => {
     const lines = raw.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart());
-    if (lines.length) await handlePayload(lines.join('\n'));
+    if (lines.length) return handlePayload(lines.join('\n'));
+    // 部分网关直接返回普通 JSON，沿用同一套错误和消息解析。
+    if (raw.trimStart().startsWith('{')) await handlePayload(raw);
   };
   const push = async (chunk: string, isFinal = false): Promise<boolean> => {
     if (finished) return true;
@@ -1219,6 +1055,7 @@ function createOpenAICompatibleSSEParser(
     const text = completedText;
     const toolCalls = toolCallAccumulator.getToolCalls();
     return {
+      rawAssistantMessage: decoder.originalMessage(toolCalls),
       text: text.text, reasoningText: text.reasoningText,
       ...(text.reasoningReplay ? { reasoningReplay: text.reasoningReplay } : {}),
       finishReason, messageId, promptTokens, completionTokens, totalTokens, cachedTokens,
@@ -1282,56 +1119,15 @@ function readCachedTokens(usage?: OpenAIChatUsage | null): number | undefined {
   return value;
 }
 
-function isAbortLikeError(error: unknown): boolean {
-  if (!error) {
-    return false;
-  }
-
-  if (typeof DOMException !== 'undefined' && error instanceof DOMException) {
-    return error.name === 'AbortError';
-  }
-
-  const candidate = typeof error === 'object' ? error : null;
-  const name = candidate && 'name' in candidate ? String((candidate as { name?: string }).name || '') : '';
-  const message = candidate && 'message' in candidate
-    ? String((candidate as { message?: string }).message || '')
-    : String(error || '');
-
-  return name === 'AbortError' || /aborted|aborterror/i.test(message);
+// 站点的错误正文也可能含有 aborted，只有调用方信号和原生取消异常代表取消。
+function isRequestCancelled(error: unknown, signal?: AbortSignal): boolean {
+  return signal?.aborted === true || (error instanceof Error && error.name === 'AbortError');
 }
 
 function isValidEmbeddingVector(value: unknown): value is number[] {
   return Array.isArray(value)
     && value.length > 0
     && value.every((item) => typeof item === 'number' && Number.isFinite(item));
-}
-
-/** 只为已知可切换系列补开启参数，避免给旧版非思考模型改变请求契约。 */
-/**
- * 判断是否因为 reasoning 内容过长而截断，导致最终答案缺失
- * @param choice - API 返回的 choice
- * @param extraction - 文本提取结果
- * @returns 是否需要重试
- */
-function shouldRetryForReasoningOnlyCompletion(
-  choice: { finish_reason?: string },
-  extraction: AssistantTextResult
-): boolean {
-  return (
-    choice?.finish_reason === 'length'
-    && extraction?.source === 'reasoning'
-    && !extraction?.contentText
-    && Boolean(extraction?.reasoningText)
-  );
-}
-
-/**
- * 为 reasoning-only 截断场景扩容 max_tokens
- * @param currentMaxTokens - 当前最大 token 数
- * @returns 扩容后的 token 数
- */
-function getExpandedMaxTokens(currentMaxTokens: number): number {
-  return Math.min(Math.max(currentMaxTokens * 2, 1024), 4096);
 }
 
 /**
@@ -1360,58 +1156,6 @@ function sanitizeRequestMessages(messages: ChatMessage[]): ChatMessage[] {
     .filter((msg): msg is ChatMessage => msg !== null);
 }
 
-function stripImagePartsFromMessages(messages: ChatMessage[]): ChatMessage[] | null {
-  if (!Array.isArray(messages)) {
-    return null;
-  }
-
-  let changed = false;
-  const normalizedMessages = messages.map((message): ChatMessage => {
-    if (!message || typeof message !== 'object' || !Array.isArray(message.content)) {
-      return message;
-    }
-
-    const nextTextParts: string[] = [];
-    let removedImageCount = 0;
-
-    message.content.forEach((part) => {
-      if (part?.type === 'image_url') {
-        changed = true;
-        removedImageCount += 1;
-        return;
-      }
-
-      if (part?.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
-        // 旧的直接视觉标记不能在文字降级后继续声称原图已交付。
-        nextTextParts.push(part.text.split('\n[视觉输入状态：原图已直接提供]')[0].trim());
-      }
-    });
-
-    if (removedImageCount > 0) {
-      nextTextParts.push(buildImageFallbackPrompt(removedImageCount));
-    }
-
-    return {
-      ...message,
-      content: nextTextParts.join('\n').trim(),
-    };
-  });
-
-  if (!changed) {
-    return null;
-  }
-
-  return sanitizeRequestMessages(normalizedMessages);
-}
-
-function buildImageFallbackPrompt(imageCount = 1): string {
-  const imageText = imageCount > 1 ? `${imageCount}张图片` : '一张图片';
-  return [
-    `[视觉输入状态：图片输入被接口拒绝，未收到原图] 本次${imageText}没有成功提供给模型，这不代表模型永久不支持视觉。`,
-    '请基于已有文字上下文先自然回应，并明确告诉用户你暂时无法直接看图；如果用户希望你继续分析，请提醒用户补充图片中的关键信息或文字描述。',
-  ].join('\n');
-}
-
 function normalizeRequestMessage(message: ChatMessage): ChatMessage | null {
   if (!message || typeof message !== 'object') {
     return null;
@@ -1423,6 +1167,9 @@ function normalizeRequestMessage(message: ChatMessage): ChatMessage | null {
   }
 
   if (!isMessageContentEmpty(normalized.content)) {
+    return normalized;
+  }
+  if (normalized.role === 'tool' && normalized.tool_call_id && typeof normalized.content === 'string') {
     return normalized;
   }
 
@@ -1473,41 +1220,4 @@ function isContentPartEmpty(part: ContentPart): boolean {
   }
 
   return false;
-}
-
-function shouldRetryWithoutImageParts(message: string): boolean {
-  const normalized = String(message || '').toLowerCase();
-  return (
-    normalized.includes('image_url')
-    || normalized.includes('unknown variant `image_url`')
-    || normalized.includes('unknown variant "image_url"')
-    || normalized.includes('expected `text`')
-    || normalized.includes('expected "text"')
-    || normalized.includes('does not support image')
-    || normalized.includes('unsupported image')
-    || normalized.includes('invalid image')
-    || normalized.includes('image dimensions')
-    || normalized.includes('image size')
-  );
-}
-
-function shouldRetryWithoutResponseFormat(message: string): boolean {
-  const normalized = String(message || '').toLowerCase();
-  return (
-    normalized.includes('response_format')
-    || normalized.includes('json_object')
-    || normalized.includes('json mode')
-  ) && (
-    normalized.includes('unsupported')
-    || normalized.includes('not supported')
-    || normalized.includes('unknown')
-    || normalized.includes('invalid')
-    || normalized.includes('unrecognized')
-  );
-}
-
-function omitKey<T extends Record<string, unknown>>(source: T, keyToOmit: string): Omit<T, string> {
-  const result = { ...source };
-  delete (result as Record<string, unknown>)[keyToOmit];
-  return result;
 }

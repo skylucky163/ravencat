@@ -30,7 +30,6 @@ import { MODEL_SELECTION_SCHEMA } from './modelSelectionSchema';
 import { TRANSLATION_SELECTION_SCHEMA } from './translationModelSchema';
 import { AUXILIARY_MODEL_DEFAULTS_SCHEMA } from './auxiliaryModelDefaultsSchema';
 import { CHAT_SUMMARY_SCHEMA, CHAT_TIMELINE_RUN_ANCHOR_SCHEMA, CHAT_SUMMARY_WORK_QUEUE_TRIGGERS } from './chatSummarySchema';
-import { CHAT_TOOL_PACKAGE_EXPOSURE_SCHEMA } from './chatToolPackageSchema';
 import { CHAT_TURN_PRESENTATIONS_SCHEMA } from './chatTurnPresentationSchema';
 import { GROUP_HISTORY_SCHEMA } from './groupMembershipSchema';
 import {
@@ -109,6 +108,9 @@ export const SCHEMAS: Record<string, string> = {
       deleted_at TEXT,
       avatar TEXT,
       avatar_media_asset_id TEXT,
+      gender TEXT NOT NULL DEFAULT '',
+      age INTEGER CHECK (age IS NULL OR (typeof(age) = 'integer' AND age >= 0)),
+      signature TEXT NOT NULL DEFAULT '',
       model TEXT NOT NULL,
       api_key TEXT,
       service_config_id TEXT REFERENCES model_service_configs(id),
@@ -120,6 +122,8 @@ export const SCHEMAS: Record<string, string> = {
       max_tokens_field TEXT CHECK (max_tokens_field IN ('max_tokens', 'max_completion_tokens')),
       enable_tools INTEGER DEFAULT 0,
       disable_thinking INTEGER NOT NULL DEFAULT 0,
+      thinking_mode TEXT NOT NULL DEFAULT 'on' CHECK (thinking_mode IN ('default', 'on', 'off')),
+      thinking_policies_json TEXT,
       reasoning_effort TEXT NOT NULL DEFAULT 'auto' CHECK (reasoning_effort IN ('auto','minimal','low','medium','high','xhigh','max')),
       enable_external_tool_search INTEGER DEFAULT 0,
       enable_external_tool_translate INTEGER DEFAULT 0,
@@ -231,6 +235,8 @@ export const SCHEMAS: Record<string, string> = {
   groupChats: `
     CREATE TABLE IF NOT EXISTS group_chats (
       id TEXT PRIMARY KEY,
+      streaming_reply INTEGER NOT NULL DEFAULT 0 CHECK (streaming_reply IN (0, 1)),
+      allow_multiple_bubbles INTEGER NOT NULL DEFAULT 1 CHECK (allow_multiple_bubbles IN (0, 1)),
       name TEXT NOT NULL,
       avatar TEXT,
       avatar_media_asset_id TEXT,
@@ -351,6 +357,7 @@ export const SCHEMAS: Record<string, string> = {
       voice_played_at TEXT,
       turn_run_id TEXT,
       turn_item_index INTEGER,
+      model_replay_json TEXT,
       FOREIGN KEY (session_id) REFERENCES chat_conversations(id) ON DELETE CASCADE
     );
   `,
@@ -392,7 +399,6 @@ export const SCHEMAS: Record<string, string> = {
     );
   `,
 
-  chatToolPackageExposure: CHAT_TOOL_PACKAGE_EXPOSURE_SCHEMA,
   chatTurnPresentations: CHAT_TURN_PRESENTATIONS_SCHEMA,
   groupChatHistory: GROUP_HISTORY_SCHEMA,
   chatRegenerationRequests: CHAT_REGENERATION_REQUESTS_SCHEMA,
@@ -641,7 +647,9 @@ export const SCHEMAS: Record<string, string> = {
         CHECK (quiet_hours_end_minutes BETWEEN 0 AND 1439),
       user_screen_capture_blacklist_json TEXT NOT NULL DEFAULT '[]',
       follow_up_enabled INTEGER NOT NULL DEFAULT 0 CHECK (follow_up_enabled IN (0,1)),
+      stop_follow_up_on_manual_message INTEGER NOT NULL DEFAULT 1 CHECK (stop_follow_up_on_manual_message IN (0,1)),
       follow_up_interval_minutes INTEGER NOT NULL DEFAULT 10 CHECK (follow_up_interval_minutes BETWEEN 2 AND 43200),
+      follow_up_max_silent_count INTEGER NOT NULL DEFAULT 3 CHECK (follow_up_max_silent_count BETWEEN 1 AND 20),
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -652,6 +660,30 @@ export const SCHEMAS: Record<string, string> = {
   ravenCatAISchedules: RAVEN_CAT_AI_SCHEDULES_SCHEMA,
   ravenCatAIScheduleContext: RAVEN_CAT_AI_SCHEDULE_CONTEXT_SCHEMA,
   ravenCatAIScheduleWait: RAVEN_CAT_AI_SCHEDULE_WAIT_SCHEMA,
+  ravenCatLonging: `
+    CREATE TABLE IF NOT EXISTS raven_cat_longing_settings (
+      id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0,
+      natural_minutes INTEGER NOT NULL DEFAULT 1440 CHECK(natural_minutes BETWEEN 5 AND 1440)
+    );
+    INSERT OR IGNORE INTO raven_cat_longing_settings(id,enabled) VALUES(1,0);
+    CREATE TABLE IF NOT EXISTS raven_cat_longing_profiles (
+      ai_id TEXT PRIMARY KEY REFERENCES ai_assistants(id) ON DELETE CASCADE,
+      start_ms INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0, preferences TEXT NOT NULL,
+      moment_seq INTEGER NOT NULL DEFAULT 0, mail_id INTEGER NOT NULL DEFAULT 0,
+      last_action_at INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS raven_cat_longing_contacts (
+      session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, contact_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS raven_cat_longing_runs (
+      run_id TEXT PRIMARY KEY, ai_id TEXT NOT NULL REFERENCES ai_assistants(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, status TEXT NOT NULL,
+      summary TEXT NOT NULL, reply_revision INTEGER NOT NULL,
+      follow_up_stopped INTEGER NOT NULL DEFAULT 0 CHECK (follow_up_stopped IN (0,1))
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_longing_active ON raven_cat_longing_runs(ai_id) WHERE ended_at IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_longing_recent ON raven_cat_longing_runs(ai_id, started_at DESC, run_id DESC);
+  `,
 
   ravenCatFloatingInteractionSettings: RAVEN_CAT_FLOATING_INTERACTION_SETTINGS_SCHEMA,
 
@@ -741,9 +773,23 @@ export const INDEXES: Record<string, string> = {
   idxMessagesSessionIdId: `CREATE INDEX IF NOT EXISTS idx_messages_session_id_id ON messages(session_id, id DESC);`,
   idxMessagesSessionClientMessage: `CREATE INDEX IF NOT EXISTS idx_messages_session_client_message ON messages(session_id, client_message_id);`,
   idxMessagesSessionLogicalMessage: `CREATE INDEX IF NOT EXISTS idx_messages_session_logical_message ON messages(session_id, logical_message_id);`,
-  idxMessagesUnreadLookup: `CREATE INDEX IF NOT EXISTS idx_messages_unread_lookup ON messages(session_id, sender_type, is_me, is_read);`,
+  // 仅索引未读 assistant 消息，避免 COALESCE(is_read, 0) = 0 导致单聊/群聊未读与批量刷新全扫历史消息。
+  idxMessagesUnreadAssistant: `CREATE INDEX IF NOT EXISTS idx_messages_unread_assistant
+    ON messages(session_id, id)
+    WHERE is_me = 0 AND sender_type = 'assistant' AND COALESCE(is_read, 0) = 0;`,
+  // 仅索引未持久化且未读的已交付 assistant 展示项，排除永久 is_read=0 的 reasoning/tool 历史行；
+  // 放在 INDEXES 而非 SCHEMAS，确保 <148 老库先执行 migrateChatTurnDisplayReadState 补齐 is_read 列后再建索引。
+  idxChatTurnDisplayUnpersistedUnread: `CREATE INDEX IF NOT EXISTS idx_chat_turn_display_unpersisted_unread
+    ON chat_turn_display_items(run_id)
+    WHERE message_id IS NULL
+      AND is_read = 0
+      AND json_extract(shown_json, '$.kind') = 'assistant';`,
   idxMessagesLogicalSegment: `CREATE INDEX IF NOT EXISTS idx_messages_logical_segment ON messages(logical_message_id, segment_index);`,
   // 同一 run 的重复提交或条目重放由部分唯一索引给出 constraint 证据（方案 16.6）
+  // 仅索引确有静默理由的消息。旧记录只带 replyRunId，不能让每次后台收口都扫描全部聊天。
+  idxMessagesSilentRun: `CREATE INDEX IF NOT EXISTS idx_messages_silent_run
+    ON messages(COALESCE(NULLIF(turn_run_id, ''), json_extract(metadata_json, '$.replyRunId')), id DESC)
+    WHERE json_valid(metadata_json) AND json_type(metadata_json, '$.privateDeclineReason') = 'text';`,
   idxMessagesTurnItem: `CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_turn_item ON messages(turn_run_id, turn_item_index) WHERE turn_run_id IS NOT NULL;`,
 
   // Conversation turn 协调索引：恢复扫描、会话历史、每会话最多一个 active run

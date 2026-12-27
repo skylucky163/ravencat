@@ -8,6 +8,7 @@ import { reportModelServiceFailure } from './ModelServiceErrors';
 export type { CreateModelServiceGroupInput, ModelServiceConfig, ModelServiceConnection, ModelServiceGroup, ModelServiceKeyInput } from './domain/ModelService';
 export { getModelServiceConnection } from './domain/ModelService';
 export const getModelServiceConfig = repository.getModelService;
+export const getServiceThinkingPolicy = repository.getServiceThinkingPolicy;
 export const listModelServiceGroupConfigs = repository.listModelServiceGroups;
 export const getModelServiceGroupConfig = repository.getModelServiceGroup;
 export const getAutoSaveServiceConfigs = repository.getAutoSaveModelServices;

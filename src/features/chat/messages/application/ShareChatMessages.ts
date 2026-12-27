@@ -10,8 +10,9 @@ import { getChatMessageRuntimeDependencies } from './ChatMessageRuntime';
 import { sendUserMessage, type AIAssistantConfig } from './SendUserMessage';
 import { canSelectChatMessage, getChatSelectionKey, MAX_CHAT_SELECTION_UNITS } from '../domain/ChatMessageSelection';
 import { sortChatTimelineMessages } from '../domain/ChatTimelineOrdering';
-import { buildGroupMentionModelText, buildReplyQuoteModelText, getMessageAttachments, getMessageSharedRecord, getMessageSharedMoment, getMessageSticker, getMessageVoice, isToolStatusMessageMetadata, parseMessageMetadata } from '../domain/chatMessageMetadata';
+import { buildGroupMentionModelText, buildReplyQuoteModelText, getMessageAttachments, getMessageSharedRecord, getMessageSharedMoment, getMessageSticker, getMessageVoice, parseMessageMetadata } from '../domain/chatMessageMetadata';
 import type { SharedChatRecord, SharedChatRecordEntry } from '../domain/SharedChatRecord';
+import { withoutAttachmentParsedText } from '../domain/ChatAttachment';
 import type { ChatMessage } from '../domain/ChatMessage';
 import { sharedContentInput, type SharedContent } from '../domain/SharedContent';
 
@@ -51,16 +52,19 @@ export async function createChatShareSnapshot(source: { sessionId: string; name:
       return { messages: sortChatTimelineMessages([...rows.values()]), count: keys.size };
     },
   );
+  const stripEntries = (list: readonly SharedChatRecordEntry[]): SharedChatRecordEntry[] =>
+    list.map((entry) => ({ ...entry, attachments: entry.attachments.map(withoutAttachmentParsedText) }));
   const entries: SharedChatRecordEntry[] = [];
   for (const message of messages) {
-    if (message.status !== 'sent' || message.deliveryStatus === 'cancelled' || message.senderType === 'reasoning') continue;
+    // 整轮选择包含过程记录，分享只取可独立选择的用户和 AI 消息。
+    if (!canSelectChatMessage(message)) continue;
     const metadata = parseMessageMetadata(message);
     const shared = getMessageSharedRecord(message);
     if (shared) {
       // 再次分享保留原作者，避免把整份历史误标为转发者本人说的话。
       if (message.text.trim()) entries.push({ author: { kind: 'user', name: metadata?.groupChat?.actorName ?? user.name, agentId: null }, createdAt: message.createdAt, kind: 'speech', text: message.text,
         modelText: buildGroupMentionModelText(message.text, message, publicMembers), attachments: [], sticker: null });
-      entries.push(...shared.entries);
+      entries.push(...stripEntries(shared.entries.filter((entry) => entry.kind === 'speech')));
       continue;
     }
     const raw = metadata as (typeof metadata & { actorAgentId?: string; actorName?: string }) | null;
@@ -68,19 +72,16 @@ export async function createChatShareSnapshot(source: { sessionId: string; name:
     const author = message.senderType === 'user'
       ? { kind: 'user' as const, name: metadata?.groupChat?.actorName ?? user.name, agentId: null }
       : { kind: 'assistant' as const, name: raw?.actorName ?? (agentId ? directory.get(agentId)?.name : undefined) ?? 'AI', agentId };
-    const isTool = metadata?.type === 'toolStatus' || message.senderType === 'tool';
-    const toolStatus = isToolStatusMessageMetadata(metadata) ? metadata : null;
-    // 只转发可见工具状态，不泄露原始工具参数、返回值与私有思考。
-    if (isTool && !toolStatus) continue;
-    const text = isTool ? toolStatus!.displayText : `${message.replyToText ? `[引用：${message.replyToText}]\n` : ''}${getMessageVoice(message) ? '[语音转写]\n' : ''}${message.text}`;
-    const modelText = isTool ? toolStatus!.displayText : [
+    const voicePrefix = getMessageVoice(message) ? '[语音转写]\n' : '';
+    const text = `${message.replyToText ? `[引用：${message.replyToText}]\n` : ''}${voicePrefix}${message.text}`;
+    const modelText = [
       buildReplyQuoteModelText(message),
-      `${getMessageVoice(message) ? '[语音转写]\n' : ''}${buildGroupMentionModelText(message.text, message, publicMembers)}`,
+      `${voicePrefix}${buildGroupMentionModelText(message.text, message, publicMembers)}`,
     ].filter(Boolean).join('\n');
-    const attachments = getMessageAttachments(message);
+    const attachments = getMessageAttachments(message).map(withoutAttachmentParsedText);
     const sticker = getMessageSticker(message);
     const moment = getMessageSharedMoment(message);
-    if (text.trim() || attachments.length || sticker || moment) entries.push({ author, createdAt: message.createdAt, kind: isTool ? 'tool_status' : 'speech', text, modelText, attachments, sticker, ...(moment ? { moment } : {}) });
+    if (text.trim() || attachments.length || sticker || moment) entries.push({ author, createdAt: message.createdAt, kind: 'speech', text, modelText, attachments, sticker, ...(moment ? { moment } : {}) });
   }
   if (!entries.length) throw new Error('所选消息没有可分享的正文');
   // 与来源对象脱离；预览与发送消费同一份快照。

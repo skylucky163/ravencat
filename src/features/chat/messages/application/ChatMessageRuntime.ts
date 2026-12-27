@@ -66,8 +66,15 @@ export interface ChatAttachmentMediaAssetPort {
   ): Promise<T>;
 }
 
+/** 关联业务在事务内只写事实，需同步外部投影时返回提交后动作。 */
+export type AfterInputCommit = (() => Promise<void>) | undefined;
+
 export interface ChatMessageRuntimeDependencies {
-  userReplyRequest: { onRequested(sessionId: string): Promise<boolean> };
+  requestBlockReaction(assistantId: string, messageId: number): Promise<boolean>;
+  userReplyRequest: {
+    onPendingInputInTransaction?: (transaction: DatabaseTransactionExecutor, sessionId: string, inputAt: string, requestedAt: string) => Promise<AfterInputCommit>;
+    onRequested(sessionId: string): Promise<boolean>;
+  };
   messages: IMessageRepository;
   openDeepSeekArchive(link: string, signal: AbortSignal): Promise<DeepSeekExportArchive>;
   callTranscriptSearch: CallTranscriptSearch;
@@ -84,10 +91,13 @@ export interface ChatMessageRuntimeDependencies {
   };
   /** M3a legacy Chat attachment migration 的 Media/Host 窄端口。 */
   legacyChatAttachments?: ChatAttachmentMediaAssetPort;
+  onPrivateReplyInTransaction?: (transaction: DatabaseTransactionExecutor, sessionId: string, at: string) => Promise<void>;
   /** canonical 用户消息 commit 后通知 Host 启动受控执行宿主。 */
   canonicalUserMessage?: {
     /** 仅真实聊天内容；Host 在同一 T1 内提交关联业务的回复事实，只允许 SQL。 */
-    onSubstantiveInputInTransaction?: (transaction: DatabaseTransactionExecutor, sessionId: string, occurredAt: string) => Promise<void>;
+    onSubstantiveInputInTransaction?: (transaction: DatabaseTransactionExecutor, sessionId: string, occurredAt: string, requestReply: boolean) => Promise<AfterInputCommit>;
+    /** 自主回合在 T3 发出私聊并确认本次真实输入，静默时保留输入。 */
+    onPendingInputConsumedInTransaction?: (transaction: DatabaseTransactionExecutor, sessionId: string, inputAt: string, repliedAt: string) => Promise<AfterInputCommit>;
     onCommitted: (payload: CanonicalUserMessageCommittedPayload) => void | Promise<void>;
   };
   /** 页面只提交重写意图，宿主负责启动并持续等待完整执行。 */

@@ -1,4 +1,4 @@
-/** 主页和对话设置共用此上下文页，目标来自稳定助手 ID。 */
+/** 单聊上下文设置页，目标来自稳定助手 ID。 */
 import React from 'react';
 import AssistantConversationPage from './AssistantConversationPage';
 import ContextSettings from './ContextSettings';

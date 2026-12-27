@@ -44,10 +44,13 @@ const chatStub = `import { isChatReplyRunCancellationError } from '${chatReplyAb
 const conversationTurnRepository = null;
 const executeUserReplyTurn = null;
 const sessionRepository = null;
+const buildAssistantReplyModelConfig = (assistant) => assistant;
 const emitChatMessagesReloadRequested = () => {};
 const emitChatTurnExecutionChanged = () => {};
 const interruptChatRunPresentation = async () => {};
-const emitChatRegenerationChanged = () => {};
+const emitChatRegenerationChanged = (sessionId, error) => {
+  globalThis.__testRegenerationEvents?.push({ sessionId, error });
+};
 const emitChatTypingStatusChanged = () => {};`;
 
 const coordinatorSource = read('src/host/runtime/ConversationTurnCoordinator.ts');
@@ -135,8 +138,21 @@ function createFakes() {
       calls.takeOverOrphan.push(run);
       return run;
     },
-    revoke: async (run, status, reason) => {
-      calls.revoke.push({ runId: run.runId, status, reason });
+    revoke: async (run, status, reason, options) => {
+      calls.revoke.push({
+        runId: run.runId,
+        status,
+        reason,
+        ...(options !== undefined ? { options } : {}),
+      });
+      if (options?.timeoutError) {
+        return {
+          id: 900 + calls.revoke.length,
+          sessionId: run.sessionId,
+          text: `${options.timeoutError.displayName || ''} 回复失败：本轮回复等待超时，已自动中止`.trim(),
+        };
+      }
+      return null;
     },
     findTerminalRunCovering: async () => null,
     getSessionTurnSnapshot: async () => null,
@@ -442,19 +458,74 @@ for (const phase of ['claim', 'configuration']) {
 {
   const fakes = createFakes();
   const controller = new AbortController();
+  const failedCallbacks = [];
   const coordinator = createConversationTurnCoordinator({ turns: fakes.turns, executeTurn: fakes.executeTurn, resolveAIConfig: async () => aiConfig });
-  const running = coordinator.executeTurnFromHost('host-timeout', { signal: controller.signal, executionDeadlineAt: Date.now() + 60_000 });
+  const running = coordinator.executeTurnFromHost('host-timeout', {
+    signal: controller.signal,
+    executionDeadlineAt: Date.now() + 60_000,
+    replyCallbacks: { onReplyFailed: (payload) => failedCallbacks.push(payload) },
+  });
   await flush();
   const execution = fakes.executions.get(fakes.calls.claimIfIdle[0].runId);
-  controller.abort('execution_host_timeout');
+  controller.abort('execution_deadline');
   assert.equal(execution.signal.aborted, true);
   // 模型／工具即使暂时不响应 abort，宿主也须先完成 T4，不能一直挂 active owner。
   await running;
   assert.equal(fakes.calls.revoke.at(-1).status, 'failed');
-  assert.equal(fakes.calls.revoke.at(-1).reason, 'execution_host_timeout');
+  assert.equal(fakes.calls.revoke.at(-1).reason, 'execution_deadline');
+  assert.deepEqual(fakes.calls.revoke.at(-1).options, {
+    timeoutError: { agentId: aiConfig.agentId, displayName: aiConfig.name, correlationId: fakes.calls.claimIfIdle[0].runId },
+  }, '宿主总超时必须向 T4 传递 timeoutError 以同事务落错误气泡');
+  assert.equal(failedCallbacks.length, 1, '超时错误气泡落库后应通知 onReplyFailed');
+  assert.match(failedCallbacks[0].error, /超时/);
   assert.equal(coordinator.hasActiveHandle('host-timeout'), false);
   execution.gate.reject(new (await import(chatReplyAbortModuleUrl)).ChatReplyRunCancelledError());
   await flush();
+}
+
+{
+  // 非超时的宿主销毁不应伪造超时错误气泡。
+  const fakes = createFakes();
+  const controller = new AbortController();
+  const coordinator = createConversationTurnCoordinator({ turns: fakes.turns, executeTurn: fakes.executeTurn, resolveAIConfig: async () => aiConfig });
+  const running = coordinator.executeTurnFromHost('host-destroyed', { signal: controller.signal, executionDeadlineAt: Date.now() + 60_000 });
+  await flush();
+  controller.abort('execution_host_destroyed');
+  await running;
+  assert.equal(fakes.calls.revoke.at(-1).status, 'failed');
+  assert.equal(fakes.calls.revoke.at(-1).reason, 'execution_host_destroyed');
+  assert.equal(fakes.calls.revoke.at(-1).options, undefined, '非超时宿主停止不得写入超时错误气泡');
+}
+
+{
+  // 重写超时通过 regeneration 事件上报错误，不向聊天时间线写错误气泡。
+  globalThis.__testRegenerationEvents = [];
+  const fakes = createFakes();
+  fakes.turns.claimIfIdle = async (sessionId) => {
+    const run = {
+      runId: 'run-regen-timeout',
+      sessionId,
+      kind: 'regenerate',
+      replyCursorAtClaim: 10,
+      inputHighWatermark: 10,
+      revisionAtClaim: 2,
+      status: 'active',
+      terminalReason: null,
+      createdAt: '2026-08-01T00:00:00.000Z',
+      terminalAt: null,
+    };
+    fakes.calls.claimIfIdle.push(run);
+    return run;
+  };
+  const controller = new AbortController();
+  const coordinator = createConversationTurnCoordinator({ turns: fakes.turns, executeTurn: fakes.executeTurn, resolveAIConfig: async () => aiConfig });
+  const running = coordinator.executeTurnFromHost('regen-timeout', { signal: controller.signal, executionDeadlineAt: Date.now() + 60_000 });
+  await flush();
+  controller.abort('execution_deadline');
+  await running;
+  assert.equal(fakes.calls.revoke.at(-1).options, undefined, '重写超时不得写入聊天错误气泡');
+  assert.match(globalThis.__testRegenerationEvents.at(-1)?.error ?? '', /超时/, '重写超时必须通过重写状态事件上报原因');
+  delete globalThis.__testRegenerationEvents;
 }
 
 {

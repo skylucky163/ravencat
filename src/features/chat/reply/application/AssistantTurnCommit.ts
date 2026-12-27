@@ -26,15 +26,17 @@ import type {
   AIResponse,
 } from './ChatReplyTypes';
 
+export type FreezeVisibleText = () => { items: ConversationTurnCommitItem[]; resume: () => void };
+
 export interface AssistantTurnCommitPort {
   /** 为持久展示绑定本次交付上下文；媒体部分输出与 T3 共享该提交 owner。 */
   configureSegmentDelivery?: (params: Pick<PersistCompletedAssistantReplyParams, 'aiConfig' | 'runtimeContext' | 'callbacks'>) => void;
   /** canonical 展示快照接缝；旁路提交不拥有 ConversationTurn 展示记录。 */
   timelineSink?: import('../agent/ChatAgentTimeline').AgentTimelineTransientSink;
+  /** 群任务在用户打断时读取已经投影的正文，与撤销发言资格同事务封存。 */
+  bindVisibleText?: (freeze: FreezeVisibleText) => void;
   recordToolExecutionStarted?: () => Promise<void>;
   observeRunEvent?: (event: import('@platform/agentRuntime').AgentRunEvent) => void;
-  /** 只有 canonical 用户回合持有跨轮拆包状态；旁路运行只在当前 run 展开。 */
-  readOpenToolPackageIds?: () => Promise<string[]>;
   persistCompletedAssistantReply(
     params: PersistCompletedAssistantReplyParams
   ): Promise<void>;
@@ -141,6 +143,7 @@ export function buildAssistantTurnItems(
         text: reasoningText,
         isMe: false,
         senderType: 'reasoning',
+        modelReplayJson: !normalizedText && !response.isToolCall ? response.modelReplayJson : undefined,
         agentId: aiConfig?.agentId || null,
         apiMessageId: null,
         time: timeStr,
@@ -176,6 +179,7 @@ export function buildAssistantTurnItems(
         text: segmentText,
         isMe: false,
         senderType: 'assistant',
+        modelReplayJson: isFinalSegment ? response.modelReplayJson : undefined,
         agentId: aiConfig?.agentId || null,
         apiMessageId: response.messageId || null,
         time: timeStr,

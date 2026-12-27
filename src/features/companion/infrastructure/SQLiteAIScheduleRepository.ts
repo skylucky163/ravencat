@@ -20,14 +20,23 @@ import type {
   UpdateAIScheduleInput,
   RemoveAIScheduleCalendarInput,
   RemoveAIScheduleCalendarOutcome,
+  StopFollowUpOutcome,
 } from '../domain/AIScheduleRepository';
-import { COMPANION_STATE_ID, type CompanionStateRow } from '../domain/CompanionState';
 import type { AIScheduleContextItem, AIScheduleDispatchInput } from '../domain/AIScheduleContext';
 import { insertSchedule, advanceRecurrence, claimScheduleWait, finishScheduleWait, rememberUnansweredMessages,
-  acknowledgeScheduleReplyInTransaction } from './AIScheduleTimingPersistence';
+  acknowledgeScheduleReplyInTransaction, isOrdinaryScheduleEnabled, readFollowUpAvailability, readScheduleAvailability } from './AIScheduleTimingPersistence';
+import { recordLongingContact } from './LongingContactPersistence';
 export { acknowledgeScheduleReplyInTransaction } from './AIScheduleTimingPersistence';
 
 export class SQLiteAIScheduleRepository implements AIScheduleRepository {
+  getAvailability() {
+    return readScheduleAvailability(this.openExecutor('availability'));
+  }
+
+  isFollowUpAvailable(ownerAIId?: string) {
+    return readFollowUpAvailability(this.openExecutor('follow-up-availability'), ownerAIId);
+  }
+
   async removeCalendarLinks(input: RemoveAIScheduleCalendarInput): Promise<RemoveAIScheduleCalendarOutcome> {
     return this.openExecutor('remove-calendar-links').withExclusiveTransactionAsync(async tx => {
       let selection = 'owner_ai_id=?';
@@ -63,31 +72,81 @@ export class SQLiteAIScheduleRepository implements AIScheduleRepository {
     return rows.map(row => ({ scheduleId: row.schedule_id, summary: row.summary, firstVisibleAt: row.first_visible_at }));
   }
 
-  async setNextFollowUpInterval(input: { scheduleId: string; ownerAIId: string; runId: string; minutes: number }): Promise<AIScheduleCommandOutcome<'updated'>> {
-    return this.openExecutor('follow-up-interval').withExclusiveTransactionAsync(async tx => {
-      const authority = await this.validateCompanionAuthority(tx, input.ownerAIId);
-      if (authority) return { status: authority };
-      const schedule = await this.getByScheduleIdWithExecutor(tx, input.scheduleId);
-      if (!schedule) return { status: 'not_found' };
-      if (schedule.ownerAIId !== input.ownerAIId) return { status: 'not_owner' };
-      if (schedule.status !== 'claimed') return { status: 'not_claimed' };
-      if (schedule.claimedByRunId !== input.runId) return { status: 'run_mismatch' };
-      await tx.runAsync('UPDATE raven_cat_ai_schedules SET next_follow_up_minutes=? WHERE schedule_id=?', [input.minutes, input.scheduleId]);
-      return { status: 'updated', schedule: { ...schedule, nextFollowUpMinutes: input.minutes } };
+  /** 统一结束日程或思念发起的当前未回复跟进，并防止本轮结束后再次安排续轮。 */
+  async stopFollowUpForRun(input: {
+    ownerAIId: string;
+    conversationId: string;
+    runId: string;
+    canCommit: (tx: DatabaseTransactionExecutor) => Promise<boolean>;
+  }): Promise<StopFollowUpOutcome> {
+    return this.openExecutor('stop-follow-up').withExclusiveTransactionAsync(async tx => {
+      if (!await this.hasActiveOwner(tx, input.ownerAIId)) return { status: 'not_owner' };
+      if (!(await readScheduleAvailability(tx)).unanswered) return { status: 'follow_up_disabled' };
+      if (!await input.canCommit(tx)) return { status: 'run_inactive' };
+
+      const claimedSchedule = await tx.getFirstAsync<{
+        trigger_kind: AISchedule['triggerKind'];
+        reply_revision: number | null;
+      }>(
+        `SELECT trigger_kind, reply_revision FROM raven_cat_ai_schedules
+         WHERE claimed_by_run_id=? AND owner_ai_id=? AND conversation_id=? AND status='claimed'`,
+        [input.runId, input.ownerAIId, input.conversationId],
+      );
+      if (!claimedSchedule) {
+        // 思念首轮可能与已有续轮共存。只声明本轮不创建续轮，已有等待仍由原来的回合拥有。
+        const run = await tx.getFirstAsync<{ follow_up_stopped: number }>(
+          `SELECT follow_up_stopped FROM raven_cat_longing_runs
+           WHERE run_id=? AND ai_id=? AND session_id=? AND ended_at IS NULL`,
+          [input.runId, input.ownerAIId, input.conversationId],
+        );
+        if (!run) return { status: 'run_inactive' };
+        if (run.follow_up_stopped) return { status: 'already_stopped' };
+        await tx.runAsync('UPDATE raven_cat_longing_runs SET follow_up_stopped=1 WHERE run_id=?', [input.runId]);
+        return { status: 'stopped', followUpEnded: false };
+      }
+
+      const wait = await tx.getFirstAsync<{ revision: number; active_run_id: string | null }>(
+        'SELECT revision, active_run_id FROM raven_cat_ai_schedule_wait WHERE conversation_id=?',
+        [input.conversationId],
+      );
+      if (wait?.revision !== claimedSchedule.reply_revision || wait.active_run_id !== input.runId) {
+        return { status: 'already_stopped' };
+      }
+      const hasUnanswered = Boolean(await tx.getFirstAsync(
+        'SELECT 1 FROM raven_cat_ai_schedule_unanswered WHERE conversation_id = ? LIMIT 1',
+        [input.conversationId],
+      ));
+      // 推进本次等待的代次，阻止当前日程收口重新创建续轮。
+      await tx.runAsync(
+        `UPDATE raven_cat_ai_schedule_wait SET revision=revision+1, active_run_id=NULL, silent_streak=0
+         WHERE conversation_id=?`,
+        [input.conversationId],
+      );
+      await tx.runAsync(
+        'DELETE FROM raven_cat_ai_schedule_unanswered WHERE conversation_id = ?',
+        [input.conversationId],
+      );
+      return {
+        status: 'stopped',
+        followUpEnded: claimedSchedule.trigger_kind === 'unanswered' || hasUnanswered,
+      };
     });
   }
   async prepareDispatch(input: AIScheduleDispatchInput): Promise<AISchedule | null> {
     return this.openExecutor('prepare-dispatch').withExclusiveTransactionAsync(async tx => {
-      if (await this.validateCompanionAuthority(tx, input.ownerAIId)) return null;
       const origin = await this.getByScheduleIdWithExecutor(tx, input.scheduleId);
       if (!origin || origin.ownerAIId !== input.ownerAIId || origin.status !== 'scheduled'
         || origin.remindAt !== input.expectedRemindAt || origin.updatedAt !== input.projectionToken
         || Date.parse(origin.remindAt) > Date.parse(input.occurredAt)) return null;
+      const availability = await readScheduleAvailability(tx);
+      if (!availability[origin.triggerKind] || !await this.hasActiveOwner(tx, input.ownerAIId)) return null;
       await this.expireInTransaction(tx, input.occurredAt, input.ownerAIId);
       if (Date.parse(input.occurredAt) - Date.parse(origin.remindAt) > AI_SCHEDULE_START_GRACE_MS) return null;
       const due = await tx.getAllAsync<AIScheduleRow>(`SELECT * FROM raven_cat_ai_schedules
         WHERE owner_ai_id = ? AND status = 'scheduled' AND julianday(remind_at) <= julianday(?)
-        ORDER BY (trigger_kind='scheduled') DESC, julianday(remind_at) DESC, updated_at DESC, schedule_id DESC`, [input.ownerAIId, input.occurredAt]);
+          AND CASE trigger_kind WHEN 'scheduled' THEN ? ELSE ? END
+        ORDER BY (trigger_kind='scheduled') DESC, longing_follow_up ASC, julianday(remind_at) DESC, updated_at DESC, schedule_id DESC`,
+      [input.ownerAIId, input.occurredAt, Number(availability.scheduled), Number(availability.unanswered)]);
       const latest = createAIScheduleFromRow(due[0])!;
       for (const old of due.slice(1)) await this.mergeInTransaction(tx, old.schedule_id, latest.scheduleId, input.occurredAt);
       return latest;
@@ -113,11 +172,14 @@ export class SQLiteAIScheduleRepository implements AIScheduleRepository {
     return rows.length;
   }
 
-  async mergeDueIntoChat(ownerAIId: string, occurredAt: string): Promise<boolean> {
+  async mergeDueIntoChat(ownerAIId: string, occurredAt: string, includeUnanswered = true): Promise<boolean> {
     return this.openExecutor('merge-chat').withExclusiveTransactionAsync(async tx => {
       const expired = await this.expireInTransaction(tx, occurredAt, ownerAIId);
+      const availability = await readScheduleAvailability(tx);
       const due = await tx.getAllAsync<{ schedule_id: string }>(`SELECT schedule_id FROM raven_cat_ai_schedules
-        WHERE owner_ai_id=? AND status='scheduled' AND julianday(remind_at)<=julianday(?)`, [ownerAIId, occurredAt]);
+        WHERE owner_ai_id=? AND status='scheduled' AND julianday(remind_at)<=julianday(?)
+          AND CASE trigger_kind WHEN 'scheduled' THEN ? ELSE ? END`,
+      [ownerAIId, occurredAt, Number(availability.scheduled), Number(includeUnanswered && availability.unanswered)]);
       for (const row of due) await this.mergeInTransaction(tx, row.schedule_id, null, occurredAt);
       return expired > 0 || due.length > 0;
     });
@@ -145,20 +207,29 @@ export class SQLiteAIScheduleRepository implements AIScheduleRepository {
       const rows = await tx.getAllAsync<AIScheduleRow>(`SELECT * FROM raven_cat_ai_schedules
         WHERE claimed_by_run_id=? AND status IN ('claimed','consumed')`, [runId]);
       for (const row of rows) {
+        if (firstVisibleAt && row.conversation_id) await recordLongingContact(tx, row.conversation_id, firstVisibleAt);
         if (firstVisibleAt && row.trigger_kind === 'scheduled' && row.conversation_id) {
           const wait = await tx.getFirstAsync<{ revision: number; follow_up_enabled: number }>(
             `SELECT w.revision,c.follow_up_enabled FROM raven_cat_ai_schedule_wait w
               JOIN raven_cat_contact_settings c ON c.id='default' WHERE w.conversation_id=?`, [row.conversation_id]);
           if (wait?.follow_up_enabled && wait.revision === row.reply_revision) {
             await rememberUnansweredMessages(tx, createAIScheduleFromRow(row)!, firstVisibleAt);
+            await tx.runAsync('UPDATE raven_cat_ai_schedule_wait SET silent_streak=0 WHERE conversation_id=?', [row.conversation_id]);
           }
         }
         await tx.runAsync(`UPDATE raven_cat_ai_schedules SET status='consumed', consumed_at=?,
           completion_disposition='interrupted', updated_at=? WHERE schedule_id=? AND status='claimed'`, [at, at, row.schedule_id]);
+        await this.releaseScheduleWait(tx, row.conversation_id, runId);
         await this.writeContext(tx, row.schedule_id, target === null ? 'merged_chat' : 'merged_schedule', target, at);
         await this.retargetContext(tx, row.schedule_id, target);
       }
     });
+  }
+
+  private async releaseScheduleWait(tx: DatabaseTransactionExecutor, conversationId: string | null, runId: string): Promise<void> {
+    // 交接可能晚于下一轮领取，只归还被打断的执行权，保留由回复偏好决定的等待代次。
+    await tx.runAsync(`UPDATE raven_cat_ai_schedule_wait SET active_run_id=NULL
+      WHERE conversation_id=? AND active_run_id=?`, [conversationId, runId]);
   }
 
   private async writeContext(tx: DatabaseTransactionExecutor, id: string, reason: string, target: string | null, at: string): Promise<void> {
@@ -225,12 +296,15 @@ export class SQLiteAIScheduleRepository implements AIScheduleRepository {
   }
 
   async list(input: ListAISchedulesInput): Promise<AIScheduleListPage> {
-    const conditions = [
-      'owner_ai_id = ?',
-      'remind_at >= ?',
-      'remind_at < ?',
-    ];
-    const params: (string | number)[] = [input.ownerAIId, input.from, input.to];
+    const conditions = ['owner_ai_id = ?'];
+    const params: (string | number)[] = [input.ownerAIId];
+    if ('futureAfter' in input) {
+      conditions.push('remind_at > ?');
+      params.push(input.futureAfter);
+    } else {
+      conditions.push('remind_at >= ?', 'remind_at < ?');
+      params.push(input.from, input.to);
+    }
     if (input.status) {
       conditions.push('status = ?');
       params.push(input.status);
@@ -275,6 +349,12 @@ export class SQLiteAIScheduleRepository implements AIScheduleRepository {
       const current = await this.getByScheduleIdWithExecutor(tx, input.scheduleId);
       const invalid = classifyMutableSchedule(current, input.ownerAIId, input.occurredAt);
       if (invalid) return { status: invalid };
+      // 续轮时间由用户的跟进间隔决定，只能结束本次跟进。
+      if (current!.triggerKind !== 'scheduled') return { status: 'not_scheduled' };
+      // 用户打开编辑页后，AI 可能改过同一条安排。不能用旧草稿覆盖新内容。
+      if (input.expectedUpdatedAt !== undefined && current!.updatedAt !== input.expectedUpdatedAt) {
+        return { status: 'stale_projection' };
+      }
       if (input.remindAt && Date.parse(input.remindAt) <= Date.parse(input.occurredAt)) {
         return { status: 'invalid_time' };
       }
@@ -358,11 +438,11 @@ export class SQLiteAIScheduleRepository implements AIScheduleRepository {
     conversationId: string;
   }): Promise<AIScheduleCommandOutcome<'claimed'>> {
     return this.openExecutor('claim').withExclusiveTransactionAsync(async (tx) => {
-      const authority = await this.validateCompanionAuthority(tx, input.ownerAIId);
-      if (authority) return { status: authority };
       const current = await this.getByScheduleIdWithExecutor(tx, input.scheduleId);
       if (!current) return { status: 'not_found' };
       if (current.ownerAIId !== input.ownerAIId) return { status: 'not_owner' };
+      const authority = await this.validateCompanionAuthority(tx, input.ownerAIId, current.triggerKind);
+      if (authority) return { status: authority };
       if (current.status === 'claimed') return { status: 'already_claimed' };
       if (current.status !== 'scheduled') return { status: 'not_scheduled' };
       if (current.remindAt !== input.expectedRemindAt) return { status: 'stale_projection' };
@@ -408,6 +488,8 @@ export class SQLiteAIScheduleRepository implements AIScheduleRepository {
     completionDisposition: AIScheduleCompletionDisposition;
     failureCode?: string;
     firstVisibleAt?: string | null;
+    hadAction?: boolean;
+    countsAsSilence?: boolean;
   }): Promise<AIScheduleCommandOutcome<'consumed'>> {
     return this.openExecutor('consume').withExclusiveTransactionAsync(async (tx) => {
       const current = await this.getByScheduleIdWithExecutor(tx, input.scheduleId);
@@ -436,11 +518,14 @@ export class SQLiteAIScheduleRepository implements AIScheduleRepository {
       if (result.changes !== 1) {
         throw new Error('AI Schedule consume 原子条件在 exclusive transaction 内失效');
       }
+      if (input.firstVisibleAt && current.conversationId) {
+        await recordLongingContact(tx, current.conversationId, input.firstVisibleAt);
+      }
       if (input.completionDisposition === 'agent_terminal') {
-        await finishScheduleWait(tx, current, input.consumedAt, input.firstVisibleAt ?? null);
-      } else if (current.conversationId) {
-        await tx.runAsync(`UPDATE raven_cat_ai_schedule_wait SET active_run_id=NULL
-          WHERE conversation_id=? AND active_run_id=?`, [current.conversationId,input.runId]);
+        await finishScheduleWait(tx, current, input.consumedAt, input.firstVisibleAt ?? null,
+          { hadAction: input.hadAction, countsAsSilence: input.countsAsSilence });
+      } else {
+        await this.releaseScheduleWait(tx, current.conversationId, input.runId);
       }
       const failure = input.failureCode ?? (input.completionDisposition === 'interrupted' ? 'interrupted' : null);
       if (failure) {
@@ -501,15 +586,20 @@ export class SQLiteAIScheduleRepository implements AIScheduleRepository {
     });
   }
 
-  /** 开关与 claim/create/update 共用数据库快照，关闭后的迟到回调不能取得执行权。 */
+  /** 开关、有效 owner 与 claim/create/update 共用数据库快照，迟到回调不能越过终态。 */
   private async validateCompanionAuthority(
-    tx: DatabaseTransactionExecutor, ownerAIId: string,
+    tx: DatabaseTransactionExecutor, ownerAIId: string, kind: AISchedule['triggerKind'] = 'scheduled',
   ): Promise<'companion_disabled' | 'not_owner' | null> {
-    const state = await tx.getFirstAsync<CompanionStateRow>(
-      'SELECT * FROM raven_cat_companion_state WHERE id = ?', [COMPANION_STATE_ID],
+    const enabled = kind === 'scheduled' ? await isOrdinaryScheduleEnabled(tx) : (await readScheduleAvailability(tx)).unanswered;
+    if (!enabled) return 'companion_disabled';
+    return await this.hasActiveOwner(tx, ownerAIId) ? null : 'not_owner';
+  }
+
+  private hasActiveOwner(tx: DatabaseTransactionExecutor, ownerAIId: string) {
+    return tx.getFirstAsync<{ id: string }>(
+      'SELECT id FROM ai_assistants WHERE id = ? AND deleted_at IS NULL',
+      [ownerAIId],
     );
-    if (!state || state.desired_enabled === 0) return 'companion_disabled';
-    return state.host_ai_id === ownerAIId ? null : 'not_owner';
   }
 
   private openExecutor(operation: string) {

@@ -24,6 +24,11 @@ export function listStickers(input: ListStickersInput = {}): Promise<Sticker[]> 
   return getStickersRuntimeDependencies().repository.listStickers(input);
 }
 
+/** 导出选择读取完整用户库（含未分组与所有标注状态），不受普通列表分页截断。 */
+export function listUserStickersForExport(): Promise<Sticker[]> {
+  return getStickersRuntimeDependencies().repository.listAllUserStickers();
+}
+
 /** 同素材在不同 AI 收藏中有不同 ID，用户是否已添加只按用户库的素材身份判断。 */
 export async function isStickerInUserLibrary(mediaAssetId: string): Promise<boolean> {
   return await getStickersRuntimeDependencies().repository.getStickerByMediaAssetId(mediaAssetId) !== null;

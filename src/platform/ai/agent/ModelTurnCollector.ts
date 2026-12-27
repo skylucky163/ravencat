@@ -72,11 +72,11 @@ export class ModelTurnCollector {
     }
   }
 
-  getResult(): ModelTurnResult {
+  getResult(rawAssistantMessage?: ModelTurnResult['rawAssistantMessage']): ModelTurnResult {
     if (!this.result) {
       throw new Error('Model turn has not completed');
     }
-    return this.result;
+    return rawAssistantMessage ? { ...this.result, rawAssistantMessage } : this.result;
   }
 
   getReasoningText(): string {

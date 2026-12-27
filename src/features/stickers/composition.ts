@@ -9,7 +9,7 @@ import {
   releaseMediaAssetCandidates,
   resolveMediaAsset,
 } from '@features/media';
-import { createAIClient } from '@platform/ai';
+import { createAIClient, getErrorDisplayInfo } from '@platform/ai';
 import { createRandomUUID } from '@platform/device';
 import { databaseCoordinator } from '@platform/persistence';
 import { configureStickersRuntime } from './application/StickerRuntime';
@@ -69,7 +69,7 @@ export function configureStickerRuntime(
         });
         const response = await client.embed([...texts], { signal });
         if (!response.success) {
-          throw new Error(response.error || '向量化模型请求失败');
+          throw new Error(getErrorDisplayInfo(response.error || '向量化模型请求失败').message);
         }
         return response.embeddings;
       },

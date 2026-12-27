@@ -12,15 +12,15 @@ interface RequestVideoCallArgs {
 
 export const definition = {
   name: 'requestVideoCall',
-  description: '主动向用户发起来电邀请，由用户接听或拒绝。',
+  description: '想听听对方的声音，或者想见见对方时，给对方打个电话。可以发起语音或视频通话，由对方决定是否接听。',
   parameters: {
     type: 'object' as const,
     properties: {
-      openingLine: { type: 'string' as const, description: '接听后说的第一句口语，也会显示在来电预览中。只写要说的话。' },
+      openingLine: { type: 'string' as const, description: '接通后说的第一句话，也会显示在来电预览里；只写要说的话' },
       expectedMode: {
         type: 'string' as const,
         enum: ['voice', 'video'],
-        description: '期望通话模式',
+        description: '想打语音还是视频',
       },
     },
     required: ['openingLine', 'expectedMode'],

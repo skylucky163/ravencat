@@ -89,6 +89,7 @@ const useMoments = load('src/features/moments/presentation/useMoments.ts', {
   '@features/assistants': { subscribeAssistantLifecycleChanged: () => () => {} },
   '@features/profile': { SELF_USER_PROFILE_ID: 'self' },
   '../presentationFacade': {
+    subscribeMomentChanges: () => () => {},
     getCurrentMomentUserProfile: async () => ({ id: 'self', name: '用户' }),
     listMomentRecords: (_profile, options) => { pageOptions.push(options); return pageRequest.promise; },
     createUserMomentLike: async momentId => { interactionCalls.push(momentId); },
@@ -157,7 +158,7 @@ const theme = {
   colors: {
     background: { app: '#fff', screen: '#fff' }, surface: { default: '#fff' },
     text: { secondary: '#666', tertiary: '#999' }, brand: { primary: '#123', onPrimary: '#fff' },
-    icon: { primary: '#123' },
+    icon: { primary: '#123' }, border: { light: '#eee' },
   },
   effects: { glass: { enabled: false } }, spacing: { sm: 4, lg: 16, xl: 24 },
   radius: { sm: 4 }, shadow: { md: {} },
@@ -368,5 +369,83 @@ for (const detail of [false, true]) {
     await act(async () => renderer.unmount());
   }
 }
+// 消息页加载后才消费，跳转原帖再返回仍持有同一份列表。
+const batch = deferred();
+const acknowledged = [];
+const selected = [];
+let loads = 0;
+const Inbox = load('src/features/moments/presentation/MomentInboxScreen.tsx', {
+  react: React, 'react-native': { ...nativeUI, Pressable: 'Pressable', FlatList: ({ data, renderItem }) =>
+    data.map(item => React.createElement(React.Fragment, { key: item.seq }, renderItem({ item }))) },
+  'react-native-safe-area-context': { SafeAreaView: 'SafeArea' },
+  'lucide-react-native': { Heart: 'Heart' },
+  '@shared/ui': { AIAvatar: 'Avatar', Button: 'Button', EmptyState: 'Empty', NavigationHeader: 'Header' },
+  '@shared/theme': { useTheme: () => ({ colors: { ...theme.colors, border: {}, feedback: {} } }) },
+  '../presentationFacade': {
+    loadUserInbox: () => { loads++; return batch.promise; },
+    consumeUserInbox: async sequences => { acknowledged.push(sequences); },
+  },
+  './momentItem/formatters': { formatTime: () => '刚刚' },
+}).default;
+const inboxScreen = () => React.createElement(Inbox, { onBack: noop, onOpen: (...args) => selected.push(args) });
+await act(async () => { renderer = create(inboxScreen()); });
+assert.deepEqual(acknowledged, []);
+await act(async () => batch.resolve([
+  { seq: 41, actor: { displayName: 'A' }, eventType: 'reply_to_your_comment', content: '回应正文', quote: '评论原文', momentId: 'p', commentId: 'c' },
+  { seq: 38, actor: { displayName: 'B' }, eventType: 'like_on_your_moment', quote: '', momentId: 'q', commentId: null },
+]));
+assert.deepEqual(acknowledged, [[41, 38]]);
+await act(async () => renderer.root.findAllByType('Pressable')[0].props.onPress());
+assert.deepEqual(selected, [['p', 'c']]);
+await act(async () => renderer.update(inboxScreen()));
+assert.equal(loads, 1);
+assert.equal(acknowledged.length, 1);
+for (const text of ['[图片]', '评论原文', '回应正文']) {
+  assert.ok(renderer.root.findAllByType('Text').some(node => node.props.children === text));
+}
+await act(async () => renderer.unmount());
+
+const MentionCandidateList = load('src/shared/ui/MentionCandidateList.tsx', {
+  react: React, 'react-native': { ...nativeUI, ScrollView: 'Scroll' },
+  './AIAvatar': 'Avatar', '@shared/theme': { useThemedStyles: makeStyles => makeStyles(theme) },
+}).default;
+const candidates = [
+  { agentId: 'a', displayName: '同名', avatar: null },
+  { agentId: 'b', displayName: '同名', avatar: null },
+  { agentId: 'c', displayName: 'Kimi', avatar: null },
+];
+const mentionModule = load('src/features/moments/presentation/MomentMentions.tsx', {
+  react: React, '@shared/ui': { MentionCandidateList },
+  '../presentationFacade': { listMentionCandidates: async () => candidates },
+});
+let selection;
+function MentionProbe({ audience }) {
+  const [text, setText] = React.useState('');
+  selection = mentionModule.useMomentMentions(text, setText);
+  return React.createElement(mentionModule.MomentMentions, { mentions: selection, audience });
+}
+const names = () => renderer.root.findAllByType('Text').map(node => node.children.join(''));
+await act(async () => { renderer = create(React.createElement(MentionProbe)); });
+await act(async () => selection.change('看看 @IM'));
+assert.deepEqual(names(), ['Kimi'], '按名称片段搜索，忽略大小写');
+await act(async () => renderer.update(React.createElement(MentionProbe, {
+  audience: { mode: 'selected', viewerAgentIds: ['a', 'b'] },
+})));
+assert.deepEqual(names(), ['没有可点名的 AI'], '切换可见范围后即时排除不可见成员');
+await act(async () => selection.change('看看 @'));
+assert.deepEqual(names(), ['同名', '同名']);
+await act(async () => renderer.root.findAllByType('Button')[1].props.onPress());
+assert.deepEqual(selection.ids, ['b']);
+await act(async () => selection.change('看看 @同名 @'));
+assert.deepEqual(names(), ['同名'], '排除已点名成员，仍可选择另一位同名成员');
+await act(async () => selection.change('看看 @同名 '));
+await act(async () => selection.change('过来看看 @同名 '));
+assert.deepEqual(selection.ids, ['b'], '编辑前文时保持点名对象');
+await act(async () => selection.change('过来看看 @同 '));
+assert.deepEqual(selection.ids, [], '删改点名文本会撤销点名');
+await act(async () => selection.change('过来看看 @同名 '));
+assert.deepEqual(selection.ids, [], '纯手打不根据名称猜测身份');
+await act(async () => renderer.unmount());
+
 globalThis.requestAnimationFrame = originalAnimationFrame;
 console.log('Moments 图片加载状态 / 首屏暂存态 / 保活封面复用与更新 / 帖子作者头像 / 用户与 AI 图片描述管理验证通过。');

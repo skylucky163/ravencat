@@ -1,7 +1,6 @@
 /** 验证真实诊断存储的留存、备份恢复与回滚、失败、凭据清洗及并发边界。 */
 import { repoRoot as root } from '../helpers/repo-root.mjs';
 import assert from 'node:assert/strict';
-import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
@@ -74,15 +73,6 @@ function storage() {
   };
 }
 
-function open(disk) {
-  const module = { exports: {} };
-  new Function('require', 'module', 'exports', compiled)((name) => {
-    assert.equal(name, 'expo-file-system/legacy');
-    return disk.api;
-  }, module, module.exports);
-  return module.exports.aiHttpDiagnostics;
-}
-
 function load(relative, mocks = {}) {
   const output = ts.transpileModule(fs.readFileSync(path.join(root, relative), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -93,6 +83,21 @@ function load(relative, mocks = {}) {
     return mocks[name];
   }, module, module.exports);
   return module.exports;
+}
+
+const summaryModule = load('src/platform/ai/HttpDiagnosticSummary.ts', {
+  './errorMapping': load('src/platform/ai/errorMapping.ts'),
+  './OpenAIMessageDecoder': load('src/platform/ai/OpenAIMessageDecoder.ts'),
+});
+
+function open(disk) {
+  const module = { exports: {} };
+  new Function('require', 'module', 'exports', compiled)((name) => {
+    if (name === 'expo-file-system/legacy') return disk.api;
+    if (name === './HttpDiagnosticSummary') return summaryModule;
+    throw new Error(`HTTP 诊断存储存在未预期依赖：${name}`);
+  }, module, module.exports);
+  return module.exports.aiHttpDiagnostics;
 }
 
 function exchange(id, patch = {}) {
@@ -289,8 +294,8 @@ for (const action of ['write', 'move']) {
   assert.deepEqual(await open(disk).getSnapshot(), { enabled: false, records: [], error: null });
 }
 
-// 清空、关闭、重置和备份恢复会废弃在途 token；恢复用传入状态替换原记录。
-for (const mutation of ['clear', 'disable', 'reset', 'restore']) {
+// 清空、关闭和重置会废弃在途 token；迟到的捕获不能跨过这些边界写回。
+for (const mutation of ['clear', 'disable', 'reset']) {
   const disk = storage();
   const store = open(disk);
   await store.setEnabled(true);
@@ -298,13 +303,11 @@ for (const mutation of ['clear', 'disable', 'reset', 'restore']) {
   const hold = disk.hold('write');
   const recording = store.record(exchange('writing'), undefined, token);
   await hold.entered;
-  const pending = mutation === 'clear' ? store.clear() : mutation === 'reset' ? store.reset()
-    : mutation === 'restore' ? store.restoreBackupState({ version: 1, enabled: true, records: [exchange('restored')] })
-      : store.setEnabled(false);
+  const pending = mutation === 'clear' ? store.clear() : mutation === 'reset' ? store.reset() : store.setEnabled(false);
   const late = store.record(exchange('late'), undefined, token);
   hold.release();
   await Promise.all([recording, pending, late]);
-  const retained = mutation === 'disable' ? ['writing'] : mutation === 'restore' ? ['restored'] : [];
+  const retained = mutation === 'disable' ? ['writing'] : [];
   assert.deepEqual((await store.getSnapshot()).records.map(record => record.id), retained);
   assert.deepEqual((await open(disk).getSnapshot()).records.map(record => record.id), retained);
   if (mutation !== 'clear') await store.setEnabled(true);
@@ -316,16 +319,94 @@ for (const mutation of ['clear', 'disable', 'reset', 'restore']) {
   assert.deepEqual((await store.getSnapshot()).records.map((record) => record.id), ['fresh', ...retained]);
 }
 
-// 真实备份来源网关往返完整诊断；关闭仍备份记录，旧包保持本机状态，提交失败走既有回滚。
+// summary（含 06D 预留可选字段）白名单持久化、字符串脱敏、深拷贝快照与重开恢复；旧无 summary 记录兼容。
 {
   const disk = storage();
   const store = open(disk);
+  await store.setEnabled(true);
+  const key = 'sk-summary-redact-key';
+  const summary = summaryModule.buildHttpDiagnosticSummary({
+    scope: 'chat', transport: 'complete',
+    requestBody: JSON.stringify({ model: 'm', messages: [], temperature: 0 }),
+    responseBody: JSON.stringify({ id: `msg-${key}`, choices: [{ finish_reason: `stop-${key}`, message: { content: '' } }] }),
+    status: 200, startedAt: '2026-12-24T01:00:00.000Z', completedAt: '2026-12-24T01:00:00.500Z', apiKey: key,
+  });
+  summary.providerErrorCode = `code-${key}`;
+  summary.correlation = { runId: `run-${key}`, stepIndex: 2, extra: key };
+  summary.protocolRejection = { reason: `reject-${key}` };
+  const dirty = { ...summary, headers: key, extraTop: key };
+  await store.record(exchange('with-summary', { summary: dirty }), key);
+  const snapshot = await store.getSnapshot();
+  const savedSummary = snapshot.records[0].summary;
+  assert.equal(summaryModule.isAIHttpDiagnosticSummary(savedSummary), true);
+  assert.equal(savedSummary.providerErrorCode, 'code-[REDACTED]');
+  assert.equal(savedSummary.response.providerMessageId, 'msg-[REDACTED]');
+  assert.equal(savedSummary.response.finishReason.value, 'stop-[REDACTED]');
+  assert.deepEqual(savedSummary.correlation, { runId: 'run-[REDACTED]', stepIndex: 2 });
+  assert.deepEqual(savedSummary.protocolRejection, { reason: 'reject-[REDACTED]' });
+  assert.deepEqual(savedSummary.request.temperature, { state: 'value', value: 0 });
+  assert.equal(Object.hasOwn(savedSummary, 'extraTop'), false);
+  assert.equal(Object.hasOwn(savedSummary, 'headers'), false);
+  assert.ok(!JSON.stringify(savedSummary).includes(key), 'summary 字符串字段必须脱敏 apiKey');
+  assert.ok([...disk.files.values()].every(text => !text.includes(key)), '落盘文件不含 apiKey');
+
+  // 快照深拷贝 summary：调用方改嵌套字段不污染存储内部状态。
+  snapshot.records[0].summary.response.providerMessageId = '外部篡改';
+  snapshot.records[0].summary.correlation.stepIndex = 99;
+  snapshot.records[0].summary.request.temperature.value = 777;
+  const again = await store.getSnapshot();
+  assert.equal(again.records[0].summary.response.providerMessageId, 'msg-[REDACTED]');
+  assert.equal(again.records[0].summary.correlation.stepIndex, 2);
+  assert.deepEqual(again.records[0].summary.request.temperature, { state: 'value', value: 0 });
+
+  const reopened = await open(disk).getSnapshot();
+  assert.deepEqual(reopened.records[0].summary, again.records[0].summary, '重开后 summary 不被白名单剥掉');
+
+  // 旧格式无 summary（含历史占位正文）无痛读取；额外字段仍清洗。
+  await store.record(exchange('legacy-placeholder', {
+    requestBody: '本轮含私有上下文，已省略原文。', responseBody: '本轮含私有上下文，已省略原文。',
+    headers: { Authorization: 'extra-secret' },
+  }), key);
+  const withLegacy = await open(disk).getSnapshot();
+  assert.equal(Object.hasOwn(withLegacy.records[0], 'summary'), false);
+  assert.equal(withLegacy.records[0].requestBody, '本轮含私有上下文，已省略原文。');
+  assert.equal(Object.hasOwn(withLegacy.records[0], 'headers'), false);
+
+  // 落盘文件携带畸形 summary 属于文件格式无效，按读取失败保护并允许清空恢复。
+  const file = `${disk.api.documentDirectory}ai-http-diagnostics/exchanges.json`;
+  disk.files.set(file, JSON.stringify({ version: 1, enabled: true, records: [
+    exchange('bad-summary', { summary: { summaryVersion: 1, scope: 'chat' } }),
+  ] }));
+  const badLoaded = await open(disk).getSnapshot();
+  assert.equal(badLoaded.enabled, false);
+  assert.match(badLoaded.error, /读取失败/);
+  assert.equal(summaryModule.isAIHttpDiagnosticSummary({ ...summary, correlation: { stepIndex: 0 } }), false);
+  assert.equal(summaryModule.isAIHttpDiagnosticSummary({ ...summary, scope: 'video' }), false);
+
+  // 非法 token 值退为 not_collected 后 summary 仍通过边界校验，落盘重开整份保留不被丢弃。
+  const tokenSummary = summaryModule.buildHttpDiagnosticSummary({
+    scope: 'chat', transport: 'complete', requestBody: '{"model":"m","messages":[]}',
+    responseBody: JSON.stringify({ id: 'msg-invalid-usage', usage: { prompt_tokens: -1, completion_tokens: 1.5, total_tokens: 9 },
+      choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] }),
+    status: 200, startedAt: '2026-12-24T02:00:00.000Z', completedAt: '2026-12-24T02:00:00.100Z',
+  });
+  assert.equal(summaryModule.isAIHttpDiagnosticSummary(tokenSummary), true);
+  await store.record(exchange('invalid-usage-summary', { summary: tokenSummary }));
+  const afterDiskReload = await open(disk).getSnapshot();
+  assert.deepEqual(afterDiskReload.records.find(record => record.id === 'invalid-usage-summary')?.summary, tokenSummary);
+}
+
+// App 备份与回滚快照均排除诊断；旧包带诊断字段（含畸形/超10条/未来版本）一律忽略且不改动本机状态与在途 generation。
+{
+  const disk = storage();
+  const store = open(disk);
+  const localMarker = 'SYNTH_DIAG_LOCAL_ONLY_9f3c';
   let coverFiles = [];
   let coversExist = true;
-  function gatewayFor(diagnostics) {
+  function gatewayFor() {
     const { ApplicationBackupSourceGateway } = load('src/features/backup/infrastructure/ApplicationBackupSourceGateway.ts', {
       '@platform/persistence': {},
-      '@platform/ai': { aiHttpDiagnostics: diagnostics },
+      // 故意不提供 @platform/ai mock：网关若再导入诊断单例，装载器会直接报未声明依赖。
       '@platform/device': { getPersistentMediaRootUri: () => 'file:///source/persistent-media/' },
       '@platform/device/DeviceMediaService': {
         PERSISTENT_IMAGE_CATEGORY: { chatCodeCover: 'chatCodeCover' }, getPersistentImageCategoryPrefix: () => 'covers/chat-code/',
@@ -347,25 +428,35 @@ for (const mutation of ['clear', 'disable', 'reset', 'restore']) {
     const credentials = { export: async () => [], validate: async () => {}, restore: async () => {} };
     return new ApplicationBackupSourceGateway({ readMediaInventory: async () => [], readChatCodeCoverFiles: async () => coverFiles.slice(), searchCredentials: credentials, mcpCredentials: credentials });
   }
-  const source = gatewayFor(store);
-  const empty = JSON.parse(await source.exportStableSettingsJson());
-  assert.deepEqual(empty.aiHttpDiagnostics, { version: 1, enabled: false, records: [] });
-  assert.equal(disk.files.size, 0, '未开启诊断的备份不创建诊断文件');
+
+  // 未开启诊断时导出备份也不触碰诊断存储、不创建目录文件。
+  const freshDisk = storage();
+  const freshGateway = gatewayFor();
+  assert.equal(freshDisk.files.size, 0);
+  await freshGateway.exportStableSettingsJson();
+
   await store.setEnabled(true);
   for (let id = 0; id < 9; id++) await store.record(exchange(id));
-  const fullBody = '完整提示词📦\r\n'.repeat(100_000);
-  await store.record(exchange('full', { transport: 'stream', requestBody: fullBody, responseBody: 'data: {"text":"回答"}\n\ndata: [DONE]\n' }));
-  await store.setEnabled(false);
-  const saved = await store.getSnapshot();
+  const summary = summaryModule.buildHttpDiagnosticSummary({
+    scope: 'chat', transport: 'complete', requestBody: '{"model":"m"}', responseBody: '{}', status: 200,
+    startedAt: '2026-12-24T01:00:00.000Z', completedAt: '2026-12-24T01:00:01.000Z',
+  });
+  await store.record(exchange('local-full', {
+    requestBody: `${localMarker}${'完整提示词📦'.repeat(50_000)}`, summary,
+  }));
+  const source = gatewayFor();
   const { stableSettingsJson } = await source.readNonDatabaseSources('file:///snapshot.db');
-  assert.ok(Buffer.byteLength(stableSettingsJson) > 1024 * 1024, '完整正文超过旧设置大小限制');
   const incoming = JSON.parse(stableSettingsJson);
-  const freshDisk = storage();
-  const restored = open(freshDisk);
-  const target = gatewayFor(restored);
+  assert.equal(Object.hasOwn(incoming, 'aiHttpDiagnostics'), false);
+  assert.ok(!stableSettingsJson.includes(localMarker), '对外稳定设置不含诊断独有标记');
+  const rollbackJson = await source.exportStableSettingsJson();
+  assert.equal(Object.hasOwn(JSON.parse(rollbackJson), 'aiHttpDiagnostics'), false);
+  assert.ok(!rollbackJson.includes(localMarker), '内部回滚设置快照同样不含诊断');
+
+  // 作品封面预检原有行为不受影响。
+  const target = gatewayFor();
   const validate = json => target.validateStableSettingsJson(json, 'file:///skins/', 'file:///media/', 'file:///snapshot.db');
   await validate(stableSettingsJson);
-  // 作品封面随媒体根归档：create 侧与 restore preflight 都必须拒绝引用缺失文件的备份。
   coverFiles = ['version-one_1.jpg'];
   await source.readNonDatabaseSources('file:///snapshot.db');
   coversExist = false;
@@ -375,73 +466,71 @@ for (const mutation of ['clear', 'disable', 'reset', 'restore']) {
   await assert.rejects(target.validateStableSettingsJson(stableSettingsJson, 'file:///skins/', 'file:///cover-missing/', 'file:///snapshot.db'),
     /作品封面缺失/, 'restore preflight 拒绝封面缺失的备份');
   coverFiles = [];
-  await target.restoreStableSettingsJson(stableSettingsJson);
-  assert.deepEqual(await restored.getSnapshot(), saved);
-  assert.deepEqual(await open(freshDisk).getSnapshot(), saved, '换机后冷启动保持开关、顺序和完整正文');
 
-  const detached = await restored.exportBackupState();
-  detached.records[0].requestBody = '外部改动';
-  detached.records.pop();
-  assert.deepEqual(await restored.getSnapshot(), saved, '导出不暴露可变内部状态');
-
-  const old = { ...incoming }; delete old.aiHttpDiagnostics;
-  await validate(JSON.stringify(old));
-  await target.restoreStableSettingsJson(JSON.stringify(old));
-  assert.deepEqual(await restored.getSnapshot(), saved, '旧备份不覆盖本机诊断');
-  for (const invalid of [null, {}, { ...incoming.aiHttpDiagnostics, version: 2 },
-    { ...incoming.aiHttpDiagnostics, enabled: 'true' },
-    { ...incoming.aiHttpDiagnostics, records: [{}] },
-    { ...incoming.aiHttpDiagnostics, records: Array(11).fill(exchange('extra')) }]) {
-    await assert.rejects(validate(JSON.stringify({ ...incoming, aiHttpDiagnostics: invalid })), /诊断文件格式无效/);
-    await assert.rejects(restored.restoreBackupState(invalid), /诊断文件格式无效/);
+  const legacyVariants = [
+    { version: 1, enabled: false, records: [exchange('from-old-package')] },
+    null,
+    'broken-string',
+    { version: 2, enabled: true, records: [] },
+    { version: 1, enabled: true, records: Array(11).fill(exchange('too-many')) },
+    { records: [{}], enabled: 'yes' },
+  ];
+  for (let index = 0; index < legacyVariants.length; index++) {
+    const json = JSON.stringify({ ...incoming, aiHttpDiagnostics: legacyVariants[index] });
+    await validate(json);
+    const before = await store.getSnapshot();
+    const inflightToken = await store.beginCapture();
+    assert.notEqual(inflightToken, null);
+    await target.restoreStableSettingsJson(json);
+    const after = await store.getSnapshot();
+    assert.equal(after.enabled, true, '恢复不覆盖本机诊断开关');
+    assert.deepEqual(after.records, before.records, '恢复不替换或清空本机诊断记录');
+    // 恢复前已发放的在途 token 继续有效，证明恢复没有 bump 诊断 generation。
+    await store.record(exchange(`inflight-after-${index}`), undefined, inflightToken);
+    assert.equal((await store.getSnapshot()).records[0].id, `inflight-after-${index}`);
   }
-  assert.deepEqual(await restored.getSnapshot(), saved, '预检无效输入不得改写现有记录');
 
-  const rollback = await target.exportStableSettingsJson();
+  // 完整恢复失败与内部回滚流程也不触碰本机诊断；回滚 JSON 同样无诊断字段。
+  const rollbackSnapshot = await target.exportStableSettingsJson();
   let action = { kind: 'apply_settings', stableSettingsJson: JSON.stringify({ ...incoming,
-    aiHttpDiagnostics: { version: 1, enabled: true, records: [exchange('incoming')] } }) };
+    aiHttpDiagnostics: { version: 1, enabled: true, records: [exchange('incoming-diag')] } }) };
+  const beforeRollbackFlow = await store.getSnapshot();
+  const tokenAcrossRestore = await store.beginCapture();
   const { runPendingBackupRestoreCompletion } = load('src/host/composition/runPendingBackupRestoreCompletion.ts');
   await assert.rejects(runPendingBackupRestoreCompletion({
     consumeRestoreFailure: async () => null, readPendingRestoreAction: async () => action,
     initializeDatabase: async () => {}, closeDatabaseForRollback: async () => {},
     restoreStableSettings: json => target.restoreStableSettingsJson(json),
     commitActivatedRestore: async () => {
-      assert.equal((await restored.getSnapshot()).records[0].id, 'incoming');
-      throw new Error('提交失败');
+      const mid = await store.getSnapshot();
+      assert.deepEqual(mid.records, beforeRollbackFlow.records, '应用 incoming 设置时本机诊断从未被替换');
+      assert.equal(mid.enabled, true);
+      throw new Error('模拟提交失败');
     },
-    rollbackActivatedRestore: async failureMessage => { action = { kind: 'restore_rollback_settings', stableSettingsJson: rollback, failureMessage }; },
+    rollbackActivatedRestore: async failureMessage => {
+      action = { kind: 'restore_rollback_settings', stableSettingsJson: rollbackSnapshot, failureMessage };
+    },
     completeRolledBackRestore: async () => {}, collectRestoreGarbage: async () => {},
-  }), /原数据已回滚.*提交失败/);
-  assert.deepEqual(await open(freshDisk).getSnapshot(), saved, '恢复提交失败后回滚完整诊断与关闭状态');
+  }), /原数据已回滚.*模拟提交失败/);
+  const afterRollbackFlow = await store.getSnapshot();
+  assert.deepEqual(afterRollbackFlow.records, beforeRollbackFlow.records, '回滚后不混入旧包诊断也不丢本机记录');
+  await store.record(exchange('inflight-after-rollback'), undefined, tokenAcrossRestore);
+  assert.equal((await store.getSnapshot()).records[0].id, 'inflight-after-rollback');
 
-  // 记录读取失败不得在备份中静默变成空数组。
-  const file = [...disk.files.keys()][0];
-  disk.files.set(file, '{broken');
-  await assert.rejects(gatewayFor(open(disk)).exportStableSettingsJson(), /读取失败/);
-}
-
-// 恢复边界清洗额外字段和 URL 凭据，原子写入失败保持原文件，允许重放回滚快照。
-for (const fault of ['write', 'move']) {
-  const disk = storage();
-  const store = open(disk);
-  await store.setEnabled(true);
-  await store.record(exchange('old'));
-  const rollback = await store.exportBackupState();
-  const state = { version: 1, enabled: false, records: [exchange('restored', {
-    url: 'https://user:password@example.com/chat?token=secret', headers: { Authorization: 'secret' },
-  })] };
-  disk.fail(fault, '恢复磁盘写入失败');
-  await assert.rejects(store.restoreBackupState(state), /恢复磁盘写入失败/);
-  assert.match((await store.getSnapshot()).error, /恢复失败/);
-  await assert.rejects(store.exportBackupState(), /恢复失败/, '存在存储错误时不能宣称完整备份');
-  assert.deepEqual(await open(disk).exportBackupState(), rollback);
-  await store.restoreBackupState(rollback);
-  assert.deepEqual(await store.exportBackupState(), rollback);
-  await store.restoreBackupState(state);
-  const record = (await open(disk).getSnapshot()).records[0];
-  assert.equal(record.url, 'https://example.com/chat?token=%5BREDACTED%5D');
-  assert.equal(Object.hasOwn(record, 'headers'), false);
-  assert.equal((await store.getSnapshot()).enabled, false);
+  // 本机诊断文件损坏/存储报错不再阻塞 App 备份导出与回滚设置快照。
+  const brokenDisk = storage();
+  const brokenOwner = open(brokenDisk);
+  await brokenOwner.setEnabled(true);
+  await brokenOwner.record(exchange('x'));
+  const brokenFile = [...brokenDisk.files.keys()][0];
+  brokenDisk.files.set(brokenFile, '{broken');
+  const brokenStore = open(brokenDisk);
+  assert.ok((await brokenStore.getSnapshot()).error, '损坏文件读取错误在诊断存储内暴露');
+  const brokenGateway = gatewayFor();
+  // 网关不消费诊断，因此即使传入的存储不可用也完全不影响导出。
+  const brokenExport = JSON.parse(await brokenGateway.exportStableSettingsJson());
+  assert.equal(Object.hasOwn(brokenExport, 'aiHttpDiagnostics'), false);
+  await brokenGateway.readNonDatabaseSources('file:///snapshot.db');
 }
 
 // 开始恢复时发生清空，不得给已经越过用户清空边界的请求发放旧 token。
@@ -532,4 +621,135 @@ for (const mode of ['corrupt', 'shape', 'read', 'unavailable']) {
   assert.equal([...disk.files.values()].some(value => value.includes(key)), false);
 }
 
-console.log('HTTP exchange diagnostics: 持久留存、十条淘汰、关闭保留、旧缓存迁移、全文备份恢复与回滚、旧包保留、凭据清洗、可选协议问题留存、存储失败和清空/关闭/重置/恢复竞态全部通过。');
+// 06D：correlation 构建校验、apiKey 脱敏与 catch 兜底同样携带关联键。
+{
+  const base = {
+    scope: 'chat', transport: 'complete', requestBody: '{"model":"m","messages":[]}',
+    responseBody: '{"choices":[{"finish_reason":"stop","message":{"content":"ok"}}]}',
+    status: 200, startedAt: '2026-12-25T01:00:00.000Z', completedAt: '2026-12-25T01:00:01.000Z',
+  };
+  const key = 'sk-correlation-key';
+  const redacted = summaryModule.buildHttpDiagnosticSummary({
+    ...base, apiKey: key, correlation: { runId: `run-${key}-a`, stepIndex: 3 },
+  });
+  assert.deepEqual(redacted.correlation, { runId: 'run-[REDACTED]-a', stepIndex: 3 });
+  assert.equal(summaryModule.isAIHttpDiagnosticSummary(redacted), true);
+  for (const invalid of [{ runId: '', stepIndex: 1 }, { runId: 'r', stepIndex: 0 }, { runId: 'r', stepIndex: 1.5 }]) {
+    assert.equal(Object.hasOwn(summaryModule.buildHttpDiagnosticSummary({ ...base, correlation: invalid }), 'correlation'), false);
+  }
+  assert.equal(Object.hasOwn(summaryModule.buildHttpDiagnosticSummary(base), 'correlation'), false);
+  const fallback = summaryModule.buildHttpDiagnosticSummary({
+    ...base, apiKey: key, correlation: { runId: `fb-${key}`, stepIndex: 4 },
+    get startedAt() { throw new Error('强制进入摘要兜底'); },
+  });
+  assert.equal(fallback.durationMs, 0);
+  assert.deepEqual(fallback.correlation, { runId: 'fb-[REDACTED]', stepIndex: 4 });
+  assert.equal(summaryModule.isAIHttpDiagnosticSummary(fallback), true);
+}
+
+function correlatedExchange(id, runId, stepIndex, extraSummary = {}) {
+  const summary = summaryModule.buildHttpDiagnosticSummary({
+    scope: 'chat', transport: 'complete', requestBody: '{"model":"m","messages":[]}',
+    responseBody: '{"choices":[{"finish_reason":"stop","message":{"content":"合成正文"}}]}',
+    status: 200, startedAt: '2026-12-25T01:00:00.000Z', completedAt: '2026-12-25T01:00:01.000Z',
+    correlation: runId === null ? undefined : { runId, stepIndex },
+  });
+  return exchange(id, { summary: { ...summary, ...extraSummary } });
+}
+
+// attachProtocolRejection：精确匹配、最新一条优先、持久重开、各种 no-op 边界与关闭后补齐。
+{
+  const disk = storage();
+  const store = open(disk);
+  // 诊断未开启：即使已有同名内存关联也不新建记录、不改开关。
+  await store.attachProtocolRejection({ runId: 'off-run', stepIndex: 1, reason: 'empty_final_turn' });
+  assert.deepEqual(await store.getSnapshot(), { enabled: false, records: [], error: null });
+  assert.equal(disk.files.size, 0);
+
+  await store.setEnabled(true);
+  await store.record(correlatedExchange('s1-a', 'run-A', 1));
+  await store.record(correlatedExchange('s2-a', 'run-A', 2));
+  await store.record(correlatedExchange('s1-b', 'run-B', 1));
+  // 同一 runId + stepIndex 再记录一条更新的交换，回填必须命中最新（最靠前）的一条。
+  await store.record(correlatedExchange('s2-a-new', 'run-A', 2));
+  await store.record(exchange('no-summary'));
+
+  await store.attachProtocolRejection({ runId: 'run-A', stepIndex: 2, reason: 'tool_call_with_no_exposed_tools' });
+  let snapshot = await store.getSnapshot();
+  const byId = Object.fromEntries(snapshot.records.map(record => [record.id, record]));
+  assert.deepEqual(byId['s2-a-new'].summary.protocolRejection, { reason: 'tool_call_with_no_exposed_tools' });
+  assert.equal(byId['s2-a'].summary.protocolRejection, undefined, '同 runId+stepIndex 旧记录不被误改');
+  assert.equal(byId['s1-a'].summary.protocolRejection, undefined, '同 runId 不同 stepIndex 不错配');
+  assert.equal(byId['s1-b'].summary.protocolRejection, undefined, '不同 runId 同 stepIndex 不错配');
+  assert.equal(byId['no-summary'].summary, undefined);
+  assert.equal(snapshot.records.length, 5, '回填绝不新增记录');
+  assert.equal(snapshot.error, null);
+  assert.deepEqual(await open(disk).getSnapshot(), snapshot, '回填后重开持久化可见');
+
+  // 无匹配 runId / stepIndex 直接 no-op，不写盘不通知变更。
+  await store.attachProtocolRejection({ runId: 'run-A', stepIndex: 99, reason: 'empty_final_turn' });
+  await store.attachProtocolRejection({ runId: 'missing-run', stepIndex: 1, reason: 'empty_final_turn' });
+  assert.deepEqual(await open(disk).getSnapshot(), snapshot);
+
+  // 超过 10 条淘汰最旧记录后，被淘汰的关联键也不能重新建出记录。
+  for (let index = 0; index < 10; index++) await store.record(correlatedExchange(`extra-${index}`, `extra-run-${index}`, 1));
+  assert.equal((await store.getSnapshot()).records.length, 10);
+  await store.attachProtocolRejection({ runId: 'run-A', stepIndex: 2, reason: 'empty_final_turn' });
+  assert.ok((await store.getSnapshot()).records.every(record => record.summary?.protocolRejection?.reason !== 'empty_final_turn'));
+
+  // 用户关闭开关后允许补齐已存在记录，但仍绝不新建记录、不重新开启开关。
+  await store.setEnabled(false);
+  await store.attachProtocolRejection({ runId: 'extra-run-9', stepIndex: 1, reason: 'private_silence_truncated' });
+  await store.attachProtocolRejection({ runId: 'extra-run-missing', stepIndex: 1, reason: 'private_silence_truncated' });
+  snapshot = await store.getSnapshot();
+  assert.equal(snapshot.enabled, false);
+  assert.equal(snapshot.records.find(record => record.id === 'extra-9').summary.protocolRejection.reason, 'private_silence_truncated');
+  assert.equal(snapshot.records.length, 10);
+  assert.equal(await store.beginCapture(), null);
+
+  // 磁盘写失败：不向调用方抛错、不污染内存记录、设置错误状态；下一次成功回填清空错误并通知。
+  await store.setEnabled(true);
+  let notifications = 0;
+  const unsubscribe = store.subscribe(() => { notifications += 1; });
+  disk.fail('write', '回填磁盘写入失败');
+  await store.attachProtocolRejection({ runId: 'extra-run-8', stepIndex: 1, reason: 'empty_final_turn' });
+  snapshot = await store.getSnapshot();
+  assert.match(snapshot.error, /保存失败.*回填磁盘写入失败/);
+  assert.equal(snapshot.records.find(record => record.id === 'extra-8').summary.protocolRejection, undefined);
+  assert.ok(!JSON.stringify(await open(disk).getSnapshot()).includes('empty_final_turn'));
+  await store.attachProtocolRejection({ runId: 'extra-run-8', stepIndex: 1, reason: 'group_silence_partial_marker' });
+  snapshot = await store.getSnapshot();
+  assert.equal(snapshot.error, null);
+  assert.equal(snapshot.records.find(record => record.id === 'extra-8').summary.protocolRejection.reason, 'group_silence_partial_marker');
+  assert.ok(notifications >= 2);
+  unsubscribe();
+
+  // clear 与 reset 之后均无匹配记录可回填，不重建目录或记录。
+  await store.clear();
+  await store.attachProtocolRejection({ runId: 'extra-run-8', stepIndex: 1, reason: 'empty_final_turn' });
+  assert.deepEqual(await open(disk).getSnapshot(), { enabled: true, records: [], error: null });
+  await store.record(correlatedExchange('before-reset', 'reset-run', 1));
+  await store.reset();
+  await store.attachProtocolRejection({ runId: 'reset-run', stepIndex: 1, reason: 'empty_final_turn' });
+  assert.deepEqual(await open(disk).getSnapshot(), { enabled: false, records: [], error: null });
+}
+
+// 旧版 boolean 形式的 hasSignatureOrEncryptedDetail 仍可校验落盘，读取快照时归一化为三态字段。
+{
+  const disk = storage();
+  const store = open(disk);
+  await store.setEnabled(true);
+  const legacy = summaryModule.buildHttpDiagnosticSummary({
+    scope: 'chat', transport: 'complete', requestBody: '{"messages":[]}',
+    responseBody: '{"choices":[{"finish_reason":"stop","message":{"content":"a"}}]}',
+    status: 200, startedAt: '2026-12-25T01:00:00.000Z', completedAt: '2026-12-25T01:00:01.000Z',
+  });
+  legacy.response.hasSignatureOrEncryptedDetail = false;
+  assert.equal(summaryModule.isAIHttpDiagnosticSummary(legacy), true);
+  await store.record(exchange('legacy-sig-bool', { summary: legacy }));
+  const loaded = (await store.getSnapshot()).records[0].summary;
+  assert.deepEqual(loaded.response.hasSignatureOrEncryptedDetail, { state: 'value', value: false });
+  assert.equal(summaryModule.isAIHttpDiagnosticSummary(loaded), true);
+}
+
+console.log('HTTP exchange diagnostics: 持久留存、十条淘汰、关闭保留、旧缓存迁移、summary 校验/脱敏/重开恢复、旧格式兼容、备份排除与旧包忽略、回滚不动诊断、凭据清洗、清空/关闭/重置竞态与协议拒收回填全部通过。');

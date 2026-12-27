@@ -148,6 +148,7 @@ assert.ok(!(await executeForModel('Get', {})).modelContent.includes(fromEditor.i
 const { PromptPackBlockFactory } = load('src/host/prompt/PromptPackBlockFactory.ts', {
   '@shared': {}, '@features/memory': {}, '@features/assistants': {}, '@features/moments': {},
   './PromptBuiltInContent': load('src/host/prompt/PromptBuiltInContent.ts'),
+  '@shared/prompt': load('src/shared/prompt/assistantPersona.ts'),
 });
 const factory = new PromptPackBlockFactory();
 const block = await factory.createProtocolPromptBlock('a', context);

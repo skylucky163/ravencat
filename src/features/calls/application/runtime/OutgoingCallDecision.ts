@@ -64,7 +64,9 @@ export async function requestOutgoingCallDecision(params: {
     model: aiConfig.model,
     temperature: aiConfig.temperature,
     topP: aiConfig.topP,
-    disableThinking: aiConfig.disableThinking,
+    thinkingMode: aiConfig.thinkingMode,
+    disableThinking: aiConfig.thinkingMode === undefined ? aiConfig.disableThinking : undefined,
+    thinkingPolicy: aiConfig.thinkingPolicy,
     reasoningEffort: aiConfig.reasoningEffort,
     maxTokens: aiConfig.maxTokens,
     maxTokensField: aiConfig.maxTokensField,
@@ -75,14 +77,13 @@ export async function requestOutgoingCallDecision(params: {
   const response = await client.chat(messages, {
     signal: params.signal,
     includeSystemPrompt: true,
-    allowReasoningLengthRetry: false,
   });
   throwIfAbortSignalAborted(params.signal);
 
   if (!response.success) {
     return {
       success: false,
-      errorMessage: `接听决策失败（${aiConfig.model}）：${getErrorDisplayInfo(response.error || '模型未提供错误原因', { includeDetails: true }).message}`,
+      errorMessage: `接听决策失败（${aiConfig.model}）：${getErrorDisplayInfo(response.error || '模型未提供错误原因', { httpStatus: response.httpStatus }).message}`,
     };
   }
 

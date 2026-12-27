@@ -12,6 +12,7 @@ import {
   generateStickerEmbeddingBatch,
   STICKER_EMBEDDING_BATCH_SIZE,
   subscribeStickerEmbeddingPending,
+  subscribeStickerVectorizationChanged,
 } from '@features/stickers';
 
 type ScheduledInteraction = ReturnType<typeof InteractionManager.runAfterInteractions>;
@@ -78,6 +79,19 @@ export function configureStickerEmbeddingQueue(): void {
   if (configured) return;
   configured = true;
   subscribeStickerEmbeddingPending(requestStickerEmbeddingRun);
+  subscribeStickerVectorizationChanged(enabled => {
+    // 关闭后立即中止在途批次与维护任务；已 upsert 的向量是完整事实，无需回滚。
+    if (!enabled) {
+      scheduled?.cancel();
+      scheduled = null;
+      activeAbortController?.abort();
+      maintenanceControllers.forEach(value => value.abort());
+      return;
+    }
+    // 用户快速重新开启时，等已取消的批次退出后再唤醒，避免 running 吞掉这次请求。
+    if (running) void running.then(requestStickerEmbeddingRun);
+    else requestStickerEmbeddingRun();
+  });
   subscribeAuxiliaryModelsChanged(() => {
     void updateStickerEmbeddingModel(syncStickerEmbeddingModel).catch(error => console.error('[Sticker] 向量模型刷新失败', error));
   });

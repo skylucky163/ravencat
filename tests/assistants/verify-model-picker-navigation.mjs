@@ -167,18 +167,19 @@ const Sticker = load('src/features/stickers/presentation/stickerSystem/StickerSy
   'react-native': native, 'react-native-safe-area-context': safeArea, '@shared/theme': themed,
   'expo-router': { useFocusEffect: callback => React.useEffect(callback, [callback]) },
   '@expo/vector-icons': { Ionicons: 'Icon' },
-  '@shared/ui': { ...shared, ListItem: 'ListItem', ModelPickerModal: Picker, NavigationHeader: 'Header', ToggleField: 'Toggle' },
+  '@shared/ui': { ...shared, ListItem: 'ListItem', ModelPickerModal: Picker, NavigationHeader: 'Header', ToggleDetailRow: 'ToggleRow' },
   '../../application/StickerSystemModels': { listStickerModelCandidates: async () => [] },
   './styles': { useStickerSystemStyles: () => ({}) }, './StickerSystemGroupsScreen': { default: 'Groups' },
   './StickerSystemLibraryScreen': { default: 'Library' }, './StickerProcessingSummary': { StickerProcessingSummary: 'Summary' },
+  './StickerImportScreen': { default: 'Import' }, './StickerExportScreen': { default: 'Export' },
   './useStickerProcessingProgress': { useStickerProcessingProgress: () => ({
     progress: { recognitionModel: { modelConfigId: 'ocr-current', status: 'active', name: '视觉' },
       embeddingModel: { modelConfigId: 'embedding-current', status: 'active', name: '向量' } },
   }) },
 }).default;
 await act(async () => { screen = create(React.createElement(Boundary, null, React.createElement(Sticker, { onBack() {}, onOpenProgress() {} }))); });
-for (const [title, kind] of [['视觉识别模型', 'ocr'], ['向量化模型', 'embedding']]) {
-  await act(async () => screen.root.findAllByType('ListItem').find(node => node.props.title === title).props.onPress());
+for (const [title, kind] of [['视觉识别表情', 'ocr'], ['向量化表情', 'embedding']]) {
+  await act(async () => screen.root.findByProps({ title }).props.onOpenDetail());
   await act(async () => screen.root.findByType('Modal').props.onShow());
   await act(async () => button('管理模型').props.onPress());
   await act(async () => closing({ finished: true }));
@@ -186,20 +187,13 @@ for (const [title, kind] of [['视觉识别模型', 'ocr'], ['向量化模型', 
 }
 await act(async () => screen.unmount());
 
-let dialog;
 const ImageRoute = load('src/app/image-generation.tsx', {
   'expo-router': { useRouter: () => router },
-  '@react-navigation/native': { useIsFocused: () => true, useNavigation: () => ({}), usePreventRemove() {} },
-  '@features/media': { ImageGenerationScreen: 'ImageScreen' }, '@shared/ui': { showAppDialog: value => { dialog = value; } },
+  '@react-navigation/native': { useIsFocused: () => true },
+  '@features/media': { ImageGenerationScreen: 'ImageScreen' },
 }).default;
 await act(async () => { screen = create(React.createElement(ImageRoute)); });
 screen.root.findByType('ImageScreen').props.onManageModels();
-assert.equal(pushed.at(-1), '/auxiliary-models/capabilities/image_generation');
-await act(async () => screen.root.findByType('ImageScreen').props.onUnsavedImageChange(true));
-const beforeConfirmation = pushed.length;
-screen.root.findByType('ImageScreen').props.onManageModels();
-assert.equal(pushed.length, beforeConfirmation, '生图未保存时等待既有丢弃确认');
-dialog.buttons.find(item => item.text === '丢弃并继续').onPress();
 assert.equal(pushed.at(-1), '/auxiliary-models/capabilities/image_generation');
 await act(async () => screen.unmount());
 

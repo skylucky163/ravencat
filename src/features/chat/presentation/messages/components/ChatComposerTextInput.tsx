@@ -1,12 +1,15 @@
 import React, { forwardRef, useLayoutEffect, useRef } from 'react';
 import { StyleSheet, type TextInput } from 'react-native';
 import { OverflowPasteView } from '@platform/device/OverflowPasteView';
+import { MAX_CHAT_FILE_SIZE } from '@platform/device';
 import { AppTextInput } from '@shared/ui';
 import type { AppTextInputProps } from '@shared/ui/AppTextInput';
-import { CHAT_TEXT_ATTACHMENT_MAX_LENGTH } from '../../../messages/domain/ChatAttachment';
+import { measureUtf8ByteLength } from '../../../messages/domain/ChatAttachment';
 import { useLongPastePreference } from './longPastePreference';
 
-export type OverflowPasteHandler = (text: string | null) => void;
+/** null 表示超过 15 MB 字节上限；原生文件粘贴只传临时文件 URI，键盘兜底分支传文本。 */
+export type OverflowPastePayload = { fileUri: string; byteSize: number } | { text: string } | null;
+export type OverflowPasteHandler = (payload: OverflowPastePayload) => void;
 
 type TextSelection = { start: number; end: number };
 
@@ -58,8 +61,11 @@ export const ChatComposerTextInput = forwardRef<TextInput, AppTextInputProps & {
   const { flex, marginRight, ...inputStyle } = StyleSheet.flatten(style) ?? {};
   return (
     <OverflowPasteView style={{ flex, marginRight }} inlineLimit={preference.threshold}
-      attachmentLimit={CHAT_TEXT_ATTACHMENT_MAX_LENGTH}
-      onOverflowPaste={(event) => onOverflowPaste(event.nativeEvent.text ?? null)}>
+      attachmentByteLimit={MAX_CHAT_FILE_SIZE}
+      onOverflowPaste={(event) => {
+        const { fileUri, byteSize, tooLarge } = event.nativeEvent;
+        onOverflowPaste(!tooLarge && fileUri && byteSize != null ? { fileUri, byteSize } : null);
+      }}>
       <AppTextInput {...props} ref={ref} style={inputStyle}
         onSelectionChange={(event) => {
           selection.current = event.nativeEvent.selection;
@@ -75,7 +81,8 @@ export const ChatComposerTextInput = forwardRef<TextInput, AppTextInputProps & {
             return;
           }
           // 保留受控 value，让 RN 恢复原草稿；文件只承接这次插入。
-          onOverflowPaste(insertion.length <= CHAT_TEXT_ATTACHMENT_MAX_LENGTH ? insertion : null);
+          const byteSize = measureUtf8ByteLength(insertion);
+          onOverflowPaste(byteSize <= MAX_CHAT_FILE_SIZE ? { text: insertion } : null);
         }} />
     </OverflowPasteView>
   );

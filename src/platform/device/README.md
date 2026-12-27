@@ -12,11 +12,11 @@
 
 视觉读取遇到缺少 EOI 结束标记的旧 JPEG 时，只在发送副本补齐标记并要求原生解码成功。原始文件、媒体哈希与已有引用继续保留，解码失败仍按图片不可读处理。
 
-`inspectLocalImage` 在文件边界按真实容器读取格式、原始像素尺寸和动画标记，并用 Android `ImageDecoder` 以 256 像素长边预算验证内容可解码。文件尺寸以容器为准。`readVisionImageAsBase64` 读取静态 JPEG／PNG 的原始字节，将 GIF／WebP 和动图转为最多约 840 万像素的 PNG 首帧，回报实际待发送图片的元数据。供应商尺寸限制由最终请求按实际接口裁决。`resizeVisionImageDataUrl` 通过原生采样解码控制缩图内存，把 EXIF 方向应用到输出像素。首帧和缩图都在内存中编码，失败或取消时无需清理临时文件。
+`inspectLocalImage` 在文件边界按真实容器读取格式、原始像素尺寸和动画标记，并用 Android `ImageDecoder` 以 256 像素长边预算验证内容可解码。文件尺寸以容器为准。`readVisionImageAsBase64` 读取静态 JPEG／PNG 的原始字节，将 GIF／WebP 和动图转为最多约 840 万像素的 PNG 首帧，回报实际待发送图片的元数据。供应商尺寸限制由最终请求按实际接口裁决。`resizeVisionImageDataUrl` 通过原生采样解码控制缩图内存，把 EXIF 方向应用到输出像素。视觉请求的首帧和缩图均在内存中编码。`resizeStaticPng` 用于本地静态图，按指定长边采样解码并保留透明通道。若编码体积仍超限，再按字节预算降低像素数。成功时返回的 PNG 缓存由调用方回收，失败由原生层清理。
 
 `setSystemAlarm` 通过 Device Control 原生模块派发一次系统时钟请求，支持本地时分、名称与每周重复日。参数合法性由工具 Runtime 的 schema 保证；原生边界只负责当前 Activity 焦点、星期编号转换和 Android 请求结果。不拥有闹钟数据库、后台计时或响铃，返回派发成功不表示系统时钟已保存。产品契约见[手机工具](../../../docs/ravencat/phone-tools.md)。
 
-`saveImageToGallery` 接收已经过图片入口检查的本地 URI 与真实 MIME，通过 `modules/gallery-writer` 写入系统相册 `Pictures/RavenCat`，不读取或申请相册权限。命名使用本地时间与内容 hash 前八位，扩展名来自真实 MIME；原始字节直接复制，GIF／WebP 动画不转码。原生边界只允许应用 files/cache 中的文件，`IS_PENDING` 发布与取消互斥，失败删除 pending 记录，并区分空间不足、目录不可写和写入中断。公开相册文件不归私有媒体清理、备份和恢复出厂管理。
+`saveImageToGallery` 接收已经过图片入口检查的本地 URI 与真实 MIME，通过 `modules/gallery-writer` 写入系统相册 `Pictures/RavenCat`，不读取或申请相册权限。命名使用本地时间与内容 hash 前八位，扩展名来自真实 MIME；原始字节直接复制，GIF／WebP 动画不转码。原生边界只允许应用 files/cache 中的文件，`IS_PENDING` 发布与取消互斥，失败删除 pending 记录，并区分空间不足、目录不可写和写入中断。默认在 Activity 退到后台时取消写入。由应用执行宿主持有的生图任务可显式允许后台写入，此时仍响应任务取消和原生模块销毁。公开相册文件不归私有媒体清理、备份和恢复出厂管理。
 
 `Clipboard.readDeviceClipboardText` 在 Android 主线程按需读取首项直接文字，要求当前 Activity 拥有焦点；不获取焦点、不监听、不读取历史或解析 URI。原生边界限制为 12000 个 Unicode 字符并标明截断；系统返回 null 时明确表示内容不可用，不断言剪贴板为空。现有 UI 写入继续使用 `copyTextToClipboard`。
 

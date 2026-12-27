@@ -48,6 +48,7 @@ export {
   resolveMediaAsset,
   resolveMediaAssetReferenceUri,
   prepareMediaAssetBatch,
+  prepareMediaAssetSource,
 } from './application/MediaAssetRuntime';
 export type {
   MediaAssetCleanupFailure,
@@ -58,6 +59,8 @@ export type {
   MediaAssetReleaseResult,
 } from './application/MediaAssetLifecycle';
 export type {
+  MediaAssetBatchInput,
+  PreparedMediaAssetSource,
   PreparedMediaAssetBatchCommitEntry,
   PreparedMediaAssetBatchCommitResult,
 } from './application/PreparedMediaAssetBatch';

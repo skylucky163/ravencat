@@ -47,6 +47,8 @@ export type GroupSpeechTaskSource =
   | 'inherited_after_user_interrupt';
 
 export interface GroupChat {
+  streamingReply: boolean;
+  allowMultipleBubbles: boolean;
   id: string;
   name: string;
   avatar: string | null;
@@ -150,6 +152,8 @@ export interface GroupSpeechTask {
 }
 
 export interface UpdateGroupChatProfileInput {
+  streamingReply?: boolean;
+  allowMultipleBubbles?: boolean;
   name?: string;
   avatar?: string | null;
   /** 提交 canonical 群头像时由 owner 同时清空 legacy avatar。 */

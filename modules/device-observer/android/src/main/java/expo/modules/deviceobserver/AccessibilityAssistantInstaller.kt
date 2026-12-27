@@ -28,7 +28,7 @@ internal class AssistantDownloadException(
 
 /**
  * 配套助手安装包事实。助手 APK 只作为 Gitee 发行附件独立发布；
- * 主应用只携带版本、下载地址与 SHA-256，发布助手新版本时同步更新这里。
+ * 开发版与正式版下载同一份附件，开发版用正式证书指纹核对签名。
  */
 internal object AccessibilityAssistantRelease {
   const val VERSION = "1.0.0"
@@ -36,9 +36,8 @@ internal object AccessibilityAssistantRelease {
     "https://gitee.com/skylucky163/ravencat/releases/download/" +
       "assistant-v$VERSION/RavenCat-accessibility-assistant-$VERSION.apk"
 
-  // 首个助手 APK 发布到 Gitee 时填入实际值；为空表示尚未发布，
-  // 下载入口如实报「尚未发布」，绝不跳过校验放行。
-  const val SHA256 = ""
+  const val SHA256 = "c7870ca90be43e007a1548adb2aeb0bd037dece9b03b4f0bca857cc29b9499a6"
+  const val SIGNER_SHA256 = "72aed1c9e91630c5d4cdcceca1931f1540fcf6e7fed317965e0ee0482c30b93c"
 }
 
 /**
@@ -48,12 +47,14 @@ internal object AccessibilityAssistantRelease {
 internal class AccessibilityAssistantInstaller(
   private val context: Context,
 ) {
+  private val canInstall = context.packageName == AssistantContract.expectedClientPackage(AssistantContract.HELPER_PACKAGE)
+
   fun companionInfo(): Map<String, Any?> {
     return mapOf(
-      "packageName" to AssistantContract.helperPackageForClient(context.packageName),
+      "packageName" to AssistantContract.HELPER_PACKAGE,
       "version" to AccessibilityAssistantRelease.VERSION,
       "downloadUrl" to AccessibilityAssistantRelease.DOWNLOAD_URL,
-      "downloadAvailable" to AccessibilityAssistantRelease.SHA256.isNotBlank(),
+      "canInstall" to canInstall,
     )
   }
 
@@ -61,30 +62,24 @@ internal class AccessibilityAssistantInstaller(
     return File(context.cacheDir, "accessibility-assistant")
   }
 
-  fun downloadedFile(): File {
+  private fun downloadedFile(): File {
     return File(downloadDirectory(), "ravencat-accessibility-assistant-${AccessibilityAssistantRelease.SHA256}.apk")
   }
 
   /** 下载并校验；进度经 onProgress(receivedBytes, totalBytes) 回调，total 未知时为 -1。 */
   suspend fun downloadVerifiedApk(
     onProgress: (receivedBytes: Long, totalBytes: Long) -> Unit,
-  ): File = artifactLock.withLock {
-    if (AccessibilityAssistantRelease.SHA256.isBlank()) {
-      throw AssistantDownloadException(
-        "not_published",
-        "配套无障碍助手尚未发布，请等待 RavenCat 更新",
-      )
-    }
+  ) = artifactLock.withLock {
     withContext(Dispatchers.IO) { fetchVerifiedApk(onProgress) }
   }
 
-  private suspend fun fetchVerifiedApk(onProgress: (Long, Long) -> Unit): File {
+  private suspend fun fetchVerifiedApk(onProgress: (Long, Long) -> Unit) {
     val directory = downloadDirectory()
     if (!directory.exists() && !directory.mkdirs()) {
       throw AssistantDownloadException("download_failed", "无法创建助手安装包缓存目录")
     }
     val target = downloadedFile()
-    if (target.isFile) return target
+    if (canInstall && target.isFile) return
     val partial = File(directory, "ravencat-accessibility-assistant.partial.apk")
 
     try {
@@ -134,8 +129,12 @@ internal class AccessibilityAssistantInstaller(
         }
       }
       verify(partial)
+      // 只有配套客户端能生成待安装文件。开发版每次都实际下载，校验后立即清理。
+      if (!canInstall) {
+        check(partial.delete()) { "无法清理助手下载文件" }
+        return
+      }
       check(partial.renameTo(target)) { "无法保存已校验的助手安装包" }
-      return target
     } catch (error: Exception) {
       partial.delete()
       if (error is kotlinx.coroutines.CancellationException) throw error
@@ -177,8 +176,7 @@ internal class AccessibilityAssistantInstaller(
       PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
     ) ?: throw AssistantDownloadException("package_invalid", "助手安装包无法识别")
 
-    val expectedPackage = AssistantContract.helperPackageForClient(context.packageName)
-    if (archiveInfo.packageName != expectedPackage) {
+    if (archiveInfo.packageName != AssistantContract.HELPER_PACKAGE) {
       throw AssistantDownloadException(
         "package_mismatch",
         "安装包包名与配套无障碍助手不符，已删除",
@@ -191,25 +189,33 @@ internal class AccessibilityAssistantInstaller(
       )
     }
 
-    val archiveSigners = archiveInfo.signingInfo?.apkContentsSigners
-    val ownSigners = manager.getPackageInfo(
-      context.packageName,
-      PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
-    ).signingInfo?.apkContentsSigners
-    val archiveSignature = archiveSigners?.singleOrNull()?.toByteArray()
-    val ownSignature = ownSigners?.singleOrNull()?.toByteArray()
-    if (archiveSignature == null || ownSignature == null ||
-      !archiveSignature.contentEquals(ownSignature)
-    ) {
+    val signer = archiveInfo.signingInfo?.apkContentsSigners?.singleOrNull()
+    val signatureMatches = when {
+      signer == null -> false
+      canInstall -> {
+        val own = manager.getPackageInfo(
+          context.packageName,
+          PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+        )
+        signer == own.signingInfo?.apkContentsSigners?.singleOrNull()
+      }
+      else -> MessageDigest.getInstance("SHA-256").digest(signer.toByteArray())
+        .joinToString("") { "%02x".format(it) } == AccessibilityAssistantRelease.SIGNER_SHA256
+    }
+    if (!signatureMatches) {
       throw AssistantDownloadException(
         "signature_mismatch",
-        "安装包签名与 RavenCat 不一致，已删除",
+        "助手安装包签名不匹配，已删除",
       )
     }
   }
 
   /** 打开系统安装确认页；安装事实由回到应用后的重新检测确认。 */
-  fun createInstallIntent(file: File): Intent {
+  fun createInstallIntent(): Intent {
+    val file = downloadedFile()
+    if (!canInstall || !file.isFile) {
+      throw AssistantDownloadException("download_missing", "没有可安装的配套无障碍助手")
+    }
     val uri = FileProvider.getUriForFile(
       context,
       "${context.packageName}.accessibilityassistant",

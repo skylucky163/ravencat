@@ -1,5 +1,6 @@
 /** Sticker Feature 的稳定公共出口。 */
 
+export { importPickedStickers } from './application/StickerPackImport';
 export type {
   Sticker,
   StickerAnnotationMetadata,
@@ -12,12 +13,10 @@ export {
   addStickerFromMessage,
   createStickerGroup,
   completeStickerAnnotation,
-  completeStickerAnnotationManually,
   deleteStickerFromLibrary,
   deleteStickerGroup,
   editStickerMetadata,
   failStickerAnnotation,
-  importSticker,
   moveStickerToGroup,
   recordUserStickerUse,
   recoverInterruptedStickerAnnotations,
@@ -39,13 +38,14 @@ export {
 export { STICKER_AI_SEARCH_DEFAULT_LIMIT, searchStickersForAI } from './application/StickerSearch';
 export {
   subscribeStickerAnnotationPending,
-  subscribeStickerAutomaticRecognitionChanged,
+  subscribeStickerRecognitionChanged,
 } from './application/StickerAnnotationPendingSignal';
 export {
   subscribeStickerAnnotationChanged,
 } from './application/StickerAnnotationChangedSignal';
 export {
   subscribeStickerEmbeddingPending,
+  subscribeStickerVectorizationChanged,
 } from './application/StickerEmbeddingPendingSignal';
 export {
   STICKER_EMBEDDING_BATCH_SIZE,
@@ -58,7 +58,8 @@ export {
   resolveStickerRecognitionModel,
   setStickerEmbeddingModel,
   setStickerRecognitionModel,
-  setStickerAutomaticRecognitionEnabled,
+  setStickerRecognitionEnabled,
+  setStickerVectorizationEnabled,
 } from './application/StickerSystemModels';
 export {
   isStickerSendIntent,

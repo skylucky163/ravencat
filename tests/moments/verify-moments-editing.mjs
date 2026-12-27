@@ -211,6 +211,10 @@ await bootstrapSqlite(createSqliteExecutor(upgrade));
 restoreLegacyModelServicesFixture(upgrade);
 upgrade.exec('ALTER TABLE ai_assistants DROP COLUMN deleted_at;');
 upgrade.exec("INSERT INTO moments(id,author_type,author_id,author_name_snapshot,content,created_at) VALUES ('history','user','self','用户','历史正文','2026-11-01'); ALTER TABLE moments DROP COLUMN edited_at; ALTER TABLE moments DROP COLUMN edit_revision; PRAGMA user_version=174;");
+upgrade.exec(`INSERT INTO moment_social_inbox_deliveries
+  (delivery_seq, delivery_id, recipient_agent_id, event_type, source_moment_id, actor_type, actor_id, actor_name_snapshot, created_at, read_at)
+  VALUES (18, 'unread', 'agent-b', 'moment_published', 'history', 'user', 'self', '用户', '2026-11-01', NULL),
+    (19, 'read', 'agent-a', 'moment_published', 'history', 'user', 'self', '用户', '2026-11-01', '2026-11-02')`);
 const upgradeRaw = createSqliteExecutor(upgrade);
 await assert.rejects(bootstrapSqlite({ ...upgradeRaw, execAsync: async sql => {
   if (sql.includes('PRAGMA user_version =')) throw new Error('升级提交失败');
@@ -221,6 +225,8 @@ assert.equal(upgrade.prepare('PRAGMA table_info(moments)').all().some(row => row
 await bootstrapSqlite(upgradeRaw);
 const historical = upgrade.prepare("SELECT content,edited_at,edit_revision FROM moments WHERE id='history'").get();
 assert.deepEqual({ ...historical }, { content: '历史正文', edited_at: null, edit_revision: 0 });
+assert.deepEqual(upgrade.prepare('SELECT delivery_seq, recipient_agent_id, read_at FROM moment_social_inbox_deliveries ORDER BY delivery_seq').all()
+  .map(row => [row.delivery_seq, row.recipient_agent_id, row.read_at]), [[18, 'agent-b', null], [19, 'agent-a', '2026-11-02']]);
 upgrade.close(); db.close();
 
 // 用户复用发布表单：原帖预填、已有图片、失败保留草稿、成功提交完整修改。
@@ -254,6 +260,7 @@ const ui = loadUI('src/features/moments/presentation/PublishView.tsx', {
   '../application/CreateUserMomentWithMedia': { MAX_MOMENT_MEDIA_COUNT: 9 },
   '../domain/MomentLocation': load('src/features/moments/domain/MomentLocation.ts'),
   '../presentationFacade': { listMomentAudienceCandidates: async () => [] },
+  './MomentMentions': { useMomentMentions: () => ({}), MomentMentions: () => null },
   './MomentAudienceSelectorModal': { default: () => null },
   './momentActionFeedback': { describeMomentEditFailure: () => '保存失败，请重试', describeMomentPublishFailure: () => '发布失败' },
   './MomentAudienceDraft': load('src/features/moments/presentation/MomentAudienceDraft.ts'),

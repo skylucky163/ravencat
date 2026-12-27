@@ -10,7 +10,10 @@ export interface ChatSummarySegment {
   messageCount: number; batchSize: number | null; sourceStartAt: string | null; sourceEndAt: string | null;
   timeZone: string; createdAt: string; updatedAt: string;
 }
-export interface ChatSummaryCallBoundary { processedCallIds: string[]; historyStartsAfter: string | null }
+export interface ChatSummaryCallBoundary {
+  processedCallIds: string[]; historyStartsAfter: string | null;
+  includedCallIds?: readonly string[];
+}
 export interface ChatSummarySnapshot {
   tasks: ChatSummaryTask[];
   segments: ChatSummarySegment[]; raw: ChatContextItem[];
@@ -80,6 +83,17 @@ export interface ChatSummaryTextEdit {
   mode: 'replace_text' | 'replace_all'; oldText: string; newText: string;
 }
 export class ChatSummaryEditError extends Error {}
+export class ChatSummaryRewriteError extends Error {}
+export interface ChatSummaryRewriteAvailability {
+  available: boolean; reason: string | null; legacyCallSource: boolean;
+}
+export interface ChatSummaryRewriteExpected { content: string; updatedAt: string }
+export interface ChatSummaryRewriteSource {
+  segment: ChatSummarySegment; previous: ChatSummarySegment[];
+  messages: ConversationContextItem[]; calls: CallSummarySource[];
+  requestSettings: ChatSummaryRequestSettings; baseToken: string;
+}
+export interface ChatSummaryRewriteResult { content: string | null; baseToken: string | null }
 /** 原文匹配在持久化事务的当前正文上执行，两级使用相同的精确替换语义。 */
 export function editChatSummaryText(original: string, input: ChatSummaryTextEdit): string {
   const index = original.indexOf(input.oldText);
@@ -121,6 +135,7 @@ export interface ChatBackgroundContext {
   membership?: { status: 'left'; exitedAt: string };
 }
 export interface ChatSummaryContextOptions {
+  replayTarget?: import('@shared/prompt').PromptReplayTarget;
   importedHistoryLimit?: number;
   includePrivateDeclineReason?: boolean;
   consumedUserMessagesOnly?: boolean;
@@ -157,6 +172,9 @@ export interface ChatSummaryRepository {
   editSecondaryForAssistant(assistantId: string, conversationId: string, input: ChatSummaryTextEdit, now: string): Promise<ChatSecondarySummary>;
   editPrimaryForAssistant(assistantId: string, conversationId: string, segmentId: string, input: ChatSummaryTextEdit, now: string): Promise<ChatSummarySegment>;
   deletePrimaryForAssistant(assistantId: string, conversationId: string, segmentId: string, expectedContent: string): Promise<void>;
+  readPrimaryRewriteAvailability(conversationId: string, segmentId: string): Promise<ChatSummaryRewriteAvailability>;
+  readPrimaryRewriteSource(conversationId: string, segmentId: string, expected: ChatSummaryRewriteExpected): Promise<ChatSummaryRewriteSource>;
+  saveRewrittenPrimarySummary(conversationId: string, segmentId: string, baseToken: string, content: string, now: string): Promise<void>;
   create(conversationId: string, segmentId: string, content: string, now: string, timeZone: string): Promise<void>;
   edit(conversationId: string, segmentId: string, content: string, now: string): Promise<void>;
   replaceSecondary(conversationId: string, expected: readonly ChatSummarySegment[], content: string | null, now: string): Promise<void>;

@@ -32,6 +32,7 @@ const store = load('src/shared/ui/appDialogStore.ts');
 const { showAppDialog } = store;
 const { default: AppDialogHost } = load('src/shared/ui/AppDialogHost.tsx', {
   './appDialogStore': store,
+  '@shared/errors/userFacingError': load('src/shared/errors/userFacingError.ts'),
   'react-native': {
     ...Object.fromEntries(['Modal', 'Pressable', 'ScrollView', 'Text', 'View'].map((name) => [name, name])),
     StyleSheet: { create: (styles) => styles, hairlineWidth: 1, absoluteFill: {} },
@@ -125,5 +126,37 @@ assert.equal(renderer.toJSON(), null);
 await act(async () => { showAppDialog({ title: '连接失败', message: longMessage, tone: 'error' }); });
 assert.ok(titles().includes('连接失败'), '再次发生相同错误仍可展示');
 await press('知道了');
+
+// error 弹窗自动隐藏 JS 异常与原始 JSON 乱码，同时保留 HTTP 状态码；非 error 弹窗原样展示。
+await act(async () => {
+  showAppDialog({
+    title: '请求失败',
+    message: 'HTTP 429: {"error":{"code":"insufficient_quota","message":"quota exceeded"}}',
+    tone: 'error',
+  });
+});
+assert.ok(titles().some((text) => text.includes('HTTP 429') && !text.includes('{')));
+await press('知道了');
+
+await act(async () => {
+  showAppDialog({
+    title: '操作失败',
+    message: "TypeError: Cannot read properties of undefined (reading 'text')",
+    tone: 'error',
+  });
+});
+assert.ok(titles().some((text) => text === '操作未能完成，请稍后重试。'));
+await press('知道了');
+
+await act(async () => {
+  showAppDialog({
+    title: '翻译测试成功',
+    message: 'Hello world from English translation test',
+    tone: 'success',
+  });
+});
+assert.ok(titles().includes('Hello world from English translation test'));
+await press('知道了');
+
 await act(async () => { renderer.unmount(); });
-console.log('公共提示弹窗：确认、关闭、队列、主题和卸载行为验证通过。');
+console.log('公共提示弹窗：确认、关闭、队列、主题、错误清洗和卸载行为验证通过。');

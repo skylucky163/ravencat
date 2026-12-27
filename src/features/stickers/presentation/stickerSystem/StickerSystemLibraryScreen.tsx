@@ -137,7 +137,7 @@ export default function StickerSystemLibraryScreen() {
       {loading ? (
         <Text style={styles.stateText}>正在加载…</Text>
       ) : stickers.length === 0 ? (
-        <EmptyState title="还没有表情包" description="在聊天输入面板中导入表情包后，会出现在这里。" />
+        <EmptyState title="还没有表情包" description="可以在「导入表情包」中从本地图片、图床直链、标准 JSON 或离线 ZIP 导入，也可以在聊天输入面板中快捷导入。" />
       ) : (
         <FlatList
           data={stickers}
@@ -163,7 +163,7 @@ export default function StickerSystemLibraryScreen() {
                     </Text>
                     <StickerAnnotationStatus
                       status={metadata.annotationStatus}
-                      automaticRecognitionEnabled={progress?.automaticRecognitionEnabled ?? null}
+                      recognitionEnabled={progress?.recognitionEnabled ?? null}
                       manuallyRequested={processing?.manuallyRequested ?? false}
                       style={styles.rowSubtitle} />
                     <Text style={styles.rowSubtitle} numberOfLines={1}>
@@ -221,7 +221,7 @@ export default function StickerSystemLibraryScreen() {
             )}
             <InputField label="名称（必填）" value={draftName} onChangeText={setDraftName} maxLength={120} error={showErrors ? nameError : undefined} />
             <InputField label="含义/描述（选填）" value={draftDescription} onChangeText={setDraftDescription} multiline autoGrow
-              hint={editing?.annotationStatus !== 'ready' ? '留空仅保存其他信息；补充含义后可完成手动标注。' : undefined} />
+              hint={editing?.annotationStatus !== 'ready' ? '修改名称或填写含义即可完成标注。' : undefined} />
             <InputField label="标签（选填，用顿号分隔）" value={draftTags} onChangeText={setDraftTags} />
             <InputField label="情绪（选填）" value={draftEmotion} onChangeText={setDraftEmotion} />
           </View>

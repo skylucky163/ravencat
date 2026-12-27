@@ -229,6 +229,15 @@ export const HOST_PROMPT_DEFINITIONS: PromptDefinitionDescriptor[] = [
     sourcePath: FACTORY_SOURCE,
   }),
   define({
+    id: 'context.mail_social', name: '邮件社交信息', owner: 'host',
+    description: '按 AI 控制未读来信是否注入，默认开启。',
+    category: 'context', supportedScenarios: ['chat.private_reply', 'chat.group_member_reply', 'ledger.reply'],
+    defaultSlot: 'dynamic_context', placement: 'system', protection: 'overridable',
+    contentKind: 'static',
+    contentDescription: '开关定义，无独立正文；关闭时 context.mail_social_inbox 块不参与本轮组装。',
+    sourcePath: FACTORY_SOURCE,
+  }),
+  define({
     id: 'context.device_battery', name: '手机电量', owner: 'host',
     description: '提供本轮设备电量百分比与充电状态，按 AI 控制读取和注入。', category: 'context',
     supportedScenarios: ['chat.private_reply', 'chat.group_member_reply', 'ledger.reply', 'call.live_reply', 'call.outgoing_decision', 'raven_cat.ai_schedule_trigger'],

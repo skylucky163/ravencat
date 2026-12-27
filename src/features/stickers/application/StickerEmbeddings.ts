@@ -11,7 +11,7 @@ import {
   type StickerEmbedding,
 } from '../domain/StickerEmbedding';
 import { getStickersRuntimeDependencies } from './StickerRuntime';
-import { resolveStickerEmbeddingModel } from './StickerSystemModels';
+import { getStickerSystemConfig, requireStickerCapabilityEnabled, resolveStickerEmbeddingModel } from './StickerSystemModels';
 import { emitStickerEmbeddingPending } from './StickerEmbeddingPendingSignal';
 import { throwIfAbortSignalAborted } from '@shared/runtime/abortSignal';
 import type { Sticker } from '../domain/Sticker';
@@ -45,9 +45,12 @@ export async function generateStickerEmbeddingBatch(
   input: { batchSize?: number; signal?: AbortSignal } = {},
 ): Promise<GenerateStickerEmbeddingBatchResult> {
   const runtime = getStickersRuntimeDependencies();
-  const batchSize = Math.max(1, Math.floor(input.batchSize ?? STICKER_EMBEDDING_BATCH_SIZE));
+  // 向量化关闭时静默待机，不产生请求也不刷错误。
   const control = await runtime.repository.getEmbeddingIndexControl();
-  const model = await resolveStickerEmbeddingModel();
+  const config = await getStickerSystemConfig();
+  if (!config.vectorizationEnabled) return { embeddedCount: 0 };
+  const batchSize = Math.max(1, Math.floor(input.batchSize ?? STICKER_EMBEDDING_BATCH_SIZE));
+  const model = await resolveStickerEmbeddingModel(config);
   if (!model) return { embeddedCount: 0 };
   const context = { modelConfigId: model.id, modelConfigUpdatedAt: model.updatedAt, dimension: null };
   const revision = await runtime.repository.syncEmbeddingModel(context, control.revision);
@@ -62,6 +65,7 @@ export async function generateStickerEmbeddingBatch(
   if (stickers.length === 0) return { embeddedCount: 0 };
 
   const signal = input.signal ?? new AbortController().signal;
+  throwIfAbortSignalAborted(signal);
   setStickerEmbeddingActivity({ kind: 'automatic', stickerIds: stickers.map(sticker => sticker.id),
     startedAt: runtime.now(), completed: 0, total: stickers.length });
   try {
@@ -84,12 +88,14 @@ export async function generateStickerEmbeddingBatch(
 /** 已发布的当前模型只补齐新增内容；新模型必须显式重建整套索引。 */
 export async function backfillMissingStickerEmbeddings(stickerId?: string): Promise<void> {
   const runtime = getStickersRuntimeDependencies();
-  await runtime.withEmbeddingMaintenance(async () => {
+  await runtime.withEmbeddingMaintenance(async signal => {
     const control = await runtime.repository.getEmbeddingIndexControl();
-    const model = await resolveStickerEmbeddingModel();
+    const config = await requireStickerCapabilityEnabled('vectorization');
+    const model = await resolveStickerEmbeddingModel(config);
     if (!model) throw new Error('请先选择可用的向量模型');
     const context = { modelConfigId: model.id, modelConfigUpdatedAt: model.updatedAt, dimension: null };
     const revision = await runtime.repository.syncEmbeddingModel(context, control.revision);
+    throwIfAbortSignalAborted(signal);
     if (revision === null) throw new Error('模型已变化，请重新补齐');
     if (control.publishedModelId !== model.id || control.publishedModelUpdatedAt !== model.updatedAt) {
       // 旧索引的匹配由持久层原子确认，新增素材不会让已有索引失去恢复资格。
@@ -109,7 +115,8 @@ export async function rebuildStickerEmbeddingIndex(signal?: AbortSignal, onProgr
   const runtime = getStickersRuntimeDependencies();
   return runtime.withEmbeddingMaintenance(async maintenanceSignal => {
     const before = await runtime.repository.getEmbeddingIndexControl();
-    const model = await resolveStickerEmbeddingModel();
+    const config = await requireStickerCapabilityEnabled('vectorization');
+    const model = await resolveStickerEmbeddingModel(config);
     if (!model) throw new Error('未配置向量化模型，无法重建语义索引');
     const context = { modelConfigId: model.id, modelConfigUpdatedAt: model.updatedAt, dimension: null };
     const revision = await runtime.repository.syncEmbeddingModel(context, before.revision);

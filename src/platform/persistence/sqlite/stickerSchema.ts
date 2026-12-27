@@ -120,6 +120,7 @@ export const STICKERS_ANNOTATION_INDEX = `
  * Sticker System 的业务级模型绑定。两个字段都只保存辅助模型中心已有
  * AuxiliaryModelConfig.id；不保存第二份 Base URL / API Key / model name，
  * recognition 与 embedding 均属于 Sticker 自己的业务选择，不借用其他系统设置。
+ * 沿用 automatic_recognition_enabled 保存视觉识别开关，自动队列和单张识别共用。
  */
 export const STICKER_SYSTEM_CONFIG_SCHEMA = `
   CREATE TABLE IF NOT EXISTS sticker_system_config (
@@ -127,6 +128,7 @@ export const STICKER_SYSTEM_CONFIG_SCHEMA = `
     recognition_model_config_id TEXT,
     embedding_model_config_id TEXT,
     automatic_recognition_enabled INTEGER NOT NULL DEFAULT 0 CHECK (automatic_recognition_enabled IN (0, 1)),
+    vectorization_enabled INTEGER NOT NULL DEFAULT 0 CHECK (vectorization_enabled IN (0, 1)),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
@@ -202,6 +204,16 @@ export async function migrateStickerRecognitionPolicy(db: DatabaseWriteExecutor)
     annotation_error = NULL, annotation_claim_id = NULL, annotation_claimed_at = NULL
     WHERE owner_assistant_id IS NULL AND annotation_status IN ('pending', 'processing')
       AND (length(trim(COALESCE(description, ''))) > 0 OR tags_json <> '[]' OR emotion IS NOT NULL OR semantic_revision > 1);`);
+}
+
+/**
+ * 向量化此前无条件执行；已有安装按「是否已选向量模型」保留原行为，新安装默认关闭。
+ */
+export async function migrateStickerVectorizationPolicy(db: DatabaseWriteExecutor): Promise<void> {
+  const columns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(sticker_system_config)');
+  if (columns.some(item => item.name === 'vectorization_enabled')) return;
+  await db.execAsync('ALTER TABLE sticker_system_config ADD COLUMN vectorization_enabled INTEGER NOT NULL DEFAULT 0 CHECK (vectorization_enabled IN (0, 1));');
+  await db.execAsync(`UPDATE sticker_system_config SET vectorization_enabled = CASE WHEN embedding_model_config_id IS NULL THEN 0 ELSE 1 END WHERE id = 'global';`);
 }
 
 /**

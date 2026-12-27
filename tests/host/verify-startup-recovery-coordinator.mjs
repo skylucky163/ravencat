@@ -10,7 +10,7 @@
  * 6. 空会话列表可以正常进入下一阶段；
  * 7. conversation-list 永不 resolve 时，取消必须立即结束，不得死锁；
  * 8. 活跃阶段被 gate 卡住时，取消不得提前返回；释放后流程在阶段边界停止。
- * 9. Self Wake 投影恢复失败不得阻断其余 runtime recovery。
+ * 9. AI 日程投影恢复失败不得阻断其余 runtime recovery。
  *
  * Legacy memory recovery / administrator maintenance 阶段已删除，
  * 启动顺序固定为 database → raven-cat-surface → conversation-list → runtime-recovery → completed。
@@ -205,7 +205,7 @@ function deferred() {
   assert.equal(result.error, undefined, '主动取消不得携带 error');
 }
 
-// 测试 9: Self Wake 投影恢复失败只记录诊断，其余 runtime recovery 仍须完成
+// 测试 9: AI 日程投影恢复失败只记录诊断，其余 runtime recovery 仍须完成
 {
   const runtimeOrder = [];
   const originalWarn = console.warn;
@@ -217,7 +217,7 @@ function deferred() {
       restoreRavenCatSurface: async () => {},
       waitForConversationListReady: async () => {},
       reconcileCompanionScheduleProjection: async () => {
-        runtimeOrder.push('self-wake');
+        runtimeOrder.push('ai-schedule');
         throw new Error('native projection unavailable');
       },
       recoverRequiredRuntimeState: async () => {
@@ -225,10 +225,10 @@ function deferred() {
       },
     });
 
-    assert.deepEqual(runtimeOrder, ['self-wake', 'required-runtime']);
+    assert.deepEqual(runtimeOrder, ['ai-schedule', 'required-runtime']);
     assert.equal(result.stage, 'completed');
     assert.equal(warnings.length, 1, 'projection failure 必须记录一次诊断');
-    assert.match(String(warnings[0][0]), /Self Wake 投影恢复失败/u);
+    assert.match(String(warnings[0][0]), /AI 日程投影恢复失败/u);
   } finally {
     console.warn = originalWarn;
   }

@@ -94,11 +94,22 @@ internal class RavenCatPanelView(
         LinearLayout.LayoutParams.MATCH_PARENT,
         LinearLayout.LayoutParams.WRAP_CONTENT,
       ).apply { topMargin = dp(8) })
+      val shotHint = TextView(context).apply {
+        visibility = View.GONE
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f)
+        setTextColor(Color.parseColor("#374151"))
+        setPadding(0, dp(8), 0, 0)
+      }
+      addView(shotHint)
       chatActionsLayout.apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         addView(
-          RavenCatShotActionView(context, onIntent),
+          RavenCatShotActionView(context, onIntent) { hint ->
+            shotHint.text = hint
+            shotHint.visibility = if (hint == null) View.GONE else View.VISIBLE
+          },
           LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(8) },
         )
         addView(

@@ -198,12 +198,12 @@ export type AccessibilityAssistantState = {
     /** 助手无障碍服务连接事实（以助手收到的系统生命周期回调为准）。 */
     accessibilityConnected: boolean;
   };
-  /** 主应用携带的配套助手发布事实；助手 APK 只从 Gitee 发行附件下载。 */
+  /** Gitee 发行附件信息。开发版可下载校验，只有配套主应用能安装。 */
   companion: {
     packageName: string;
     version: string;
     downloadUrl: string;
-    downloadAvailable: boolean;
+    canInstall: boolean;
   };
 };
 
@@ -329,14 +329,19 @@ export function discardAssistantDownload(): Promise<void> {
   return DeviceObserver.discardAssistantDownload();
 }
 
-const assistantDownloadEmitter = new EventEmitter<{
+const observerEvents = new EventEmitter<{
   onAssistantDownloadProgress: (progress: AssistantDownloadProgress) => void;
+  onAccessibilityStateChange: () => void;
 }>(DeviceObserver);
+
+export function addAccessibilityStateChangeListener(listener: () => void): { remove: () => void } {
+  return observerEvents.addListener('onAccessibilityStateChange', listener);
+}
 
 export function addAssistantDownloadProgressListener(
   listener: (progress: AssistantDownloadProgress) => void,
 ): { remove: () => void } {
-  return assistantDownloadEmitter.addListener('onAssistantDownloadProgress', listener);
+  return observerEvents.addListener('onAssistantDownloadProgress', listener);
 }
 
 export function getDeviceObserverCurrentWindowState(): Promise<DeviceObserverWindowState> {

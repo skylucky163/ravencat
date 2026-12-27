@@ -43,9 +43,10 @@ export type ChatRecognitionModelSelection =
   | { status: 'unavailable' }
   | { status: 'active'; model: ChatOCRModelConfig };
 
+export type ChatAgentRunResult = AgentRunResult;
+
 export interface ChatAgentRunRequest extends AgentRuntimeRequest {
   modelGateway: AgentRunModelGateway;
-  openToolPackageIds?: readonly string[];
   createLegacyContext: (context: AgentToolExecutionContext) => ToolContext;
 }
 
@@ -68,7 +69,7 @@ export interface ChatReplyRuntimeDependencies {
     resolveOCRModel: (assistantId: string) => Promise<ChatRecognitionModelSelection>;
   };
   agent: {
-    run: (request: ChatAgentRunRequest) => Promise<AgentRunResult>;
+    run: (request: ChatAgentRunRequest) => Promise<ChatAgentRunResult>;
   };
   runPreparation: {
     prepare: PrepareHostModelRun;

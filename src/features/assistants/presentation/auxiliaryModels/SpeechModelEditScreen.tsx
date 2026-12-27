@@ -1,5 +1,5 @@
 import ServiceConnectionPicker from './ServiceConnectionPicker';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, ScrollView, Text, TouchableOpacity, View, type GestureResponderEvent } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
@@ -15,6 +15,7 @@ import { KeyboardAvoidingContainer, Button, DropdownField, InputField, ToggleFie
 import NavigationHeader from '@shared/ui/NavigationHeader';
 import { createCommonStyles } from '@shared/ui/commonStyles';
 import { ThemedSurface, useTheme } from '@shared/theme';
+import { sanitizeUserFacingErrorMessage } from '@shared/errors/userFacingError';
 import { useAutoSaveDraft, useAutoSaveNavigation } from '@shared/ui/useAutoSaveDraft';
 import { useAutoSaveFeedback } from '@shared/ui/useAutoSaveFeedback';
 import { AutoSaveErrors } from '@shared/ui/AutoSaveErrors';
@@ -73,7 +74,7 @@ export default function SpeechModelEditScreen({
   const [loadingOptions, setLoadingOptions] = useState(false);
   const [optionsError, setOptionsError] = useState<string | null>(null);
   const optionsRequest = useRef<AbortController | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     setOptions(null);
     setOptionsError(null);
     setLoadingOptions(false);
@@ -86,12 +87,18 @@ export default function SpeechModelEditScreen({
   const configuration = provider ? buildSpeechDraftConfiguration(draft) : null;
   const waitingForWorkspace = draft.provider === 'dashscopeRealtimeAsr' && !draft.preserveEndpoint && !draft.workspaceId;
   const providerLocked = !!modelId;
-  const canLoadOptions = provider?.id === 'openrouter' || provider?.id === 'elevenlabs';
+  const canLoadOptions = provider?.id === 'openrouter' || provider?.id === 'elevenlabs'
+    || provider?.id === 'openai' || provider?.id === 'openaiCompatible';
+  const canEnterModelId = provider?.id !== 'fishAudio' && provider?.id !== 'volcengineRealtimeAsr';
   const fields = provider ? getSpeechParameters(provider.id, draft.model) : [];
   const modelOptions = options?.models ?? provider?.models.map((value) => ({ value, label: provider.modelLabels?.[value] ?? value })) ?? [];
   const loadOptions = async () => {
     if (!draft.apiKey.trim()) {
       setOptionsError('请先填写 API Key');
+      return;
+    }
+    if (draft.provider === 'openaiCompatible' && !draft.baseUrl.trim()) {
+      setOptionsError('请先填写 API 地址');
       return;
     }
     optionsRequest.current?.abort();
@@ -103,10 +110,14 @@ export default function SpeechModelEditScreen({
       const result = await listSpeechProviderOptions(buildSpeechDraftConfiguration(draft), controller.signal);
       if (!controller.signal.aborted) setOptions(result);
     } catch (error) {
-      if (!controller.signal.aborted) setOptionsError(error instanceof Error ? error.message : '加载失败');
+      if (!controller.signal.aborted) setOptionsError(sanitizeUserFacingErrorMessage(error, '加载失败'));
     } finally {
       if (!controller.signal.aborted) setLoadingOptions(false);
     }
+  };
+  const openModelPicker = () => {
+    setShowModelPicker(true);
+    if (canLoadOptions && !options && (draft.apiKey.trim() || !modelOptions.length)) void loadOptions();
   };
   const blur = () => {
     if (modelId) void commit();
@@ -161,7 +172,7 @@ export default function SpeechModelEditScreen({
         maxTokens: null,
       });
     } catch (error) {
-      setCreationError(error instanceof Error ? error.message : '创建失败，你的输入已保留');
+      setCreationError(sanitizeUserFacingErrorMessage(error, '创建失败，你的输入已保留'));
     }
   };
   const remove = () =>
@@ -176,6 +187,7 @@ export default function SpeechModelEditScreen({
       },
     ] });
   const setModel = (model: string, immediate = false) => {
+    setTestError(null);
     const next: Partial<SpeechModelDraft> = { model };
     const allowed = getSpeechParameters(provider!.id, model);
     // 新模型不再支持的枚举值由选择动作清空，不能随着隐藏表单进入请求。
@@ -300,10 +312,10 @@ export default function SpeechModelEditScreen({
             )}
             </ModelFormSection>
             <ModelFormSection title="模型">
-            {provider && <ModelPickerField label="模型名称" value={draft.model} error={errors.model} placeholder="模型 ID"
+            {provider && <View onLayout={feedback.fieldLayout(['model'])}><ModelPickerField label="模型名称" value={draft.model} error={errors.model} placeholder="模型 ID"
               displayValue={provider.models.length ? modelOptions.find(option => option.value === draft.model)?.label : undefined}
-              onPress={modelOptions.length || canLoadOptions ? () => { setShowModelPicker(true); if (canLoadOptions && !options && !modelOptions.length) void loadOptions(); } : undefined}
-              onChangeText={provider.models.length ? undefined : setModel} onBlur={blur} loading={loadingOptions} />}
+              onPress={modelOptions.length || canLoadOptions ? openModelPicker : undefined}
+              onChangeText={canEnterModelId ? value => set('model', value) : undefined} onBlur={blur} loading={loadingOptions} /></View>}
             </ModelFormSection>
             <ModelFormSection title="参数">
             {options?.voices.length ? (
@@ -410,8 +422,8 @@ export default function SpeechModelEditScreen({
         </ScrollView>
       </KeyboardAvoidingContainer>
       <ModelPickerModal visible={showModelPicker} onClose={() => setShowModelPicker(false)} models={modelOptions.map(option => ({ id: option.value, name: option.label }))}
-        loading={loadingOptions} error={optionsError} emptyText="暂无可用模型"
-        onRefresh={canLoadOptions ? () => { void loadOptions(); } : undefined} onRetry={canLoadOptions ? () => { void loadOptions(); } : undefined}
+        loading={loadingOptions} error={optionsError} emptyText={canEnterModelId ? '未获取到模型。可以关闭列表，手动填写模型 ID。' : '暂无可用模型'}
+        onRefresh={canLoadOptions ? loadOptions : undefined} onRetry={canLoadOptions ? loadOptions : undefined}
         selectedModel={draft.model} onSelect={value => { setModel(value, true); setShowModelPicker(false); }} />
     </SafeAreaView>
   );

@@ -23,6 +23,21 @@ export interface CreateStickerGroupInput {
   updatedAt: string;
 }
 
+/** 导入批次归组只移动仍无分组的用户 Sticker；任何冲突整批回滚。 */
+export interface GroupUngroupedStickersInput {
+  stickerIds: readonly string[];
+  target: { groupId: string } | { newGroup: CreateStickerGroupInput };
+  updatedAt: string;
+}
+
+/** 批量归组遇到已被其他操作分组的 Sticker；不覆盖现有归属，整批回滚。 */
+export class StickerAlreadyGroupedError extends Error {
+  constructor(stickerId: string) {
+    super(`Sticker 已被其他操作分组：${stickerId}`);
+    this.name = 'StickerAlreadyGroupedError';
+  }
+}
+
 /** AI 分组浏览的轻量分组摘要：只统计 ready Sticker。 */
 export interface StickerGroupReadySummary {
   groupId: string;
@@ -70,10 +85,13 @@ export interface StickerSemanticSearchInput {
 }
 
 export interface StickerRepository {
-  setAutomaticRecognitionEnabled(enabled: boolean, updatedAt: string): Promise<void>;
+  /** 识别总开关；关闭时同事务把在途 claim 退回 pending。 */
+  setRecognitionEnabled(enabled: boolean, updatedAt: string): Promise<void>;
+  /** 向量化总开关；只持久化开关，不触碰已有向量与索引发布状态。 */
+  setVectorizationEnabled(enabled: boolean, updatedAt: string): Promise<void>;
   restoreEmbeddingIndexPublication(context: StickerEmbeddingModelContext, expectedRevision: number): Promise<void>;
   listUserStickerProcessing(context: StickerEmbeddingModelContext | null): Promise<StickerProcessingRow[]>;
-  retryAnnotation(stickerId: string, updatedAt: string): Promise<void>;
+  retryAnnotation(stickerId: string, updatedAt: string): Promise<'requested' | 'disabled'>;
   saveEmbeddingFailures(stickers: Sticker[], context: StickerEmbeddingModelContext, revision: number,
     buildId: string | null, error: string, updatedAt: string, signal: AbortSignal): Promise<void>;
   clearEmbeddingFailures(context: StickerEmbeddingModelContext, stickerId?: string): Promise<void>;
@@ -83,6 +101,8 @@ export interface StickerRepository {
   createStickerIfAbsent(sticker: Sticker): Promise<{ sticker: Sticker; reused: boolean }>;
   listGroups(): Promise<StickerGroup[]>;
   listStickers(input?: ListStickersInput): Promise<Sticker[]>;
+  /** 完整用户收藏库，顺序与普通全部列表一致，不受 STICKER_LIST_LIMIT 分页截断。 */
+  listAllUserStickers(): Promise<Sticker[]>;
   searchStickers(input: SearchStickersInput): Promise<Sticker[]>;
   /**
    * 语义检索候选集：只按 ready + 结构化条件过滤，返回全部命中项，
@@ -113,6 +133,8 @@ export interface StickerRepository {
   countStickersInTransaction(transaction: DatabaseTransactionExecutor, ownerAssistantId?: string | null): Promise<number>;
 
   createGroup(input: CreateStickerGroupInput): Promise<StickerGroup>;
+  /** 同一事务内把仍无分组的用户 Sticker 移入既有分组或新建分组；任何冲突整批回滚。 */
+  groupUngroupedStickers(input: GroupUngroupedStickersInput): Promise<StickerGroup>;
   renameGroup(id: string, name: string, updatedAt: string): Promise<StickerGroup>;
   deleteGroup(id: string, updatedAt: string): Promise<boolean>;
   updateStickerMetadata(
@@ -162,11 +184,6 @@ export interface StickerRepository {
   completeAnnotation(
     stickerId: string,
     claimId: string,
-    metadata: StickerAnnotationMetadata,
-    updatedAt: string,
-  ): Promise<Sticker>;
-  completeAnnotationManually(
-    stickerId: string,
     metadata: StickerAnnotationMetadata,
     updatedAt: string,
   ): Promise<Sticker>;

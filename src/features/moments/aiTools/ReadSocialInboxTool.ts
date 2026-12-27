@@ -10,7 +10,7 @@ interface ReadSocialInboxArgs {
 
 export const definition = {
   name: 'readSocialInbox',
-  description: '查看与你有关的未读时刻社交待办；摘要不会标记已读，读详情用 getMomentDetail。查已读或旧时刻用 searchMoments。',
+  description: '看看有没有和你有关的未读时刻提醒。这里只是摘要，不会标成已读；想读完整内容用 getMomentDetail，想翻旧的用 searchMoments。',
   parameters: {
     type: 'object' as const,
     properties: {

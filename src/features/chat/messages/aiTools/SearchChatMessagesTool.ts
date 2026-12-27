@@ -8,7 +8,7 @@ export const SearchChatMessagesTool = {
   name: 'search_chat_messages',
   definition: {
     name: 'search_chat_messages',
-    description: '按关键词回查自己的单聊或仍参加的群聊。匹配聊天正文、附件文件名及已归档通话发言，默认当前会话，英文不区分大小写，从新到旧每页20条。传回 nextOffset 继续查。聊天用 messageId 读附近上下文，文件用 messageId 和 attachmentId 读正文。source=call 是通话发言，用 callId 分页读该通话。未命中只说明关键词没有匹配。',
+    description: '回想你们聊过的话。按关键词在聊天正文、附件文件名和通话发言里找，默认在当前对话里找，英文不分大小写，从新到旧每页 20 条；没找全就把 nextOffset 传回 offset。想看某句话前后的对话用 messageId，想读文件用 messageId 和 attachmentId，通话发言用 callId 分页读。',
     parameters: { type: 'object', properties: {
       conversationId: { type: 'string', minLength: 1, description: '省略使用当前会话；只能访问自己的单聊与仍参加的群' },
       keywords: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string', minLength: 1 }, description: '任一词命中即可，可换用更短的词继续搜索' },

@@ -95,6 +95,7 @@ export interface CompanionScheduleDiagnostics {
     batteryOptimizationExempt: boolean;
   };
   companionSchedulingEnabled: boolean;
+  nextLongingReviewAtEpochMs: number | null;
   events: CompanionScheduleDiagnostic[];
 }
 
@@ -133,6 +134,8 @@ export interface CompanionNativePort {
   getNativeHealth(): Promise<CompanionNativeHealth>;
   getAIScheduleDiagnostics(): Promise<CompanionScheduleDiagnostics>;
   setCompanionSchedulingEnabled(enabled: boolean): Promise<void>;
+  /** 只保留最近一次思念复核，传入空身份时撤销待执行的复核。 */
+  scheduleLongingReview(aiId: string | null, reviewAtEpochMs: number): Promise<void>;
   /** 为一条 AI 日程建立 / 替换独立 keyed native projection。 */
   scheduleAIScheduleTrigger(
     request: AIScheduleTriggerRequest,

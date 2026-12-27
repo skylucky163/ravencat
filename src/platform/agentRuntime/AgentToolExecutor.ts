@@ -11,7 +11,6 @@ import type { AgentToolRegistry } from './AgentToolRegistry';
 
 type AgentToolPreparationRejectionCode =
   | 'TOOL_NOT_ALLOWED'
-  | 'TOOL_NOT_FOUND'
   | 'TOOL_INPUT_INVALID';
 
 type AgentToolPreparation =
@@ -32,19 +31,6 @@ export class AgentToolExecutor {
   constructor(private readonly registry: AgentToolRegistry) {}
 
   prepare(toolCall: ModelToolCall, task: AgentTask): AgentToolPreparation {
-    const tool = this.registry.get(toolCall.name);
-    if (!tool) {
-      return {
-        status: 'rejected',
-        outcome: {
-          status: 'error',
-          code: 'TOOL_NOT_FOUND',
-          retryable: false,
-          modelContent: `工具 ${toolCall.name} 未注册，因此没有执行。请根据现有信息直接回复。`,
-        },
-        closeToolAccess: true,
-      };
-    }
     if (!task.allowedToolNames.includes(toolCall.name)) {
       return {
         status: 'rejected',
@@ -58,6 +44,8 @@ export class AgentToolExecutor {
       };
     }
 
+    // RunLoop 已按本步工具集合整批处理未知名称。
+    const tool = this.registry.get(toolCall.name)!;
     const parsedInput = parseJsonInput(toolCall.arguments);
     if (parsedInput.status === 'invalid') {
       return {
@@ -72,13 +60,16 @@ export class AgentToolExecutor {
       };
     }
     if (!matchesAgentToolInputSchema(parsedInput.value, tool.descriptor.inputSchema)) {
+      const fields = Object.keys(tool.descriptor.inputSchema.properties ?? {});
       return {
         status: 'rejected',
         outcome: {
           status: 'error',
           code: 'TOOL_INPUT_INVALID',
           retryable: true,
-          modelContent: `工具 ${toolCall.name} 的参数不符合 schema，因此没有执行。请按工具定义修正参数后重试或直接回复。`,
+          modelContent: `工具 ${toolCall.name} 的参数不符合 schema，因此没有执行。`
+            + (fields.length ? `已定义的字段有 ${fields.join('、')}。` : '')
+            + '请按工具定义修正参数后重试或直接回复。',
         },
         closeToolAccess: false,
       };

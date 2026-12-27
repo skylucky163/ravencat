@@ -24,7 +24,7 @@ async function result<T>(context: AgentToolExecutionContext, operation: () => Pr
 export const RememberMemoryTool = {
   name: 'remember_memory',
   definition: {
-    name: 'remember_memory', description: '保存一条你希望记得的长期记忆。',
+    name: 'remember_memory', description: '把一件希望以后还记得的事记下来。',
     parameters: { type: 'object', properties: { content: { type: 'string', description: '完整记忆正文' }, summary: { type: 'string', description: '可选的检索摘要，最多 50 个 Unicode 字符', maxLength: 50 } }, required: ['content'], additionalProperties: false },
   },
   execute: (input: { content: string; summary?: string }, context: AgentToolExecutionContext) => result(context, () =>
@@ -34,7 +34,7 @@ export const ConvertExitedGroupHistoryTool = {
   name: 'convert_exited_group_history_to_memory',
   definition: {
     name: 'convert_exited_group_history_to_memory',
-    description: '将自己已退出群聊的冻结摘要与聊天记录交给模型提炼为一条长期记忆，可用 update_memory 继续整理。',
+    description: '把已经退出的群聊里的聊天记录和摘要整理成一条长期记忆，之后可以用 update_memory 继续补充。',
     parameters: { type: 'object', properties: { group_id: { type: 'string', minLength: 1, maxLength: 120,
       description: '自己已退出群聊的 group_id / conversationId' } }, required: ['group_id'], additionalProperties: false },
   },
@@ -44,8 +44,12 @@ export const ConvertExitedGroupHistoryTool = {
 export const RecallMemoryTool = {
   name: 'recall_memory',
   definition: {
-    name: 'recall_memory', description: '检索当前 AI 的独立记忆，返回正文与摘要。query 是语义查询原句，keywords 匹配摘要或正文（不区分大小写／全半角），至少提供一种；关键词优先，向量补充。向量化关闭或不可用时使用 keywords 检索。翻页沿用相同 query/keywords 并传回 nextOffset，offset 0 为首次或刷新。',
-    parameters: { type: 'object', properties: { query: { type: 'string' }, keywords: { type: 'array', items: { type: 'string' } }, offset: { type: 'integer', minimum: 0 } }, required: [], additionalProperties: false },
+    name: 'recall_memory', description: '回想关于对方、自己以及你们共同经历的事情，找回那些一时没想起来的细节。',
+    parameters: { type: 'object', properties: {
+      query: { type: 'string', description: '想找什么，用一句自然的话描述' },
+      keywords: { type: 'array', items: { type: 'string' }, description: '摘要或正文里会出现的词，任一命中即可，不分大小写和全半角；与 query 至少给一个，关键词优先、语义补充' },
+      offset: { type: 'integer', minimum: 0, description: '翻页偏移；首次或刷新用 0，之后沿用同样的 query / keywords 并传回 nextOffset' },
+    }, required: [], additionalProperties: false },
   },
   execute: (input: MemoryRecallInput, context: AgentToolExecutionContext) => result(context, () =>
     recallMemoryForRun(context.task.assistantId, context.runId, input, context.abortSignal)),
@@ -53,7 +57,7 @@ export const RecallMemoryTool = {
 export const UpdateMemoryTool = {
   name: 'update_memory',
   definition: {
-    name: 'update_memory', description: '按 memoryId 更新当前 AI 已有的一条记忆；先用 recall_memory 确认目标。content 会整体替换原正文，需保留仍有效的信息。',
+    name: 'update_memory', description: '修改一条已有的记忆。先用 recall_memory 找到它；content 会整段替换原来的正文，仍然有用的信息要一并写进去。',
     parameters: { type: 'object', properties: {
       memoryId: { type: 'string', description: '已保存或检索结果中的记忆条目 id' },
       content: { type: 'string', description: '更新后的完整记忆正文' },
@@ -66,7 +70,7 @@ export const UpdateMemoryTool = {
 export const ForgetMemoryTool = {
   name: 'forget_memory',
   definition: {
-    name: 'forget_memory', description: '按 memoryId 删除当前 AI 的一条记忆；先确认目标。',
+    name: 'forget_memory', description: '忘掉一条已经不需要的记忆。先用 recall_memory 确认是这一条。',
     parameters: { type: 'object', properties: { memoryId: { type: 'string' } }, required: ['memoryId'], additionalProperties: false },
   },
   execute: (input: { memoryId: string }, context: AgentToolExecutionContext) => result(context, async () =>

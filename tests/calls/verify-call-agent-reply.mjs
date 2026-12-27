@@ -31,14 +31,16 @@ boundaries['@shared/aiTools'] = {
 };
 boundaries['@shared/runtime/abortSignal'] = load('src/shared/runtime/abortSignal.ts');
 boundaries['@shared/runtime/RuntimeSlot'] = load('src/shared/runtime/RuntimeSlot.ts');
+boundaries['@shared/errors/userFacingError'] = load('src/shared/errors/userFacingError.ts');
 boundaries['@shared/diagnostics/TurnTimelineLog'] = { logTurnTimeline() {} };
 boundaries['@shared/prompt'] = { DEFAULT_PRIVATE_CONTEXT_PRIMARY_LIMIT: 30 };
 const speech = load('src/features/speech/application/SpeechText.ts');
 boundaries['@features/speech'] = { ...speech, resolveTextToSpeechModel: async () => null };
-let client;
+let client, clientConfigs = [];
 boundaries['@platform/ai'] = {
   ...load('src/platform/ai/agent/AgentModelGateway.ts'),
-  createAIClient: () => client,
+  createAIClient: (config) => { clientConfigs.push(config); return client; },
+  aiHttpDiagnostics: { attachProtocolRejection: async () => {} },
   ...load('src/platform/ai/errorMapping.ts'),
 };
 boundaries['@platform/agentRuntime'] = load('src/platform/agentRuntime/index.ts');
@@ -60,7 +62,7 @@ function tool(name, execute) {
     idempotency: 'idempotent', inputSchema: { type: 'object' } }, execute };
 }
 function reset(turns, names = ['lookup']) {
-  events = []; requests = []; executed = []; spoken = []; toolStates = [];
+  events = []; requests = []; executed = []; spoken = []; toolStates = []; clientConfigs = [];
   registry = new AgentToolRegistry(); controller = new AbortController();
   call = { id: 'call', state: 'active', chatSessionId: 'chat', aiAssistantId: 'ai', agentId: 'agent' };
   let index = 0;
@@ -132,6 +134,16 @@ reset([{ result: response('普通通话回复。') }]);
 assert.equal((await run({ aiConfig: { ...aiConfig, enableTools: false } })).status, 'completed');
 assert.deepEqual(requests[0].tools, []);
 
+for (const thinkingMode of ['default', 'on', 'off']) {
+  reset([{ result: response('通话三态思考。') }]);
+  const thinkingPolicy = { format: 'thinking' };
+  assert.equal((await run({ aiConfig: { ...aiConfig, enableTools: false, thinkingMode, thinkingPolicy, disableThinking: thinkingMode !== 'off' } })).status, 'completed');
+  assert.equal(clientConfigs.length, 1);
+  assert.equal(clientConfigs[0].thinkingMode, thinkingMode);
+  assert.deepEqual(clientConfigs[0].thinkingPolicy, thinkingPolicy);
+  assert.equal(clientConfigs[0].disableThinking, undefined, '通话 thinkingMode 存在时不向客户端传旧布尔');
+}
+
 reset([{ result: response('', [toolCall('unauthorized', 'not_allowed')]) }]);
 assert.equal((await run()).status, 'failed');
 assert.deepEqual(executed, [], '未授权工具不得执行');
@@ -170,10 +182,10 @@ reset([{ result: response('晚安。[[END_CALL]]') }]);
 assert.equal((await run({ aiConfig: { ...aiConfig, enableTools: false } })).callEnded, true);
 assert.deepEqual(requests[0].tools, [], '挂断信号不依赖工具开关');
 assert.deepEqual(spoken, ['晚安。']);
-// 网络/Provider 失败与模型输出不适合通话分别保留原因。
+// 网络/Provider 失败与模型输出不适合通话分别保留分类原因，且不向用户暴露原始代码或英文报文。
 for (const [turn, expected] of [
-  [{ result: { ...response(''), success: false, error: 'HTTP 429: code=1302，请求并发数超限' }, chunks: [] }, /HTTP 429.*1302/],
-  [{ error: new Error('Network request failed: connection reset') }, /connection reset/],
+  [{ result: { ...response(''), success: false, error: 'HTTP 429: code=1302，请求并发数超限' }, chunks: [] }, /服务当前繁忙或触发了限流.*HTTP 429/],
+  [{ error: new Error('Network request failed: connection reset') }, /无法连接到服务器/],
   [{ result: { ...response(''), finishReason: 'length' } }, /耗尽输出额度/],
   [{ result: { ...response(''), finishReason: 'content_filter' } }, /内容审核.*content_filter/],
   [{ result: response('') }, /没有返回可朗读正文/],
@@ -183,7 +195,7 @@ for (const [turn, expected] of [
   assert.equal(failure.status, 'failed');
   assert.match(failure.errorMessage, expected);
   assert.ok(failure.errorMessage.includes(aiConfig.model));
-  assert.doesNotMatch(failure.errorMessage, /模型服务暂时无法完成回复|RUNTIME_UNAVAILABLE/);
+  assert.doesNotMatch(failure.errorMessage, /模型服务暂时无法完成回复|RUNTIME_UNAVAILABLE|code=1302|connection reset/);
   assert.equal(events.at(-1).text, failure.errorMessage, '通话事实保留与页面相同的具体错误');
   assert.equal(requests.length, 1, '报错不得暗中重试模型');
 }

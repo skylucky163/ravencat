@@ -11,7 +11,7 @@ export interface ReleaseSoftLockArgs {
 
 export const definition = {
   name: 'release_soft_lock',
-  description: '释放自己通过 soft_lock_app 创建的有效锁',
+  description: '把 soft_lock_app 加的限制提前放开。',
   parameters: {
     type: 'object',
     properties: {

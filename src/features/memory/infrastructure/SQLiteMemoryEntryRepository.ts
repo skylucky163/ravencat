@@ -132,6 +132,12 @@ export class SQLiteMemoryEntryRepository implements MemoryRepository {
     });
   }
 
+  async readEntryContent(poolId: string, memoryId: string) {
+    const row = await executor('readEntryContent').getFirstAsync<{ content: string }>(
+      'SELECT content FROM memory_items WHERE pool_id=? AND id=?', [poolId, memoryId]);
+    return row?.content ?? null;
+  }
+
   async listEntries(poolId: string) {
     const rows = await executor('listEntries').getAllAsync<EntryRow>(`${ENTRY_QUERY}
       WHERE m.pool_id = ? ORDER BY m.remembered_at DESC, m.id`, [poolId]);

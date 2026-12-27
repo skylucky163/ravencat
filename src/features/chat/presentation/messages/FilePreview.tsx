@@ -1,12 +1,12 @@
-// 文件预览页面 - 全屏展示文件内容
-import React, { useEffect, useState } from 'react';
+// 文件预览页面 - 分块虚拟列表展示文件内容，避免超大 TXT 单 TextView 排版卡死
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { FlashList } from '@shopify/flash-list';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -21,6 +21,25 @@ interface FilePreviewProps {
   fileName?: string | null;
   mimeType?: string | null;
   onBack?: () => void;
+}
+
+const PREVIEW_CHUNK_CHARACTERS = 3_000;
+
+/** 优先在换行边界切分，并避免把 emoji 代理对拆到两个块。 */
+export function splitFilePreviewChunks(text: string, maxCharacters = PREVIEW_CHUNK_CHARACTERS): string[] {
+  const chunks: string[] = [];
+  let start = 0;
+  while (start < text.length) {
+    let end = Math.min(start + maxCharacters, text.length);
+    if (end < text.length) {
+      const newline = text.lastIndexOf('\n', end);
+      if (newline > start) end = newline + 1;
+      if (end > start + 1 && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) end -= 1;
+    }
+    chunks.push(text.slice(start, end));
+    start = end;
+  }
+  return chunks;
 }
 
 const createStyles = (theme: PresentationTheme) =>
@@ -81,6 +100,7 @@ export default function FilePreview({
   const isTextFile = isChatAttachmentFilePreviewable({
     fileName: fileName || '',
   });
+  const chunks = useMemo(() => (content ? splitFilePreviewChunks(content) : []), [content]);
 
   useEffect(() => {
     if (!fileUri) {
@@ -151,9 +171,13 @@ export default function FilePreview({
     }
 
     return (
-      <ScrollView style={styles.scrollView} contentContainerStyle={styles.scrollContent}>
-        <Text style={styles.fileContent}>{content || ''}</Text>
-      </ScrollView>
+      <FlashList
+        style={styles.scrollView}
+        contentContainerStyle={styles.scrollContent}
+        data={chunks}
+        keyExtractor={(_, index) => String(index)}
+        renderItem={({ item }) => <Text selectable style={styles.fileContent}>{item}</Text>}
+      />
     );
   };
 

@@ -1,5 +1,3 @@
-import { File } from 'expo-file-system';
-
 function hasAscii(bytes: Uint8Array, offset: number, value: string): boolean {
   if (offset < 0 || offset + value.length > bytes.length) return false;
   for (let index = 0; index < value.length; index += 1) {
@@ -84,9 +82,4 @@ export function detectImageAnimation(bytes: Uint8Array): boolean {
     return isAnimatedWebP(bytes);
   }
   return isAnimatedPng(bytes);
-}
-
-/** 文件读取属于导入系统边界，必须在任何 SQLite transaction 之外调用。 */
-export async function inspectImageAnimation(localUri: string): Promise<boolean> {
-  return detectImageAnimation(await new File(localUri).bytes());
 }

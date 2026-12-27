@@ -31,9 +31,11 @@ const baseAIClientGatewayModule = loadTypeScriptModule(
     },
   },
 );
+const protocolRejections = [];
 const chatGatewayModule = loadTypeScriptModule(
   'src/features/chat/reply/agent/ChatAgentModelGateway.ts',
   {
+    '@platform/ai': { aiHttpDiagnostics: { attachProtocolRejection: async input => { protocolRejections.push(input); } } },
     '@platform/agentRuntime': { ...baseAIClientGatewayModule, ...loadTypeScriptModule('src/platform/agentRuntime/AgentRunState.ts') },
     '../application/AutonomousReplyContract': loadTypeScriptModule('src/features/chat/reply/application/AutonomousReplyContract.ts'),
   },
@@ -180,14 +182,15 @@ for (const { transport, tools } of cases) {
     { role: 'tool', toolCallId: 'view', name: 'view_image', content: '图片观察', images: [{ url: 'data:image/png;base64,AAA' }] },
   ];
   const { client } = await runCase(transport, tools, compilePrompt(), history);
-  assert.equal(client.calls[0].options.allowImageContentFallback, false, '工具附图必须真实交付，不能降级后声称看图成功');
+  assert.deepEqual(client.calls[0].messages.at(-1).content.at(-1), { type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } });
 }
 
 for (const testCase of cases) {
   const { client, completed, signal, timelineEvents: events } = await runCase(testCase.transport, testCase.tools);
   assert.equal(client.calls.length, 1, `${testCase.transport} + ${testCase.tools.length} tools 只能调用一次 Provider`);
   const call = client.calls[0];
-  assert.equal(call.options.allowImageContentFallback, true, '聊天图片拒绝允许带未看图说明的文字回复');
+  assert.deepEqual(call.options.diagnosticContext, { runId: 'run-test', stepIndex: 1 },
+    '四条 Provider 分支（chat/chatStream/chatWithTools/chatStreamWithTools）均透传 diagnosticContext');
   assert.deepEqual(call.messages, [
     { role: 'system', content: '角色设定\n\n当前协作状态\n\n其他固定能力规则\n\n原工具使用规则\n\n固定工具包目录\n\n旧摘要段' },
     { role: 'assistant', content: '之前的聊天' },
@@ -207,9 +210,7 @@ for (const testCase of cases) {
   }
 
   assert.equal(call.options.signal, signal, '请求必须透传同一个 abort signal');
-  if (testCase.transport === 'complete') {
-    assert.equal(call.options.allowReasoningLengthRetry, false, 'complete 请求不得在 Runtime 之外隐藏重发');
-  } else {
+  if (testCase.transport === 'stream') {
     assert.equal(typeof call.options.onDelta, 'function', 'stream 请求必须透传增量回调');
   }
   const expectedEvents = testCase.transport === 'complete'
@@ -386,21 +387,22 @@ try {
       diagnosticContext: { sessionId: 'limited', runId: `limited-${exposedTools.length}` } });
     const turn = await limitedGateway.runTurn({ task: {}, history: [], tools: exposedTools, transport: 'complete' });
     assert.equal(requestBodies.length, start + 1, '思考耗尽输出额度时一次模型回合只能发送一次 HTTP 请求');
+    assert.equal(requestBodies[start].max_tokens, 256, '请求额度保持模型配置原值，不由客户端扩额');
     assert.equal(turn.finishReason, 'length', '截断事实应交回 Runtime，不能被第二次生成覆盖');
     assert.equal(turn.reasoningText, '输出额度内只有思考');
     assert.equal(turn.assistantText, '');
   }
-  for (const retryResponse of [
-    { ok: true, data: { choices: [{ finish_reason: 'length', message: { content: '', reasoning_content: '尚未完成' } }] } },
-  ]) {
+  {
     const start = requestBodies.length;
-    queuedResponses.push(retryResponse);
+    queuedResponses.push({ ok: true, data: { choices: [{ finish_reason: 'length', message: { content: '', reasoning_content: '尚未完成' } }] } });
     const result = await client.chatWithTools(explicitMessages, tools, { includeSystemPrompt: false });
     assert.equal(result.success, true);
-    assert.equal(requestBodies.length, start + 2, '失败请求应通过既有重试完成');
-    for (const body of requestBodies.slice(start)) {
-      assert.deepEqual(body.messages, explicitMessages, '重试不得重新注入旧 system');
-    }
+    assert.equal(requestBodies.length, start + 1, '客户端默认路径也不得因思考截断再次发送');
+    assert.equal(result.finishReason, 'length');
+    assert.equal(result.text, '');
+    assert.equal(result.reasoningText, '尚未完成');
+    assert.equal(requestBodies[start].max_tokens, 256, '客户端不得自行扩大 max_tokens');
+    assert.deepEqual(requestBodies[start].messages, explicitMessages, '单次请求不得重新注入旧 system');
   }
   await client.chatWithTools(explicitMessages.slice(1), tools);
   assert.deepEqual(requestBodies.at(-1).messages, [
@@ -557,4 +559,122 @@ try {
   globalThis.XMLHttpRequest = originalXHR;
 }
 
-console.log('Chat model gateway 验证通过：固定目录与上下文、完整消息前缀保留、真实调用记录追加及 Client 单份 system。');
+// 06D：显式 runId/stepIndex 优先与完全无 runId 时不写关联上下文。
+{
+  const client = createClient();
+  const gateway = new ChatAgentModelGateway({ client, initialMessages: [], diagnosticContext: { runId: 'fallback-gw-run' } });
+  const requestBase = { task: {}, history: [], toolBudget: { remainingToolCalls: 1, maxToolCallsPerStep: 1, forceFinalResponse: false },
+    transport: 'complete', signal: new AbortController().signal };
+  await gateway.runTurn({ ...requestBase, tools: [], runId: 'explicit-run', stepIndex: 6 });
+  assert.deepEqual(client.calls.at(-1).options.diagnosticContext, { runId: 'explicit-run', stepIndex: 6 });
+  await gateway.runTurn({ ...requestBase, tools: [toolDescriptor()] });
+  assert.deepEqual(client.calls.at(-1).options.diagnosticContext, { runId: 'fallback-gw-run', stepIndex: 2 });
+  const noRunClient = createClient();
+  const noRunGateway = new ChatAgentModelGateway({ client: noRunClient, initialMessages: [], diagnosticContext: {} });
+  await noRunGateway.runTurn({ ...requestBase, tools: [] });
+  assert.equal(noRunClient.calls.at(-1).options.diagnosticContext, undefined);
+}
+
+// 06D：ChatAgentModelGateway 私聊 4 种 + 群聊 3 种静默拒绝原因码，仍抛 MODEL_PROTOCOL_ERROR 并精确回填。
+{
+  const marker = '[[NO_MESSAGE]]';
+  const oneToolCall = [{ id: 'silence-tool-1', type: 'function', name: 'lookup', arguments: '{}' }];
+  const modelResponseFor = turn => ({
+    success: true, text: turn.assistantText, reasoningText: turn.reasoningText ?? '', error: null,
+    finishReason: turn.finishReason, messageId: 'silence-msg', promptTokens: 1, completionTokens: 1, totalTokens: 2,
+    toolCalls: turn.toolCalls.length ? turn.toolCalls.map(call => ({
+      id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments },
+    })) : null,
+    isToolCall: turn.toolCalls.length > 0,
+  });
+  const baseTurn = overrides => ({ assistantText: '', reasoningText: '', toolCalls: [], finishReason: 'stop', ...overrides });
+  async function runSilenceCase({
+    turn, privateDecline = false, groupDecline = false, history = [], requestRunId = 'gw-silence-run',
+    stepIndex = 3, contextRunId = 'gw-context-run', transport = 'complete',
+  }) {
+    const turnToReturn = baseTurn(turn);
+    const payload = modelResponseFor(turnToReturn);
+    const client = {
+      chat: async () => payload, chatWithTools: async () => payload,
+      chatStream: async () => payload, chatStreamWithTools: async () => payload,
+    };
+    const gateway = new ChatAgentModelGateway({
+      client, initialMessages: [{ role: 'user', content: '合成输入' }],
+      diagnosticContext: { sessionId: 's-silence', runId: contextRunId },
+      canDeclinePrivateReply: privateDecline, canDeclineGroupSpeech: groupDecline,
+    });
+    const before = protocolRejections.length;
+    let caught = null;
+    try {
+      const result = await gateway.runTurn({
+        task: {}, history, tools: turnToReturn.toolCalls.length ? [toolDescriptor()] : [], transport,
+        toolBudget: { remainingToolCalls: 1, maxToolCallsPerStep: 1, forceFinalResponse: false },
+        signal: new AbortController().signal,
+        ...(requestRunId !== null ? { runId: requestRunId } : {}),
+        ...(stepIndex !== null ? { stepIndex } : {}),
+      });
+      return { turn: result, rejections: protocolRejections.slice(before) };
+    } catch (error) {
+      caught = error;
+    }
+    return { error: caught, rejections: protocolRejections.slice(before) };
+  }
+
+  const longMarkerText = `${marker}${'字'.repeat(43)}`;
+  assert.equal(longMarkerText.length, 57);
+  const privateCases = [
+    ['private_silence_with_tools', { assistantText: longMarkerText, toolCalls: oneToolCall }],
+    ['private_silence_with_tools', { assistantText: `${marker}\n有理由但带工具`, toolCalls: oneToolCall }],
+    ['private_silence_truncated', { assistantText: `${marker}\n理由`, finishReason: 'length' }],
+    ['private_silence_missing_reason', { assistantText: marker, finishReason: 'stop' }],
+    ['private_silence_partial_marker', { assistantText: '[[NO_MESS', finishReason: 'stop' }],
+  ];
+  for (const [reason, overrides] of privateCases) {
+    for (const transport of ['complete', 'stream']) {
+      const outcome = await runSilenceCase({
+        turn: overrides, privateDecline: true, transport, requestRunId: null, contextRunId: 'gw-context-fallback',
+      });
+      assert.equal(outcome.error?.code, 'MODEL_PROTOCOL_ERROR', `${reason} 仍抛 MODEL_PROTOCOL_ERROR`);
+      assert.deepEqual(outcome.rejections, [{ runId: 'gw-context-fallback', stepIndex: 3, reason }]);
+    }
+  }
+  // 合法私聊静默放行且不回填。
+  {
+    const valid = await runSilenceCase({ turn: { assistantText: `${marker}\n这次先不打扰` }, privateDecline: true });
+    assert.equal(valid.error ?? null, null);
+    assert.equal(valid.turn.assistantText, `${marker}\n这次先不打扰`);
+    assert.deepEqual(valid.rejections, []);
+  }
+
+  const groupCases = [
+    ['group_silence_with_tools', { turn: { assistantText: marker, toolCalls: oneToolCall } }, []],
+    ['group_silence_format_invalid', { turn: { assistantText: marker } },
+      [{ role: 'assistant', content: '已有历史', reasoningText: '', toolCalls: [] }]],
+    ['group_silence_format_invalid', { turn: { assistantText: `${marker}\n群聊多写一行` } }, []],
+    ['group_silence_format_invalid', { turn: { assistantText: marker, finishReason: 'length' } }, []],
+    ['group_silence_partial_marker', { turn: { assistantText: '[[NO_ME' } }, []],
+  ];
+  for (const [reason, { turn, ...rest }, history] of groupCases) {
+    const outcome = await runSilenceCase({
+      turn, ...rest, history, groupDecline: true, requestRunId: 'gw-group-explicit', stepIndex: 5,
+    });
+    assert.equal(outcome.error?.code, 'MODEL_PROTOCOL_ERROR', `${reason} 仍抛 MODEL_PROTOCOL_ERROR`);
+    assert.deepEqual(outcome.rejections, [{ runId: 'gw-group-explicit', stepIndex: 5, reason }]);
+  }
+  // 群聊裸标记（无历史、无工具、未截断）与 cancelled 均不拒绝。
+  for (const turn of [{ assistantText: marker }, { assistantText: marker, finishReason: 'cancelled' }]) {
+    const ok = await runSilenceCase({ turn, groupDecline: true });
+    assert.equal(ok.error ?? null, null);
+    assert.deepEqual(ok.rejections, []);
+  }
+  // 未提供 stepIndex 时仍按原语义抛 MODEL_PROTOCOL_ERROR，但不猜测关联步序回填。
+  {
+    const noStep = await runSilenceCase({
+      turn: { assistantText: marker }, privateDecline: true, requestRunId: 'no-step-run', stepIndex: null,
+    });
+    assert.equal(noStep.error?.code, 'MODEL_PROTOCOL_ERROR');
+    assert.deepEqual(noStep.rejections, []);
+  }
+}
+
+console.log('Chat model gateway 验证通过：固定目录与上下文、完整消息前缀保留、真实调用记录追加、diagnosticContext 四分支透传及私聊/群静默原因码回填。');

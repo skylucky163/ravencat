@@ -10,6 +10,7 @@ internal class TestCompanionExecutionPort : RavenCatCompanionExecutionPort {
   val headlessStarts = AtomicInteger(0)
   val cancelRequests = AtomicInteger(0)
   val headlessDeliveryEventIds = mutableListOf<String>()
+  val events = mutableListOf<RavenCatCompanionWakeEvent>()
 
   override fun isApplicationBackgroundRunning(context: Context): Boolean = false
 
@@ -17,6 +18,7 @@ internal class TestCompanionExecutionPort : RavenCatCompanionExecutionPort {
     headlessStarts.incrementAndGet()
     val deliveryEventId = event.deliveryEventId ?: event.eventId
     headlessDeliveryEventIds += deliveryEventId
+    events += event
     RavenCatCompanionExecutionHost.signalRunnerCompletion(deliveryEventId)
     return headlessStartAccepted
   }
@@ -30,5 +32,6 @@ internal class TestCompanionExecutionPort : RavenCatCompanionExecutionPort {
     headlessStarts.set(0)
     cancelRequests.set(0)
     headlessDeliveryEventIds.clear()
+    events.clear()
   }
 }

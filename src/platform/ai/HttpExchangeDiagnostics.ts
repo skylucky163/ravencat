@@ -1,4 +1,6 @@
 import * as FileSystem from 'expo-file-system/legacy';
+import { isAIHttpDiagnosticSummary, sanitizeHttpDiagnosticSummary } from './HttpDiagnosticSummary';
+import type { AIHttpDiagnosticSummary, AIProtocolRejectionReason } from './HttpDiagnosticSummary';
 import type { AIProtocolIssue } from './types';
 
 export interface AIHttpExchange {
@@ -13,6 +15,7 @@ export interface AIHttpExchange {
   requestBody: string;
   responseBody: string;
   error: string | null;
+  summary?: AIHttpDiagnosticSummary;
   protocolIssues?: AIProtocolIssue[];
 }
 
@@ -71,6 +74,8 @@ function sanitizeExchange(exchange: AIHttpExchange, apiKey?: string): AIHttpExch
     requestBody: redact(exchange.requestBody),
     responseBody: redact(exchange.responseBody),
     error: exchange.error === null ? null : redact(exchange.error),
+    ...(exchange.summary !== undefined && isAIHttpDiagnosticSummary(exchange.summary)
+      ? { summary: sanitizeHttpDiagnosticSummary(exchange.summary, redact) } : {}),
     ...(exchange.protocolIssues?.length ? { protocolIssues: exchange.protocolIssues.map(issue => ({
       code: redact(issue.code) as AIProtocolIssue['code'], path: redact(issue.path), frame: issue.frame,
     })) } : {}),
@@ -86,6 +91,7 @@ function isExchange(value: unknown): value is AIHttpExchange {
     && (record.transport === 'complete' || record.transport === 'stream')
     && (record.status === null || typeof record.status === 'number')
     && (record.error === null || typeof record.error === 'string')
+    && (record.summary === undefined || isAIHttpDiagnosticSummary(record.summary))
     && (record.protocolIssues === undefined || Array.isArray(record.protocolIssues) && record.protocolIssues.every(issue =>
       typeof issue === 'object' && issue !== null && typeof issue.code === 'string' && typeof issue.path === 'string'
         && Number.isInteger(issue.frame) && issue.frame > 0));
@@ -176,42 +182,19 @@ class HttpExchangeDiagnostics {
   }
 
   async getSnapshot(): Promise<AIHttpDiagnosticsSnapshot> {
+    const identity = (value: string): string => value;
     return this.enqueue(async () => {
       await this.initialize();
-      return { enabled: this.enabled, records: this.records.map((record) => ({ ...record })), error: this.error };
-    });
-  }
-
-  async exportBackupState() {
-    return this.enqueue(async () => {
-      await this.initialize();
-      // 读取或保存失败时不能把缺失记录伪装成完整备份。
-      if (this.error !== null) throw new Error(this.error);
-      return { version: 1 as const, enabled: this.enabled, records: this.records.map((record) => ({ ...record })) };
-    });
-  }
-
-  validateBackupState(state: unknown): void {
-    parseDiagnosticsState(state);
-  }
-
-  async restoreBackupState(value: unknown): Promise<void> {
-    const state = parseDiagnosticsState(value);
-    // 恢复替换整个诊断状态，旧请求不能在替换后把原数据重新写回。
-    this.generation++;
-    return this.enqueue(async () => {
-      try {
-        await this.persist(state.records, state.enabled);
-        this.initialized = true;
-        this.enabled = state.enabled;
-        this.records = state.records;
-        this.error = null;
-      } catch (error) {
-        this.setError('恢复', error);
-        throw error;
-      } finally {
-        this.notify();
-      }
+      return {
+        enabled: this.enabled,
+        records: this.records.map(record => ({
+          ...record,
+          ...(record.summary !== undefined
+            ? { summary: sanitizeHttpDiagnosticSummary(record.summary, identity) } : {}),
+          ...(record.protocolIssues ? { protocolIssues: record.protocolIssues.map(issue => ({ ...issue })) } : {}),
+        })),
+        error: this.error,
+      };
     });
   }
 
@@ -296,6 +279,37 @@ class HttpExchangeDiagnostics {
       }
       this.notify();
     });
+  }
+
+  /** Agent 判拒后按关联键旁路补齐原因码；只改已有记录，任何存储故障都不影响模型运行流程。 */
+  async attachProtocolRejection(input: {
+    runId: string;
+    stepIndex: number;
+    reason: AIProtocolRejectionReason;
+  }): Promise<void> {
+    return this.enqueue(async () => {
+      try {
+        await this.initialize();
+        const index = this.records.findIndex(record =>
+          record.summary?.correlation?.runId === input.runId
+          && record.summary?.correlation?.stepIndex === input.stepIndex);
+        if (index < 0) return;
+        const target = this.records[index];
+        if (!target.summary) return;
+        const nextRecords = this.records.slice();
+        nextRecords[index] = {
+          ...target,
+          summary: { ...target.summary, protocolRejection: { reason: input.reason } },
+        };
+        await this.persist(nextRecords);
+        this.records = nextRecords;
+        this.error = null;
+        this.notify();
+      } catch (error) {
+        this.setError('保存', error);
+        this.notify();
+      }
+    }).catch(() => undefined);
   }
 }
 

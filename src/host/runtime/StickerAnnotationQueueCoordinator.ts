@@ -8,7 +8,7 @@ import {
   recoverInterruptedStickerAnnotations,
   releaseStickerAnnotation,
   subscribeStickerAnnotationPending,
-  subscribeStickerAutomaticRecognitionChanged,
+  subscribeStickerRecognitionChanged,
   StickerAnnotationClaimLostError,
 } from '@features/stickers';
 import { createStickerAnnotationExecutor } from '../composition/StickerAnnotationModelGateway';
@@ -22,7 +22,6 @@ let foregroundActive = false;
 let scheduled: ScheduledInteraction | null = null;
 let running: Promise<void> | null = null;
 let activeAbortController: AbortController | null = null;
-let activeManual = false;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error || '未知识别错误');
@@ -59,7 +58,6 @@ async function runOneStickerAnnotation(): Promise<boolean> {
 
   const abortController = new AbortController();
   activeAbortController = abortController;
-  activeManual = claim.manual;
   try {
     const metadata = await execute(claim.sticker, abortController.signal);
     if (abortController.signal.aborted || !foregroundActive) {
@@ -93,9 +91,10 @@ export function configureStickerAnnotationQueue(): void {
   if (configured) return;
   configured = true;
   subscribeStickerAnnotationPending(requestStickerAnnotationRun);
-  subscribeStickerAutomaticRecognitionChanged(enabled => {
-    if (!enabled && !activeManual) activeAbortController?.abort();
-    requestStickerAnnotationRun();
+  subscribeStickerRecognitionChanged(enabled => {
+    // 识别总开关关闭后手动单张也不再继续，在途请求一律中止。
+    if (enabled) requestStickerAnnotationRun();
+    else activeAbortController?.abort();
   });
 }
 

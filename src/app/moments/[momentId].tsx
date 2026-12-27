@@ -2,7 +2,7 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { MomentDetailScreen } from '@features/moments';
 export default function MomentDetailRoute() {
-  const { momentId } = useLocalSearchParams<{ momentId: string }>();
+  const { momentId, commentId } = useLocalSearchParams<{ momentId: string; commentId?: string }>();
   const router = useRouter();
-  return <MomentDetailScreen key={momentId} momentId={momentId} onBack={() => router.back()} />;
+  return <MomentDetailScreen key={momentId} momentId={momentId} commentId={commentId} onBack={() => router.back()} />;
 }

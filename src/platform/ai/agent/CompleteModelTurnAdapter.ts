@@ -21,8 +21,8 @@ export class CompleteModelTurnAdapter {
     const response = await this.provider.chatWithTools(request.messages, request.tools, {
       toolChoice: request.toolChoice,
       includeSystemPrompt: request.includeSystemPrompt,
-      allowReasoningLengthRetry: false,
       signal: request.signal,
+      diagnosticContext: request.diagnosticContext,
     });
     assertSuccessfulResponse(response);
 
@@ -56,7 +56,7 @@ export class CompleteModelTurnAdapter {
       finishReason,
       ...(response.reasoningReplay ? { reasoningReplay: response.reasoningReplay } : {}),
     });
-    return collector.getResult();
+    return collector.getResult(response.rawAssistantMessage);
   }
 }
 
@@ -67,7 +67,7 @@ export function assertSuccessfulResponse(response: ChatResponse): void {
   if (!response.error) {
     throw new Error('Model provider returned an unsuccessful response without an error');
   }
-  throw Object.assign(new Error(response.error), { parameterRejected: response.parameterRejected });
+  throw new Error(response.error);
 }
 
 function toModelToolCall(toolCall: ToolCall, index: number): ModelToolCall {

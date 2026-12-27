@@ -1,54 +1,38 @@
 /** 统一处理 Chat 回复失败通知，并将可见错误消息持久化到会话时间线。 */
-import type { ChatMessage } from '../../messages/domain/ChatMessage';
+import type { ChatMessage, CreateMessageInput } from '../../messages/domain/ChatMessage';
 import type { IMessageRepository } from '../../messages/domain/MessageRepository';
 import { persistChatMessage } from '../../messages/application/MessagePersistence';
+import { sanitizeUserFacingErrorMessage } from '@shared/errors/userFacingError';
 import { formatMessageTime } from './ChatReplyUtils';
 import type {
   AIReplyRuntimeContext,
   ProcessAIReplyCallbacks,
 } from './ChatReplyTypes';
 
-export function notifyReplyFailed(
-  callbacks: ProcessAIReplyCallbacks,
-  sessionId: string,
-  error: string,
-  message: ChatMessage,
-  correlationId?: string,
-): void {
-  callbacks.onReplyFailed?.({
-    status: 'failed',
-    sessionId,
-    correlationId,
-    text: message.text,
-    previewText: message.text.trim(),
-    messageId: message.id,
-    error,
-  });
+export const EXECUTION_TIMEOUT_ERROR_MESSAGE = '本轮回复等待超时，已自动中止';
+
+export interface ChatErrorMessageActor {
+  agentId?: string | null;
+  displayName?: string | null;
+  runtimeContext?: AIReplyRuntimeContext;
 }
 
-export async function saveErrorMessage(
+export function buildErrorMessagePayload(
   sessionId: string,
   errorMessage: string,
-  repo: IMessageRepository,
-  notifyUI?: (sessionId: string) => void,
-  actor: {
-    agentId?: string | null;
-    displayName?: string | null;
-    runtimeContext?: AIReplyRuntimeContext;
-  } = {}
-): Promise<ChatMessage> {
-  if (actor.runtimeContext?.isRegeneration) throw new Error(errorMessage);
+  actor: ChatErrorMessageActor = {},
+): { message: CreateMessageInput; previewText: string } {
   const now = new Date();
   const timeStr = formatMessageTime(now);
   const createdAt = now.toISOString();
   const agentId = actor.agentId || null;
   const displayName = String(actor.displayName || '').trim();
+  const safeErrorMessage = sanitizeUserFacingErrorMessage(errorMessage, '处理 AI 回复时发生错误，请稍后重试。');
   const visibleErrorMessage = displayName
-    ? `${displayName} 回复失败：${errorMessage}`
-    : `${errorMessage}`;
+    ? `${displayName} 回复失败：${safeErrorMessage}`
+    : `${safeErrorMessage}`;
 
-  return persistChatMessage({
-    repository: repo,
+  return {
     message: {
       sessionId,
       text: visibleErrorMessage,
@@ -90,6 +74,40 @@ export async function saveErrorMessage(
       }),
     },
     previewText: displayName ? `${displayName} 回复失败` : '发生错误',
+  };
+}
+
+export function notifyReplyFailed(
+  callbacks: ProcessAIReplyCallbacks,
+  sessionId: string,
+  error: string,
+  message: ChatMessage,
+  correlationId?: string,
+): void {
+  callbacks.onReplyFailed?.({
+    status: 'failed',
+    sessionId,
+    correlationId,
+    text: message.text,
+    previewText: message.text.trim(),
+    messageId: message.id,
+    error,
+  });
+}
+
+export async function saveErrorMessage(
+  sessionId: string,
+  errorMessage: string,
+  repo: IMessageRepository,
+  notifyUI?: (sessionId: string) => void,
+  actor: ChatErrorMessageActor = {}
+): Promise<ChatMessage> {
+  if (actor.runtimeContext?.isRegeneration) throw new Error(errorMessage);
+  const { message, previewText } = buildErrorMessagePayload(sessionId, errorMessage, actor);
+  return persistChatMessage({
+    repository: repo,
+    message,
+    previewText,
     notifyUI,
   });
 }

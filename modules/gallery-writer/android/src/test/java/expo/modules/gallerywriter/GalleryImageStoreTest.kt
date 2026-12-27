@@ -59,6 +59,20 @@ class GalleryImageStoreTest {
     assertFalse(provider.published)
     assertEquals(1, provider.deleted)
   }
+  @Test fun activityBackgroundOnlyInterruptsForegroundWrites() {
+    val file = File(context.cacheDir, "source").apply { writeText("image") }
+    val foreground = GalleryWriteRequest()
+    provider.onQuery = { foreground.onActivityBackground() }
+    assertEquals("GALLERY_INTERRUPTED", assertThrows(GalleryWriteFailure::class.java) {
+      store.save(file, "image/png", "x.png", foreground)
+    }.code)
+    assertEquals(1, provider.deleted)
+
+    val background = GalleryWriteRequest(allowInBackground = true)
+    provider.onQuery = { background.onActivityBackground() }
+    assertEquals("content://media/external/images/media/1", store.save(file, "image/png", "x.png", background)["uri"])
+    assertTrue(provider.published)
+  }
   @Test fun failedPublicationDeletesPendingImage() {
     provider.failPublication = true
     assertThrows(GalleryWriteFailure::class.java) {

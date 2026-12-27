@@ -88,136 +88,207 @@ interface InvalidChatMetadataRow {
   metadata_json: string;
 }
 
-const MEDIA_ASSET_LEGACY_REFERENCE_QUERY = `
-  SELECT moments_cover_media_asset_id AS asset_id, 'moments_cover' AS reference_kind,
-         id AS owner_id, 'user_profile.moments_cover_media_asset_id' AS location
-  FROM user_profile WHERE moments_cover_media_asset_id IS NOT NULL
-  UNION ALL
-  SELECT media_asset_id AS asset_id, 'wallpaper' AS reference_kind,
-         selection_key AS owner_id, 'profile_wallpaper_selections.media_asset_id' AS location
-  FROM profile_wallpaper_selections WHERE media_asset_id IS NOT NULL
-  UNION ALL
-  SELECT media_asset_id AS asset_id, 'call_background' AS reference_kind,
-         CAST(id AS TEXT) AS owner_id, 'call_background_selection.media_asset_id' AS location
-  FROM call_background_selection WHERE media_asset_id IS NOT NULL
-  UNION ALL
-  SELECT avatar_media_asset_id AS asset_id, 'user_avatar' AS reference_kind,
-         id AS owner_id, 'user_profile.avatar_media_asset_id' AS location
-  FROM user_profile
-  WHERE avatar_media_asset_id IS NOT NULL AND TRIM(avatar_media_asset_id) <> ''
-  UNION ALL
-  SELECT avatar_media_asset_id, 'assistant_avatar', id, 'ai_assistants.avatar_media_asset_id'
-  FROM ai_assistants
-  WHERE avatar_media_asset_id IS NOT NULL AND TRIM(avatar_media_asset_id) <> ''
-  UNION ALL
-  SELECT avatar_media_asset_id, 'group_avatar', id, 'group_chats.avatar_media_asset_id'
-  FROM group_chats
-  WHERE avatar_media_asset_id IS NOT NULL AND TRIM(avatar_media_asset_id) <> ''
-  UNION ALL
-  SELECT media_asset_id, 'moment_media', id, 'moment_media.media_asset_id'
-  FROM moment_media
-  WHERE TRIM(media_asset_id) <> ''
-  UNION ALL
-  SELECT media_asset_id, 'sticker', id, 'stickers.media_asset_id'
-  FROM stickers
-  WHERE TRIM(media_asset_id) <> ''
-  UNION ALL
-  SELECT media_asset_id, 'ai_download', id, 'ai_downloaded_images.media_asset_id'
-  FROM ai_downloaded_images
-  UNION ALL
-  SELECT CAST(tree.value AS TEXT), 'chat_favorite', chat_favorites.id,
-         'chat_favorites.snapshot_json:' || tree.fullkey
-  FROM chat_favorites, json_tree(chat_favorites.snapshot_json) AS tree
-  WHERE tree.type = 'text'
-    AND tree.key IN ('mediaAssetId', 'thumbnailMediaAssetId')
-    AND TRIM(CAST(tree.value AS TEXT)) <> ''
-  UNION ALL
-   SELECT CAST(tree.value AS TEXT), 'chat_favorite', g.id, 'chat_favorite_groups.items_json:' || tree.fullkey
-   FROM chat_favorite_groups g, json_tree(g.items_json) AS tree
-   WHERE tree.type = 'text' AND tree.key IN ('mediaAssetId', 'thumbnailMediaAssetId')
-     AND TRIM(CAST(tree.value AS TEXT)) <> ''
-   UNION ALL
-  SELECT CAST(tree.value AS TEXT),
-         CASE
-           WHEN tree.key = 'thumbnailMediaAssetId' THEN 'chat_thumbnail'
-           WHEN tree.fullkey LIKE '$.attachments[%].mediaAssetId' THEN 'chat_attachment'
-           WHEN tree.fullkey = '$.voice.mediaAssetId' THEN 'chat_voice'
-           WHEN tree.fullkey = '$.sticker.mediaAssetId' THEN 'chat_sticker'
-           ELSE 'chat_attachment'
-         END,
-         messages.id,
-         'messages.metadata_json:' || tree.fullkey
-  FROM messages,
-       json_tree(CASE
-         WHEN json_valid(messages.metadata_json) = 1 THEN messages.metadata_json
-         ELSE NULL
-       END) AS tree
-  WHERE messages.metadata_json IS NOT NULL
-    AND json_valid(messages.metadata_json) = 1
-    AND tree.type = 'text'
-    AND tree.key IN ('mediaAssetId', 'thumbnailMediaAssetId')
-    AND TRIM(CAST(tree.value AS TEXT)) <> ''
-`;
+interface MediaAssetReferenceSource {
+  readonly table: string;
+  readonly sql: string;
+}
 
-const MEDIA_ASSET_REPLY_VERSION_REFERENCE_QUERY = `${MEDIA_ASSET_LEGACY_REFERENCE_QUERY}
-  UNION ALL
-  SELECT CAST(tree.value AS TEXT), 'chat_reply_version', chat_reply_versions.id,
-         'chat_reply_versions.snapshot_json:' || tree.fullkey
-  FROM chat_reply_versions, json_tree(chat_reply_versions.snapshot_json) AS tree
-  WHERE tree.type = 'text'
-    AND tree.key IN ('mediaAssetId', 'thumbnailMediaAssetId')
-    AND TRIM(CAST(tree.value AS TEXT)) <> ''
-`;
+/** 当前 schema 的全部媒体引用源；活动库审计直接全量联合查询，备份快照按实际存在的表筛选。 */
+const CURRENT_MEDIA_ASSET_REFERENCE_SOURCES: readonly MediaAssetReferenceSource[] = [
+  {
+    table: 'user_profile',
+    sql: `
+      SELECT moments_cover_media_asset_id AS asset_id, 'moments_cover' AS reference_kind,
+             id AS owner_id, 'user_profile.moments_cover_media_asset_id' AS location
+      FROM user_profile WHERE moments_cover_media_asset_id IS NOT NULL`,
+  },
+  {
+    table: 'profile_wallpaper_selections',
+    sql: `
+      SELECT media_asset_id AS asset_id, 'wallpaper' AS reference_kind,
+             selection_key AS owner_id, 'profile_wallpaper_selections.media_asset_id' AS location
+      FROM profile_wallpaper_selections WHERE media_asset_id IS NOT NULL`,
+  },
+  {
+    table: 'call_background_selection',
+    sql: `
+      SELECT media_asset_id AS asset_id, 'call_background' AS reference_kind,
+             CAST(id AS TEXT) AS owner_id, 'call_background_selection.media_asset_id' AS location
+      FROM call_background_selection WHERE media_asset_id IS NOT NULL`,
+  },
+  {
+    table: 'user_profile',
+    sql: `
+      SELECT avatar_media_asset_id AS asset_id, 'user_avatar' AS reference_kind,
+             id AS owner_id, 'user_profile.avatar_media_asset_id' AS location
+      FROM user_profile
+      WHERE avatar_media_asset_id IS NOT NULL AND TRIM(avatar_media_asset_id) <> ''`,
+  },
+  {
+    table: 'ai_assistants',
+    sql: `
+      SELECT avatar_media_asset_id AS asset_id, 'assistant_avatar' AS reference_kind,
+             id AS owner_id, 'ai_assistants.avatar_media_asset_id' AS location
+      FROM ai_assistants
+      WHERE avatar_media_asset_id IS NOT NULL AND TRIM(avatar_media_asset_id) <> ''`,
+  },
+  {
+    table: 'group_chats',
+    sql: `
+      SELECT avatar_media_asset_id AS asset_id, 'group_avatar' AS reference_kind,
+             id AS owner_id, 'group_chats.avatar_media_asset_id' AS location
+      FROM group_chats
+      WHERE avatar_media_asset_id IS NOT NULL AND TRIM(avatar_media_asset_id) <> ''`,
+  },
+  {
+    table: 'moment_media',
+    sql: `
+      SELECT media_asset_id AS asset_id, 'moment_media' AS reference_kind,
+             id AS owner_id, 'moment_media.media_asset_id' AS location
+      FROM moment_media
+      WHERE TRIM(media_asset_id) <> ''`,
+  },
+  {
+    table: 'stickers',
+    sql: `
+      SELECT media_asset_id AS asset_id, 'sticker' AS reference_kind,
+             id AS owner_id, 'stickers.media_asset_id' AS location
+      FROM stickers
+      WHERE TRIM(media_asset_id) <> ''`,
+  },
+  {
+    table: 'ai_downloaded_images',
+    sql: `
+      SELECT media_asset_id AS asset_id, 'ai_download' AS reference_kind,
+             id AS owner_id, 'ai_downloaded_images.media_asset_id' AS location
+      FROM ai_downloaded_images`,
+  },
+  {
+    table: 'chat_favorites',
+    sql: `
+      SELECT CAST(tree.value AS TEXT) AS asset_id, 'chat_favorite' AS reference_kind,
+             chat_favorites.id AS owner_id, 'chat_favorites.snapshot_json:' || tree.fullkey AS location
+      FROM chat_favorites, json_tree(chat_favorites.snapshot_json) AS tree
+      WHERE tree.type = 'text'
+        AND tree.key IN ('mediaAssetId', 'thumbnailMediaAssetId')
+        AND TRIM(CAST(tree.value AS TEXT)) <> ''`,
+  },
+  {
+    table: 'chat_favorite_groups',
+    sql: `
+      SELECT CAST(tree.value AS TEXT) AS asset_id, 'chat_favorite' AS reference_kind,
+             g.id AS owner_id, 'chat_favorite_groups.items_json:' || tree.fullkey AS location
+      FROM chat_favorite_groups g, json_tree(g.items_json) AS tree
+      WHERE tree.type = 'text'
+        AND tree.key IN ('mediaAssetId', 'thumbnailMediaAssetId')
+        AND TRIM(CAST(tree.value AS TEXT)) <> ''`,
+  },
+  {
+    table: 'messages',
+    sql: `
+      SELECT CAST(tree.value AS TEXT) AS asset_id,
+             CASE
+               WHEN tree.key = 'thumbnailMediaAssetId' THEN 'chat_thumbnail'
+               WHEN tree.fullkey LIKE '$.attachments[%].mediaAssetId' THEN 'chat_attachment'
+               WHEN tree.fullkey = '$.voice.mediaAssetId' THEN 'chat_voice'
+               WHEN tree.fullkey = '$.sticker.mediaAssetId' THEN 'chat_sticker'
+               ELSE 'chat_attachment'
+             END AS reference_kind,
+             messages.id AS owner_id,
+             'messages.metadata_json:' || tree.fullkey AS location
+      FROM messages,
+           json_tree(CASE
+             WHEN json_valid(messages.metadata_json) = 1 THEN messages.metadata_json
+             ELSE NULL
+           END) AS tree
+      WHERE messages.metadata_json IS NOT NULL
+        AND json_valid(messages.metadata_json) = 1
+        AND tree.type = 'text'
+        AND tree.key IN ('mediaAssetId', 'thumbnailMediaAssetId')
+        AND TRIM(CAST(tree.value AS TEXT)) <> ''`,
+  },
+  {
+    table: 'chat_reply_versions',
+    sql: `
+      SELECT CAST(tree.value AS TEXT) AS asset_id, 'chat_reply_version' AS reference_kind,
+             chat_reply_versions.id AS owner_id, 'chat_reply_versions.snapshot_json:' || tree.fullkey AS location
+      FROM chat_reply_versions, json_tree(chat_reply_versions.snapshot_json) AS tree
+      WHERE tree.type = 'text'
+        AND tree.key IN ('mediaAssetId', 'thumbnailMediaAssetId')
+        AND TRIM(CAST(tree.value AS TEXT)) <> ''`,
+  },
+  {
+    table: 'call_history_entries',
+    sql: `
+      SELECT media_asset_id AS asset_id, 'call_audio' AS reference_kind,
+             id AS owner_id, 'call_history_entries.media_asset_id' AS location
+      FROM call_history_entries WHERE media_asset_id IS NOT NULL`,
+  },
+  {
+    table: 'call_history_images',
+    sql: `
+      SELECT media_asset_id AS asset_id, 'call_snapshot' AS reference_kind,
+             id AS owner_id, 'call_history_images.media_asset_id' AS location
+      FROM call_history_images`,
+  },
+  {
+    table: 'call_ringtone_selection',
+    sql: `
+      SELECT media_asset_id AS asset_id, 'call_ringtone' AS reference_kind,
+             assistant_id || ':' || direction AS owner_id, 'call_ringtone_selection.media_asset_id' AS location
+      FROM call_ringtone_selection WHERE media_asset_id IS NOT NULL`,
+  },
+  {
+    table: 'chat_bubble_presets',
+    sql: `
+      SELECT media_asset_id AS asset_id, 'chat_bubble_skin' AS reference_kind,
+             id AS owner_id, 'chat_bubble_presets.media_asset_id' AS location
+      FROM chat_bubble_presets`,
+  },
+  {
+    table: 'chat_bubble_preset_decorations',
+    sql: `
+      SELECT media_asset_id AS asset_id, 'chat_bubble_decoration' AS reference_kind,
+             id AS owner_id, 'chat_bubble_preset_decorations.media_asset_id' AS location
+      FROM chat_bubble_preset_decorations`,
+  },
+  {
+    table: 'assistant_profile_covers',
+    sql: `
+      SELECT media_asset_id AS asset_id, 'assistant_profile_cover' AS reference_kind,
+             assistant_id AS owner_id, 'assistant_profile_covers.media_asset_id' AS location
+      FROM assistant_profile_covers`,
+  },
+  {
+    table: 'ai_generated_images',
+    sql: `
+      SELECT media_asset_id AS asset_id, 'ai_generated_image' AS reference_kind,
+             id AS owner_id, 'ai_generated_images.media_asset_id' AS location
+      FROM ai_generated_images`,
+  },
+];
 
-const MEDIA_ASSET_CALL_AUDIO_REFERENCE_QUERY = `${MEDIA_ASSET_REPLY_VERSION_REFERENCE_QUERY}
-  UNION ALL
-  SELECT media_asset_id, 'call_audio', id, 'call_history_entries.media_asset_id'
-  FROM call_history_entries WHERE media_asset_id IS NOT NULL
-`;
+/** 仅存在于尚未升级的 151–153 备份快照中的已退役表；升级后由 chat_bubble_presets 接管。 */
+const HISTORICAL_MEDIA_ASSET_REFERENCE_SOURCES: readonly MediaAssetReferenceSource[] = [
+  {
+    table: 'chat_bubble_skins',
+    sql: `
+      SELECT media_asset_id AS asset_id, 'chat_bubble_skin' AS reference_kind,
+             role AS owner_id, 'chat_bubble_skins.media_asset_id' AS location
+      FROM chat_bubble_skins`,
+  },
+  {
+    table: 'chat_bubble_decorations',
+    sql: `
+      SELECT media_asset_id AS asset_id, 'chat_bubble_decoration' AS reference_kind,
+             id AS owner_id, 'chat_bubble_decorations.media_asset_id' AS location
+      FROM chat_bubble_decorations`,
+  },
+];
 
-const MEDIA_ASSET_CALL_IMAGES_REFERENCE_QUERY = `${MEDIA_ASSET_CALL_AUDIO_REFERENCE_QUERY}
-  UNION ALL
-  SELECT media_asset_id, 'call_snapshot', id, 'call_history_images.media_asset_id'
-  FROM call_history_images
-`;
-
-const MEDIA_ASSET_RINGTONE_REFERENCE_QUERY = `${MEDIA_ASSET_CALL_IMAGES_REFERENCE_QUERY}
-  UNION ALL
-  SELECT media_asset_id, 'call_ringtone', assistant_id || ':' || direction, 'call_ringtone_selection.media_asset_id'
-  FROM call_ringtone_selection WHERE media_asset_id IS NOT NULL
-`;
-
-const MEDIA_ASSET_BUBBLE_SKIN_REFERENCE_QUERY = `${MEDIA_ASSET_RINGTONE_REFERENCE_QUERY}
-  UNION ALL
-  SELECT media_asset_id, 'chat_bubble_skin', role, 'chat_bubble_skins.media_asset_id'
-  FROM chat_bubble_skins
-`;
-
-const MEDIA_ASSET_BUBBLE_DECORATION_REFERENCE_QUERY = `${MEDIA_ASSET_BUBBLE_SKIN_REFERENCE_QUERY}
-  UNION ALL
-  SELECT media_asset_id, 'chat_bubble_decoration', id, 'chat_bubble_decorations.media_asset_id'
-  FROM chat_bubble_decorations
-`;
-
-const MEDIA_ASSET_BUBBLE_PRESET_REFERENCE_QUERY = `${MEDIA_ASSET_RINGTONE_REFERENCE_QUERY}
-  UNION ALL
-  SELECT media_asset_id, 'chat_bubble_skin', id, 'chat_bubble_presets.media_asset_id' FROM chat_bubble_presets
-  UNION ALL
-  SELECT media_asset_id, 'chat_bubble_decoration', id, 'chat_bubble_preset_decorations.media_asset_id' FROM chat_bubble_preset_decorations
-`;
-
-const MEDIA_ASSET_REFERENCE_QUERY = `${MEDIA_ASSET_BUBBLE_PRESET_REFERENCE_QUERY}
-  UNION ALL
-  SELECT media_asset_id, 'assistant_profile_cover', assistant_id, 'assistant_profile_covers.media_asset_id'
-  FROM assistant_profile_covers
-`;
-
-// 旧快照在升级前枚举媒体，不能向 165–167 的引用查询引入尚不存在的新表。
-const MEDIA_ASSET_GENERATED_REFERENCE_QUERY = `${MEDIA_ASSET_REFERENCE_QUERY}
-  UNION ALL
-  SELECT media_asset_id, 'ai_generated_image', id, 'ai_generated_images.media_asset_id'
-  FROM ai_generated_images
-`;
+const MEDIA_ASSET_REFERENCE_QUERY = CURRENT_MEDIA_ASSET_REFERENCE_SOURCES
+  .map((source) => source.sql)
+  .join('\n  UNION ALL\n');
 
 /**
  * targeted release 的候选裁决：只对候选 asset id 探测全部引用源。
@@ -390,7 +461,7 @@ async function auditDatabaseWithExecutor(
     `SELECT ${MEDIA_ASSET_COLUMNS} FROM media_assets ORDER BY created_at ASC, id ASC`,
   );
   const referenceRows = await executor.getAllAsync<MediaAssetReferenceRow>(
-    MEDIA_ASSET_GENERATED_REFERENCE_QUERY,
+    MEDIA_ASSET_REFERENCE_QUERY,
   );
   const invalidRows = await executor.getAllAsync<InvalidChatMetadataRow>(
     `SELECT id, metadata_json
@@ -450,20 +521,21 @@ export class SQLiteMediaAssetRepository implements MediaAssetRepository, MediaAs
 
   /** 备份读取 snapshot 自己的引用，不拿活动库的新选择替代已经快照的事实。 */
   async listBackupAssets(executor: DatabaseReadExecutor): Promise<readonly MediaAsset[]> {
-    // 恢复预检读取尚未升级的 staging 快照；版本表从 137 起存在，不能对旧备份执行新表查询。
-    const version = await executor.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
-    // 143 的已安装库存在仅录音和含截图两种结构；恢复预检必须保留实际已有的图片引用。
-    const hasCallImages = version!.user_version === 143
-      && await executor.getFirstAsync("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'call_history_images'") !== null;
-    const references = version!.user_version >= 168 ? MEDIA_ASSET_GENERATED_REFERENCE_QUERY
-      : version!.user_version >= 165 ? MEDIA_ASSET_REFERENCE_QUERY
-      : version!.user_version >= 154 ? MEDIA_ASSET_BUBBLE_PRESET_REFERENCE_QUERY
-      : version!.user_version >= 153 ? MEDIA_ASSET_BUBBLE_DECORATION_REFERENCE_QUERY
-      : version!.user_version >= 151 ? MEDIA_ASSET_BUBBLE_SKIN_REFERENCE_QUERY
-      : version!.user_version >= 146 ? MEDIA_ASSET_RINGTONE_REFERENCE_QUERY
-      : version!.user_version >= 144 || hasCallImages ? MEDIA_ASSET_CALL_IMAGES_REFERENCE_QUERY
-      : version!.user_version === 143 ? MEDIA_ASSET_CALL_AUDIO_REFERENCE_QUERY
-      : version!.user_version >= 137 ? MEDIA_ASSET_REPLY_VERSION_REFERENCE_QUERY : MEDIA_ASSET_LEGACY_REFERENCE_QUERY;
+    // 恢复预检面对尚未升级的外部快照，按快照实际存在的表枚举引用，避免新表或已退役旧表阻断旧备份导入。
+    const existingTables = new Set(
+      (await executor.getAllAsync<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'table'",
+      )).map((row) => row.name),
+    );
+    const referenceQueries = [
+      ...CURRENT_MEDIA_ASSET_REFERENCE_SOURCES,
+      ...HISTORICAL_MEDIA_ASSET_REFERENCE_SOURCES,
+    ]
+      .filter((source) => existingTables.has(source.table))
+      .map((source) => source.sql);
+    const references = referenceQueries.length > 0
+      ? referenceQueries.join('\n  UNION ALL\n')
+      : 'SELECT NULL AS asset_id WHERE 0';
     const rows = await executor.getAllAsync<Omit<MediaAssetRow, 'id'> & { id: string | null; asset_id: string }>(`
       SELECT media_assets.*, referenced.asset_id
       FROM (SELECT DISTINCT asset_id FROM (${references})) AS referenced

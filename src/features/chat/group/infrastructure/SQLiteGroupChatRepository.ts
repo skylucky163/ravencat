@@ -32,6 +32,8 @@ import type {
 import type { CoordinatedDatabaseExecutor, DatabaseTransactionExecutor } from '@platform/persistence';
 
 interface GroupChatRow {
+  streaming_reply: number;
+  allow_multiple_bubbles: number;
   id: string;
   name: string;
   avatar: string | null;
@@ -350,8 +352,16 @@ export class GroupChatRepository implements IGroupChatRepository {
   ): Promise<GroupChat | null> {
     const database: CoordinatedDatabaseExecutor = databaseCoordinator.openTaskExecutor({ name: 'chat.updateGroupProfile', feature: 'chat', priority: 'interactive' });
     const fields: string[] = [];
-    const values: (string | null)[] = [];
+    const values: (string | number | null)[] = [];
 
+    if (input.streamingReply !== undefined) {
+      fields.push('streaming_reply = ?');
+      values.push(Number(input.streamingReply));
+    }
+    if (input.allowMultipleBubbles !== undefined) {
+      fields.push('allow_multiple_bubbles = ?');
+      values.push(Number(input.allowMultipleBubbles));
+    }
     if (input.name !== undefined) {
       fields.push('name = ?');
       values.push(input.name);
@@ -811,7 +821,14 @@ export class GroupChatRepository implements IGroupChatRepository {
     };
   }
 
-  async terminateActiveSpeechPlan(groupId: string): Promise<string | null> {
+  async getCommittedSpeechItemsInTransaction(transaction: DatabaseTransactionExecutor, taskId: string) {
+    return transaction.getAllAsync<{ clientMessageId: string; index: number }>(
+      `SELECT client_message_id AS clientMessageId, turn_item_index AS "index" FROM messages
+       WHERE turn_run_id = ? AND turn_item_index IS NOT NULL ORDER BY turn_item_index`, [taskId],
+    );
+  }
+
+  async terminateActiveSpeechPlan(groupId: string, seal?: (transaction: DatabaseTransactionExecutor) => Promise<void>): Promise<string | null> {
     const now = new Date().toISOString();
     return databaseCoordinator.transaction(
       {
@@ -832,6 +849,7 @@ export class GroupChatRepository implements IGroupChatRepository {
           return null;
         }
 
+        await seal?.(transaction);
         const terminated = await transaction.runAsync(
           `UPDATE group_speech_plans
            SET status = 'terminated', completed_at = ?, updated_at = ?
@@ -1320,6 +1338,8 @@ export class GroupChatRepository implements IGroupChatRepository {
 
   private async mapGroupRowToEntity(row: GroupChatRow): Promise<GroupChat> {
     const group: GroupChat = {
+      streamingReply: row.streaming_reply === 1,
+      allowMultipleBubbles: row.allow_multiple_bubbles === 1,
       id: row.id,
       name: row.name,
       avatar: row.avatar,

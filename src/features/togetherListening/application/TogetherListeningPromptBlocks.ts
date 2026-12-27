@@ -1,6 +1,7 @@
 /** 构造用户拒绝一起听邀请后跟进决策的 Feature 私有 Prompt Blocks。 */
 
 import type { PromptPackBlock, PromptScenarioId } from '@shared/prompt';
+import { formatAssistantPersona } from '@shared/prompt';
 import type { TogetherListeningDeclineFollowUpAIConfig } from './TogetherListeningRuntime';
 
 export const TOGETHER_LISTENING_POST_USER_DECLINE_PROMPT = [
@@ -22,7 +23,7 @@ export const TOGETHER_LISTENING_POST_USER_DECLINE_JSON_CONTRACT = [
 export function buildPostUserDeclinePromptBlocks(
   aiConfig: TogetherListeningDeclineFollowUpAIConfig,
 ): PromptPackBlock[] {
-  const persona = String(aiConfig.systemPrompt || '').trim();
+  const persona = formatAssistantPersona(aiConfig);
   const scenario: PromptScenarioId = 'together_listening.post_user_decline';
   return [
     block('persona.assistant', 'AI 人设', persona, 'persona', false, scenario),

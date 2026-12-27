@@ -1,11 +1,14 @@
-/** 日程只提供触发上下文；展示、工具检查点、正式提交与交付复用普通聊天。 */
+/** 自主唤醒只提供触发上下文；展示、工具检查点、正式提交与交付复用普通聊天。 */
 import { AgentRunEventQueue, AgentRuntimeTerminalError, type AgentRunEvent, type AgentRunModelGateway, type AgentRunResult,
   type AgentRuntimeRequest, type BaseAIClientAgentModelTurn } from '@platform/agentRuntime';
 import type { AgentToolExecutionContext, ToolContext } from '@shared/aiTools';
+import { aiHttpDiagnostics } from '@platform/ai';
 import { getChatMessageRuntimeDependencies } from '../../messages/application/ChatMessageRuntime';
+import { isSubstantiveUserMessage } from '../../messages/domain/SubstantiveUserMessage';
 import { emitChatMessagesUpdated } from '../../messages/events/ChatEvents';
 import { ChatAgentRunFailedError, ChatAgentRunProjector, type FinalAssistantPolicy } from '../agent/ChatAgentRunProjector';
-import { isInvalidPrivateChatSilence } from './AutonomousReplyContract';
+import { privateChatSilenceRejectionReason } from './AutonomousReplyContract';
+import { buildChatTurnAIInput, type ChatTurnAIInput } from './BuildChatTurnAIInput';
 import { ChatReplyRunCancelledError } from './ChatReplyAbort';
 import { getChatReplyRuntimeDependencies } from './ChatReplyRuntimeDependencies';
 import { buildMessageMetadata } from './ChatReplyMetadata';
@@ -15,6 +18,7 @@ import { createSingleTransactionTurnCommit } from './SingleTransactionTurnCommit
 import type { AIReplyConfig, AIReplyRuntimeContext } from './ChatReplyTypes';
 import { getDirectChatBlockForSession } from '../../conversation/application/DirectChatBlocking';
 import { describeDirectChatBlockForAssistant, isDirectChatBlocked } from '../../conversation/domain/DirectChatBlock';
+import type { ConversationTurnExecutionLimit } from '../domain/ConversationTurnRepository';
 import type { ConversationTurnCommitItem } from '../domain/ConversationTurn';
 import type { CreateMessageInput } from '../../messages/domain/ChatMessage';
 
@@ -48,7 +52,8 @@ export interface RunChatVisibleAgentParams {
   runtimeContext: AIReplyRuntimeContext;
   finalAssistantPolicy: FinalAssistantPolicy;
   signal?: AbortSignal;
-  prepare(signal: AbortSignal, privateChatBlockNotice: string): Promise<PreparedChatVisibleAgent>;
+  canCommit?: ConversationTurnExecutionLimit['canCommit'];
+  prepare(signal: AbortSignal, privateChatBlockNotice: string, input?: ChatTurnAIInput): Promise<PreparedChatVisibleAgent>;
 }
 
 export async function runChatVisibleAgent(params: RunChatVisibleAgentParams): Promise<AgentRunResult> {
@@ -64,14 +69,13 @@ export async function runChatVisibleAgent(params: RunChatVisibleAgentParams): Pr
   const presentation = new ChatTurnPresentation(run, params.aiConfig.agentId, params.aiConfig.id, {
     signal: cancellation.signal, executionDeadlineAt: params.runtimeContext.executionDeadlineAt,
   });
-  const persistence = createSingleTransactionTurnCommit(run, params.aiConfig.id, presentation);
   try { await presentation.start(); }
   catch (error) { cancellation.dispose(); throw error; }
   const recordActivity = params.finalAssistantPolicy === 'autonomous_reply';
   const recordTrigger = async () => {
     const now = new Date();
     await repository.upsertStatefulTimelineEntry({ previewText: null, message: {
-      sessionId: params.sessionId, text: 'AI 日程触发', isMe: false, senderType: 'system',
+      sessionId: params.sessionId, text: params.runtimeContext.triggerReason === 'longing' ? '思念唤醒' : 'AI 日程触发', isMe: false, senderType: 'system',
       agentId: params.aiConfig.agentId, status: 'sent', isRead: true,
       clientMessageId: `agent_activity:${params.runId}:started`,
       // 触发来源提供历史定位锚点；终态和响应证据由共享回合与展示事实负责。
@@ -90,11 +94,22 @@ export async function runChatVisibleAgent(params: RunChatVisibleAgentParams): Pr
       shieldedOutput
         ? '私聊正文只会折叠为「屏蔽的消息」，不会作为普通私聊投递。'
         : '本轮的私聊正文不会投递。',
-      '你可以继续处理日程，也可以选择保持沉默。',
+      '你可以继续行动，也可以选择保持沉默。',
       ...(block.assistantAt !== null ? ['你可以直接解除自己设下的拉黑。'] : []),
       ...(block.userAt !== null ? ['用户设下的拉黑只能由用户解除；若要请求解除，可以通过内置邮件工具联系。'] : []),
     ].join('') : '';
-    const prepared = await params.prepare(cancellation.signal, privateChatBlockNotice);
+    const input = run.inputHighWatermark > run.replyCursorAtClaim ? await buildChatTurnAIInput({
+      repository,
+      sessionId: run.sessionId,
+      replyCursorAtClaim: run.replyCursorAtClaim,
+      inputHighWatermark: run.inputHighWatermark,
+      assistantId: params.aiConfig.id!,
+      agentId: params.aiConfig.agentId,
+      signal: cancellation.signal,
+    }) : undefined;
+    const persistence = createSingleTransactionTurnCommit(run, presentation, params.canCommit,
+      input?.userMessages.findLast(isSubstantiveUserMessage)?.createdAt);
+    const prepared = await params.prepare(cancellation.signal, privateChatBlockNotice, input);
     persistence.configureSegmentDelivery!({ aiConfig: params.aiConfig, runtimeContext: params.runtimeContext,
       callbacks: { notifyUI: emitChatMessagesUpdated } });
     const projector = new ChatAgentRunProjector({
@@ -124,7 +139,7 @@ export async function runChatVisibleAgent(params: RunChatVisibleAgentParams): Pr
       presentation.observeRunEvent(event);
       if (event.type === 'model_turn_completed') {
         const turn = prepared.modelGateway.takeCompletedTurn(event.stepIndex);
-        await projector.projectModelTurn(event.stepIndex, turn);
+        await projector.projectModelTurn(event.stepIndex, turn, event.hasUnexposedTools);
       } else await projector.handleEvent(event);
       if (event.type === 'tool_call_started') await presentation.recordToolStart();
     };
@@ -133,10 +148,18 @@ export async function runChatVisibleAgent(params: RunChatVisibleAgentParams): Pr
       ...prepared.request, runId: params.runId, signal: cancellation.signal,
       eventSink: events ? events.enqueue.bind(events) : projectEvent,
       modelGateway: {
-        async runTurn(...args) {
-          const turn = await prepared.modelGateway.runTurn(...args);
-          if (recordActivity && isInvalidPrivateChatSilence(turn)) {
-            throw new AgentRuntimeTerminalError('MODEL_PROTOCOL_ERROR');
+        async runTurn(request, emitModelEvent) {
+          const turn = await prepared.modelGateway.runTurn(request, emitModelEvent);
+          if (recordActivity) {
+            const reason = privateChatSilenceRejectionReason(turn);
+            if (reason) {
+              if (request.runId && request.stepIndex !== undefined) {
+                void aiHttpDiagnostics.attachProtocolRejection({
+                  runId: request.runId, stepIndex: request.stepIndex, reason,
+                });
+              }
+              throw new AgentRuntimeTerminalError('MODEL_PROTOCOL_ERROR');
+            }
           }
           return turn;
         },
@@ -145,7 +168,7 @@ export async function runChatVisibleAgent(params: RunChatVisibleAgentParams): Pr
     });
     await events?.drain();
     const requestError = result.terminalCode === 'MODEL_REQUEST_FAILED'
-      ? prepared.modelGateway.requireModelRequestError() : null;
+      ? (result.error ?? prepared.modelGateway.requireModelRequestError()) : null;
     if (requestError) await projector.failRun(result);
     else {
       try { await projector.completeRun(result); }

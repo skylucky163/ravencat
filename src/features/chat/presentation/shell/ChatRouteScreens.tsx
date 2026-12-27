@@ -360,11 +360,13 @@ export function ChatConversationRouteScreen({
   );
 }
 
-export function ChatMenuRouteScreen({ aiId, onOpenAssistantProfile, onOpenModelSettings, onOpenConversationSettings, onOpenSummary, onOpenCodeLibrary }: {
+export function ChatMenuRouteScreen({ aiId, onOpenAssistantProfile, onOpenModelSettings, onOpenConversationSettings, onOpenContextSettings, onOpenCallSettings, onOpenSummary, onOpenCodeLibrary }: {
   aiId: string;
   onOpenAssistantProfile: () => void;
   onOpenModelSettings: () => void;
   onOpenConversationSettings: () => void;
+  onOpenContextSettings: () => void;
+  onOpenCallSettings: () => void;
   onOpenSummary: () => void;
   onOpenCodeLibrary: () => void;
 }) {
@@ -393,6 +395,8 @@ export function ChatMenuRouteScreen({ aiId, onOpenAssistantProfile, onOpenModelS
       onOpenConversationImport={() => router.openSubScreen('conversationImport')}
       onModelSettings={onOpenModelSettings}
       onChatSettings={onOpenConversationSettings}
+      onContextSettings={onOpenContextSettings}
+      onCallSettings={onOpenCallSettings}
       onChatSummary={onOpenSummary}
       onSearchMessages={() => router.openSubScreen('search')}
       onCallHistory={() => router.openSubScreen('callHistory')}

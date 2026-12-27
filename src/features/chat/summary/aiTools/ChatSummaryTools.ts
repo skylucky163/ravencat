@@ -32,7 +32,7 @@ export const EditPrimarySummaryTool = {
   name: 'edit_primary_summary',
   definition: {
     name: 'edit_primary_summary',
-    description: '按 segmentId 编辑一条一级摘要；先用 search_chat_summaries 确认目标与正文。replace_text 精确替换唯一原文片段；replace_all 整条替换，oldText 必须匹配该条完整正文。原文变化或片段不唯一时拒绝写入。已归纳的一级也能编辑，不联动改写二级摘要。',
+    description: '改写一段一级摘要。先用 search_chat_summaries 找到它并看清现在的正文：replace_text 只换掉其中一段唯一出现的原文，replace_all 整条重写。原文对不上或那一段出现多次时会拒绝，改之前再读一次。已经整理成二级摘要的也能改，二级摘要不会跟着变。',
     parameters: { type: 'object', properties: {
       conversationId: conversationIdProperty, segmentId: segmentIdProperty, ...textEditProperties,
     }, required: ['segmentId', 'mode', 'oldText', 'newText'], additionalProperties: false },
@@ -44,7 +44,7 @@ export const DeletePrimarySummaryTool = {
   name: 'delete_primary_summary',
   definition: {
     name: 'delete_primary_summary',
-    description: '按 segmentId 删除一条一级摘要；先用 search_chat_summaries 确认目标，并传入其完整正文 expectedContent。正文已变化时拒绝删除。已归纳的一级也能删除，不删除聊天原文、不回退处理进度，也不改写已形成的二级摘要。',
+    description: '删掉一段一级摘要。先用 search_chat_summaries 找到它，并把它的完整正文一起传进来确认没找错；正文已经变了就删不掉。聊天原文和已经形成的二级摘要都不受影响。',
     parameters: { type: 'object', properties: {
       conversationId: conversationIdProperty, segmentId: segmentIdProperty,
       expectedContent: { type: 'string', minLength: 1, description: '刚查询到的该条一级摘要完整正文，用于确认删除目标仍是同一份内容' },
@@ -58,7 +58,7 @@ export const GetSecondarySummaryTool = {
   name: 'get_secondary_summary',
   definition: {
     name: 'get_secondary_summary',
-    description: '读取来源会话的完整二级摘要正文，按上下文顺序合并展示，供编辑前确认。没有二级摘要时 content 为空。关闭自动注入时仍可读取。',
+    description: '读一段对话整理后的二级摘要全文，按先后顺序连起来看，改之前先确认现在的内容。还没有二级摘要时 content 为空。',
     parameters: { type: 'object', properties: { conversationId: conversationIdProperty }, required: [], additionalProperties: false },
   },
   execute: (input: { conversationId?: string }, context: AgentToolExecutionContext) =>
@@ -68,7 +68,7 @@ export const EditSecondarySummaryTool = {
   name: 'edit_secondary_summary',
   definition: {
     name: 'edit_secondary_summary',
-    description: '编辑已保存的二级摘要；先用 get_secondary_summary 确认正文。replace_text 精确替换唯一匹配的原文片段；replace_all 整体替换全部二级正文，oldText 必须是读取到的完整正文。原文不匹配或片段重复时拒绝写入，请重新读取并调整；保留仍有效的信息，不修改一级原摘要。',
+    description: '改写已经整理好的二级摘要。先用 get_secondary_summary 读一遍：replace_text 只换掉其中一段唯一出现的原文，replace_all 整体重写。对不上或那一段重复出现时会拒绝，再读一次然后调整；仍然有用的信息别丢，一级摘要不会被改动。',
     parameters: { type: 'object', properties: {
       conversationId: conversationIdProperty,
       ...textEditProperties,

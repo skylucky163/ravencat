@@ -25,6 +25,8 @@ export interface ChatDetailAIAssistantLike {
   apiBaseUrl: string;
   temperature?: number | null;
   topP?: number | null;
+  thinkingMode?: import('@platform/ai').ThinkingMode;
+  thinkingPolicy?: import('@platform/ai').ThinkingPolicy;
   disableThinking?: boolean;
   reasoningEffort?: import('@platform/ai').ReasoningEffort;
   maxTokens?: number | null;
@@ -34,6 +36,9 @@ export interface ChatDetailAIAssistantLike {
   groupContextPrimaryLimit?: number;
   groupContextSecondaryLimit?: number;
   systemPrompt?: string;
+  gender?: string | null;
+  age?: number | null;
+  signature?: string | null;
   enableTools?: boolean;
   allowMultipleBubbles?: boolean;
   streamingReply?: boolean | null;
@@ -128,7 +133,9 @@ export function buildAIRequestConfig(
     apiBaseUrl: aiAssistant.apiBaseUrl,
     temperature: aiAssistant.temperature,
     topP: aiAssistant.topP,
-    disableThinking: aiAssistant.disableThinking,
+    thinkingMode: aiAssistant.thinkingMode,
+    disableThinking: aiAssistant.thinkingMode === undefined ? aiAssistant.disableThinking : undefined,
+    thinkingPolicy: aiAssistant.thinkingPolicy,
     reasoningEffort: aiAssistant.reasoningEffort,
     maxTokens: aiAssistant.maxTokens,
     maxTokensField: aiAssistant.maxTokensField,
@@ -137,6 +144,9 @@ export function buildAIRequestConfig(
     groupContextPrimaryLimit: aiAssistant.groupContextPrimaryLimit,
     groupContextSecondaryLimit: aiAssistant.groupContextSecondaryLimit,
     systemPrompt: aiAssistant.systemPrompt,
+    gender: aiAssistant.gender,
+    age: aiAssistant.age,
+    signature: aiAssistant.signature,
     enableTools: aiAssistant.enableTools,
     manualReply: aiAssistant.manualReply,
     allowMultipleBubbles: aiAssistant.allowMultipleBubbles,

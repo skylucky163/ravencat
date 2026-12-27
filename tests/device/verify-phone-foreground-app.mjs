@@ -117,9 +117,8 @@ for (const relativePath of phoneToolBoundaryFiles) {
     imports.every((specifier) => (
       !specifier.includes('screenCapture')
       && !specifier.includes('companion')
-      && !specifier.includes('SelfWake')
     )),
-    `${relativePath} 不得依赖 Screen Observation、Companion 或 WAKE`,
+    `${relativePath} 不得依赖 Screen Observation 或 Companion`,
   );
 }
 

@@ -21,6 +21,7 @@ import {
 } from './AgentRunState';
 import {
   AgentRunLoop,
+  type AgentDeferredToolPackageHint,
   type AgentRunLoopContext,
   type AgentRunModelGateway,
 } from './AgentRunLoop';
@@ -40,6 +41,7 @@ export interface AgentRuntimeRequest {
   signal?: AbortSignal;
   eventSink?: AgentRunEventSink;
   resolveVisibleToolNames?: () => readonly string[];
+  resolveDeferredToolPackage?: (toolName: string) => AgentDeferredToolPackageHint | undefined;
 }
 
 export class AgentRuntime {
@@ -62,7 +64,7 @@ export class AgentRuntime {
 
   async run(request: AgentRuntimeRequest): Promise<AgentRunResult> {
     validateAgentTaskBudget(request.task);
-    const { runId, task, initialHistory, eventSink, resolveVisibleToolNames } = request;
+    const { runId, task, initialHistory, eventSink, resolveVisibleToolNames, resolveDeferredToolPackage } = request;
     if (this.activeRunIds.has(runId)) {
       throw new Error(`Agent run ${runId} is already active`);
     }
@@ -75,6 +77,7 @@ export class AgentRuntime {
         signal: request.signal ?? new AbortController().signal,
         eventSink,
         resolveVisibleToolNames,
+        resolveDeferredToolPackage,
       });
     } finally {
       this.activeRunIds.delete(runId);
@@ -94,7 +97,9 @@ export class AgentRuntime {
     } catch (error) {
       const terminalCode = error instanceof AgentRuntimeTerminalError ? error.code
         : context.signal.aborted ? terminalCodeForAgentCancellation(context.signal) : 'RUNTIME_UNAVAILABLE';
-      if (!(error instanceof AgentRuntimeTerminalError) && !context.signal.aborted) {
+      if (error instanceof AgentRuntimeTerminalError && error.terminalError) {
+        executionError = error.terminalError;
+      } else if (!(error instanceof AgentRuntimeTerminalError) && !context.signal.aborted) {
         executionError = error instanceof Error ? error : new Error(String(error));
       }
       const step = state.steps[state.steps.length - 1];

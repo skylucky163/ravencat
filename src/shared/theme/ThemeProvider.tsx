@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type {
   ChatColorOverrides,
@@ -35,7 +35,7 @@ function applyChatColorOverrides(
   base: PresentationTheme,
   overrides: ChatColorOverrides
 ): PresentationTheme {
-  if (!overrides.userText && !overrides.aiText) {
+  if (Object.keys(overrides).length === 0) {
     return base;
   }
   return {
@@ -44,19 +44,28 @@ function applyChatColorOverrides(
       ...base.colors,
       chat: {
         ...base.colors.chat,
-        userText: overrides.userText ?? base.colors.chat.userText,
-        aiText: overrides.aiText ?? base.colors.chat.aiText,
+        ...overrides,
       },
     },
   };
 }
 
+interface ThemeSelection {
+  themeId: PresentationThemeId;
+  chatColorOverrides: ChatColorOverrides;
+}
+
 export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
-  const [themeId, setThemeIdState] = useState<PresentationThemeId>(DEFAULT_THEME_ID);
-  const [baseTheme, setBaseTheme] = useState<PresentationTheme>(getThemeById(DEFAULT_THEME_ID));
-  const [chatColorOverrides, setChatColorOverridesState] = useState<ChatColorOverrides>({});
+  const [selection, setSelection] = useState<ThemeSelection>({ themeId: DEFAULT_THEME_ID, chatColorOverrides: {} });
+  const currentSelection = useRef(selection);
+  const switchRequest = useRef(0);
   const [glassBlurRadius, setGlassBlurRadiusState] = useState<number>();
   const [chatFooter, setChatFooterState] = useState<ChatFooterSettings>(DEFAULT_CHAT_FOOTER_SETTINGS);
+
+  const updateSelection = useCallback((next: ThemeSelection) => {
+    currentSelection.current = next;
+    setSelection(next);
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
@@ -67,55 +76,49 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
       ]);
       const storedOverrides = await loadChatColorOverrides(storedId);
       if (isMounted) {
-        setThemeIdState(storedId);
-        setBaseTheme(applyChatColorOverrides(getThemeById(storedId), storedOverrides));
-        setChatColorOverridesState(storedOverrides);
+        if (switchRequest.current === 0 && currentSelection.current === initialSelection) {
+          updateSelection({ themeId: storedId, chatColorOverrides: storedOverrides });
+        }
         setGlassBlurRadiusState(storedBlurRadius);
         setChatFooterState(storedChatFooter);
       }
     };
 
+    const initialSelection = currentSelection.current;
     void init();
 
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [updateSelection]);
 
   const setThemeId = useCallback(async (nextId: PresentationThemeId) => {
     const disabledReason = getThemeSelectionDisabledReason(nextId);
     if (disabledReason) {
       throw new Error(disabledReason);
     }
-    setThemeIdState(nextId);
-    const storedOverrides = await loadChatColorOverrides(nextId);
-    setBaseTheme(applyChatColorOverrides(getThemeById(nextId), storedOverrides));
-    setChatColorOverridesState(storedOverrides);
+    const request = ++switchRequest.current;
+    if (nextId !== currentSelection.current.themeId) {
+      const storedOverrides = await loadChatColorOverrides(nextId);
+      // 外观页一次发布主题及其配色，后发的选择不能被较晚返回的读取覆盖。
+      if (request !== switchRequest.current) return;
+      updateSelection({ themeId: nextId, chatColorOverrides: storedOverrides });
+    }
     await saveThemeId(nextId);
-  }, []);
+  }, [updateSelection]);
 
-  const setChatColorOverride = useCallback(
-    async (token: ChatColorToken, color: string) => {
-      const nextOverrides: ChatColorOverrides = {
-        ...chatColorOverrides,
-        [token]: color,
-      };
-      setChatColorOverridesState(nextOverrides);
-      setBaseTheme(applyChatColorOverrides(getThemeById(themeId), nextOverrides));
-      await saveChatColorOverrides(themeId, nextOverrides);
-    },
-    [chatColorOverrides, themeId]
-  );
+  const updateChatColorOverride = useCallback(async (token: ChatColorToken, color?: string) => {
+    const { themeId, chatColorOverrides } = currentSelection.current;
+    const nextOverrides = { ...chatColorOverrides };
+    if (color === undefined) delete nextOverrides[token];
+    else nextOverrides[token] = color;
+    updateSelection({ themeId, chatColorOverrides: nextOverrides });
+    await saveChatColorOverrides(themeId, nextOverrides);
+  }, [updateSelection]);
 
   const resetChatColorOverride = useCallback(
-    async (token: ChatColorToken) => {
-      const nextOverrides: ChatColorOverrides = { ...chatColorOverrides };
-      delete nextOverrides[token];
-      setChatColorOverridesState(nextOverrides);
-      setBaseTheme(applyChatColorOverrides(getThemeById(themeId), nextOverrides));
-      await saveChatColorOverrides(themeId, nextOverrides);
-    },
-    [chatColorOverrides, themeId]
+    (token: ChatColorToken) => updateChatColorOverride(token),
+    [updateChatColorOverride]
   );
 
   const setGlassBlurRadius = useCallback(async (radius: number) => {
@@ -138,8 +141,9 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
     await saveChatFooterSettings(next);
   }, [chatFooter]);
 
-  // 模糊覆盖层独立于聊天颜色，切换主题或修改文字颜色不会丢失玻璃偏好。
+  const { themeId, chatColorOverrides } = selection;
   const theme = useMemo<PresentationTheme>(() => {
+    const baseTheme = applyChatColorOverrides(getThemeById(themeId), chatColorOverrides);
     if (!baseTheme.effects.glass.enabled || glassBlurRadius === undefined) return baseTheme;
     return {
       ...baseTheme,
@@ -148,7 +152,7 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
         glass: { ...baseTheme.effects.glass, blurRadius: glassBlurRadius },
       },
     };
-  }, [baseTheme, glassBlurRadius]);
+  }, [themeId, chatColorOverrides, glassBlurRadius]);
 
   const value: ThemeContextValue = {
     theme,
@@ -156,7 +160,7 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
     setThemeId,
     availableThemes: AVAILABLE_THEMES,
     chatColorOverrides,
-    setChatColorOverride,
+    setChatColorOverride: updateChatColorOverride,
     resetChatColorOverride,
     setGlassBlurRadius,
     chatFooter,

@@ -6,23 +6,23 @@ import { SCHEMAS, INDEXES } from './schema';
 import { migrateChatBubbleSkinPresets, migrateChatBubbleSkinOwnership } from './chatBubbleSkinPresetMigration';
 import { DEFAULT_RECORDS_SQL } from './defaultRecords';
 import { migrateMemoryTriggerGroups, migrateMemoryEmbeddingVectorSnapshot } from './memoryV3Schema';
-import { migrateSecondaryChatSummary, migrateFixedChatContext, migrateFixedChatContextTurn, migrateChatSummaryModels, migrateChatSummaryPrimaryLimit, migrateChatSummaryWorkQueue } from './chatSummarySchema';
+import { migrateSecondaryChatSummary, migrateFixedChatContext, migrateFixedChatContextTurn, migrateChatSummaryModels, migrateChatSummaryPrimaryLimit, migrateChatSummaryWorkQueue, migrateChatSummaryCallSources } from './chatSummarySchema';
 import { migrateStickerOwnership } from './stickerOwnershipMigration';
 import { migrateApplicationSettingsTools } from './applicationSettingsMigration';
 import { migrateChatTurnObservability } from './chatTurnObservabilitySchema';
 import { migrateAssistantNicknameHistory } from './assistantNicknameHistoryMigration';
 import { migrateChatTurnPublication, migrateChatTurnDisplayReadState } from './chatTurnPresentationSchema';
 import { migrateGroupMembership } from './groupMembershipSchema';
-import { migrateMomentAnalysisErrorMessage } from './momentsSchema';
-import { migrateAIScheduleContext, migrateAIScheduleTiming } from './ravenCatCompanionSchema';
-import { migrateStickerEmbeddingIndexControl, migrateStickerRecognitionPolicy } from './stickerSchema';
+import { migrateMomentAnalysisErrorMessage, migrateMomentInbox } from './momentsSchema';
+import { migrateAIScheduleContext, migrateAIScheduleTiming, migrateCompanionNaturalTimeAndSilence } from './ravenCatCompanionSchema';
+import { migrateStickerEmbeddingIndexControl, migrateStickerRecognitionPolicy, migrateStickerVectorizationPolicy } from './stickerSchema';
 import { migrateChatFavoriteIdentities } from './chatFavoriteSchema';
 import { migrateChatCodeLibrary } from './chatCodePreviewSchema';
 import { addColumnIfMissing } from './schemaColumnGuard';
 import { migrateAssistantMailRecipients } from './mailSchema';
 
-/** 187 为应用内邮件保存 AI 收件人身份。 */
-export const DATABASE_SCHEMA_VERSION = 189;
+/** 206 将按模型保存的思考协议配置分别归属到服务 Key 和未绑定服务的角色直填连接。 */
+export const DATABASE_SCHEMA_VERSION = 206;
 /** 114/115 是旧代码里的迁移编号；已发布数据库实际停在 user_version=108。 */
 const PUBLIC_RELEASE_VERSION = 108;
 
@@ -119,11 +119,13 @@ export async function runMigrations(db: DatabaseWriteExecutor): Promise<void> {
       await addColumnIfMissing(db, 'ai_assistants', 'nickname', 'TEXT');
     }
     if (!fresh && version < 126) await migrateChatSummaryModels(db);
-    // 工具包暴露只是临时选择，不兼容旧三轮状态；重建空表，其他业务资料保持不变。
-    if (!fresh && version < 127) await db.execAsync('DROP TABLE IF EXISTS chat_tool_package_exposure;');
+    if (!fresh && version < 196) await migrateChatSummaryCallSources(db);
+    // 工具包展开只存在于单次 Agent Run，旧持久状态退役为普通删除。
+    if (!fresh && version < 195) await db.execAsync('DROP TABLE IF EXISTS chat_tool_package_exposure;');
     for (const [name, sql] of Object.entries(SCHEMAS)) {
       await db.execAsync(name === 'modelServices' && !fresh && version < 176 ? LEGACY_MODEL_SERVICE_SCHEMA : sql);
     }
+    if (!fresh && version < 194) await migrateMomentInbox(db);
     if (!fresh && version < 175) {
       await addColumnIfMissing(db, 'moments', 'edited_at', 'TEXT');
       await addColumnIfMissing(db, 'moments', 'edit_revision', 'INTEGER NOT NULL DEFAULT 0');
@@ -132,6 +134,7 @@ export async function runMigrations(db: DatabaseWriteExecutor): Promise<void> {
     if (!fresh && version < 169) await migrateChatFavoriteIdentities(db);
     if (!fresh && version < 162) await migrateStickerEmbeddingIndexControl(db);
     if (!fresh && version < 163) await migrateStickerRecognitionPolicy(db);
+    if (!fresh && version < 198) await migrateStickerVectorizationPolicy(db);
     if (!fresh && version < 164) await migrateMemoryEmbeddingVectorSnapshot(db);
     if (!fresh && version < 154) await migrateChatBubbleSkinPresets(db, version);
     if (!fresh && version === 154) await migrateChatBubbleSkinOwnership(db);
@@ -199,6 +202,7 @@ export async function runMigrations(db: DatabaseWriteExecutor): Promise<void> {
     }
     if (!fresh) await migrateApplicationSettingsTools(db);
     if (!fresh && version < 170) await migrateAIScheduleTiming(db);
+    if (!fresh && version < 197) await migrateCompanionNaturalTimeAndSilence(db);
     if (!fresh && version !== 116 && version !== 117 && version !== 118 && version !== 119 && version !== 120 && version !== 121 && version !== 122 && version !== 123 && version !== 124 && version !== 125 && version !== 126 && version !== 127 && version !== 128 && version !== 129 && version !== 130 && version !== 131 && version !== 132 && version !== 133 && version !== 134 && version !== 135 && version !== 136 && version !== 137 && version !== 138 && version !== 139 && version !== 140 && version !== 141 && version !== 142 && version !== 143 && version !== 144 && version !== 145 && version !== 146 && version !== 147 && version !== 148 && version !== 149 && version !== 150 && version !== 151 && version !== 152 && version !== 153 && version !== 154 && version !== 155 && version !== 156 && version !== 157 && version !== 158 && version !== 159 && version !== 160 && version !== 161 && version !== 162 && version !== 163 && version !== 164 && version !== 165 && version !== 166 && version !== 167 && version !== 168 && version !== 169 && version !== 170 && version !== 171 && version !== 172 && version !== 173 && version !== 174 && version !== 175 && version !== 176 && version !== 177 && version !== 178 && version !== 179 && version !== 182) {
       // 纳入公开版115的定向修复：只清理无有效主体的 MCP 授权，正常授权原样保留。
       await db.execAsync(`
@@ -235,6 +239,69 @@ export async function runMigrations(db: DatabaseWriteExecutor): Promise<void> {
       }
     }
     if (!fresh && version < 186) await migrateFixedChatContextTurn(db);
+    if (!fresh && version < 190) await addColumnIfMissing(db, 'messages', 'model_replay_json', 'TEXT');
+    if (!fresh && version < 199) {
+      await addColumnIfMissing(db, 'ai_assistants', 'gender', "TEXT NOT NULL DEFAULT ''");
+      await addColumnIfMissing(db, 'ai_assistants', 'age', "INTEGER CHECK (age IS NULL OR (typeof(age) = 'integer' AND age >= 0))");
+      await addColumnIfMissing(db, 'ai_assistants', 'signature', "TEXT NOT NULL DEFAULT ''");
+    }
+    if (!fresh && version < 200) {
+      await addColumnIfMissing(db, 'raven_cat_contact_settings', 'stop_follow_up_on_manual_message',
+        'INTEGER NOT NULL DEFAULT 1 CHECK (stop_follow_up_on_manual_message IN (0,1))');
+    }
+    if (!fresh && version < 201) {
+      const columns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(raven_cat_ai_schedules)');
+      if (columns.some(column => column.name === 'next_follow_up_minutes')) {
+        await db.execAsync('ALTER TABLE raven_cat_ai_schedules DROP COLUMN next_follow_up_minutes;');
+      }
+    }
+    if (!fresh && version < 202) {
+      await addColumnIfMissing(db, 'raven_cat_ai_schedules', 'longing_follow_up',
+        'INTEGER NOT NULL DEFAULT 0 CHECK (longing_follow_up IN (0,1))');
+      await addColumnIfMissing(db, 'raven_cat_longing_runs', 'follow_up_stopped',
+        'INTEGER NOT NULL DEFAULT 0 CHECK (follow_up_stopped IN (0,1))');
+      // 续轮 ID 由父回合生成，沿已保存的执行关系还原旧思念续轮；普通日程接替后会开启自己的续轮来源。
+      await db.execAsync(`WITH RECURSIVE longing_follow_ups(schedule_id, claimed_by_run_id) AS (
+        SELECT s.schedule_id, s.claimed_by_run_id FROM raven_cat_longing_runs r JOIN raven_cat_ai_schedules s
+          ON s.schedule_id='unanswered:' || r.run_id AND s.trigger_kind='unanswered'
+        UNION
+        SELECT s.schedule_id, s.claimed_by_run_id FROM longing_follow_ups p JOIN raven_cat_ai_schedules s
+          ON s.schedule_id='unanswered:' || p.claimed_by_run_id AND s.trigger_kind='unanswered'
+      ) UPDATE raven_cat_ai_schedules SET longing_follow_up=1
+      WHERE schedule_id IN (SELECT schedule_id FROM longing_follow_ups);`);
+    }
+    if (!fresh && version < 191) {
+      await addColumnIfMissing(db, 'group_chats', 'streaming_reply', 'INTEGER NOT NULL DEFAULT 0 CHECK (streaming_reply IN (0, 1))');
+      await addColumnIfMissing(db, 'group_chats', 'allow_multiple_bubbles', 'INTEGER NOT NULL DEFAULT 1 CHECK (allow_multiple_bubbles IN (0, 1))');
+    }
+    if (!fresh && version < 203) {
+      await addColumnIfMissing(
+        db,
+        'ai_assistants',
+        'thinking_mode',
+        "TEXT NOT NULL DEFAULT 'on' CHECK (thinking_mode IN ('default', 'on', 'off'))",
+      );
+      await db.execAsync(
+        "UPDATE ai_assistants SET thinking_mode = CASE WHEN disable_thinking = 1 THEN 'off' ELSE 'on' END;",
+      );
+    }
+    if (!fresh && version < 204) {
+      // 旧索引因查询使用 COALESCE(is_read, 0) = 0 无法过滤已读消息，且会干扰规划器选用新的部分索引。
+      await db.execAsync('DROP INDEX IF EXISTS idx_messages_unread_lookup;');
+    }
+    if (!fresh && version < 205) {
+      // 旧版本撤销重写未同步清理未绑定展示项，升级时一次性清掉非开放终态重写回合的孤儿残片。
+      await db.execAsync(`DELETE FROM chat_turn_display_items
+        WHERE message_id IS NULL AND run_id IN (
+          SELECT p.run_id FROM chat_turn_presentations p
+          JOIN conversation_turn_runs r ON r.run_id = p.run_id
+          WHERE p.state <> 'open' AND r.kind = 'regenerate' AND r.status IN ('failed', 'cancelled', 'superseded')
+        );`);
+    }
+    if (!fresh && version < 206) {
+      await addColumnIfMissing(db, 'model_service_configs', 'thinking_policies_json', 'TEXT');
+      await addColumnIfMissing(db, 'ai_assistants', 'thinking_policies_json', 'TEXT');
+    }
     await db.execAsync(`PRAGMA user_version = ${DATABASE_SCHEMA_VERSION};`);
     await db.execAsync('COMMIT;');
   } catch (error) {

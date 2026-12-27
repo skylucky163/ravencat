@@ -132,7 +132,7 @@ export interface AccessibilityAssistantState {
     packageName: string;
     version: string;
     downloadUrl: string;
-    downloadAvailable: boolean;
+    canInstall: boolean;
   };
 }
 
@@ -153,6 +153,7 @@ export interface DeviceObserverPort {
   recognizeScreenshotText(uri: string): Promise<DeviceObserverOcrSnapshot>;
   deleteScreenshot(uri: string): Promise<void>;
   openAccessibilitySettings(): Promise<void>;
+  addAccessibilityStateChangeListener(listener: () => void): { remove: () => void };
   getAccessibilityAssistantState(): Promise<AccessibilityAssistantState>;
   setAccessibilityProvider(
     provider: AccessibilityProvider,

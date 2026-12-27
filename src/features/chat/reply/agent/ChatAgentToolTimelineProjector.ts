@@ -88,6 +88,7 @@ export class ChatAgentToolTimelineProjector {
         text: displayText,
         isMe: false,
         senderType: 'system',
+        modelReplayJson: step.turn.assistantText.trim() ? undefined : step.turn.modelReplayJson,
         agentId: this.params.aiConfig.agentId,
         apiMessageId: step.turn.messageId,
         time: formatMessageTime(now),
@@ -147,7 +148,11 @@ export class ChatAgentToolTimelineProjector {
         toolNames,
         toolDisplayNames: this.resolveToolDisplayNames(timelineToolCalls),
         outcomes,
-        extra: { stepIndex, cachedTokens: step.turn.usage.cachedTokens },
+        extra: {
+          stepIndex,
+          cachedTokens: step.turn.usage.cachedTokens,
+          ...(outcomes.every((item) => item.metadata?.currentRunOnly === true) ? { currentRunOnly: true } : {}),
+        },
       });
     }
 

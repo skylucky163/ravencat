@@ -89,9 +89,25 @@ const dependencies = { '@platform/persistence': persistence };
 const { sessionRepository: sessions } = load(chat + 'conversation/infrastructure/SQLiteSessionRepository.ts', dependencies);
 const turnDomain = load(repliesPath + 'domain/ConversationTurn.ts');
 const { conversationTurnRepository: turns } = load(repliesPath + 'infrastructure/SQLiteConversationTurnRepository.ts', {
-  ...dependencies, '../../messages/infrastructure/ChatMessageMutationSql': {}, './ChatTurnPresentationSql': {},
+  ...dependencies,
+  '../../messages/infrastructure/ChatMessageMutationSql': {
+    configureRegenerationPresentationInterrupt() {},
+    cancelRegenerationInTransaction: async () => {},
+  },
+  './ChatTurnPresentationSql': {
+    interruptTurnPresentationsInTransaction: async () => {},
+    completeTurnPresentationInTransaction: async () => {},
+    replaceRegeneratedReplyInTransaction: async () => {},
+  },
   '../../messages/infrastructure/SQLiteMessageRepository': { messageRepository: messages },
   '../domain/ConversationTurn': turnDomain, '../../messages/domain': metadata, './ChatReplyVersionSql': {},
+  '../application/ChatReplyErrors': {
+    EXECUTION_TIMEOUT_ERROR_MESSAGE: '本轮回复等待超时，已自动中止',
+    buildErrorMessagePayload: () => ({ message: {}, previewText: '' }),
+  },
+  '../../messages/domain/SubstantiveUserMessage': load(chat + 'messages/domain/SubstantiveUserMessage.ts', {
+    './chatMessageMetadata': metadata,
+  }),
 });
 const date = '2026-10-12T00:00:00.000Z';
 db.prepare("INSERT INTO ai_assistants(id,agent_id,name,model,created_at,updated_at) VALUES ('a','agent-a','测试','model',?,?)").run(date, date);
@@ -121,6 +137,7 @@ const media = {
   },
 };
 const prepare = load(messagesPath + 'application/PrepareChatAttachments.ts', {
+  './ChatAttachmentDraftFiles': load(messagesPath + 'application/ChatAttachmentDraftFiles.ts'),
   '@features/media': media,
   './ChatAttachmentMime': load(messagesPath + 'application/ChatAttachmentMime.ts'),
 });

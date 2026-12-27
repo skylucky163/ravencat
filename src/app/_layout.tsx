@@ -49,9 +49,11 @@ export default function RootLayout() {
           <Stack.Screen name="assistants/[aiId]" dangerouslySingular />
           <Stack.Screen name="assistants/[aiId]/works" dangerouslySingular />
           <Stack.Screen name="assistants/[aiId]/edit" dangerouslySingular />
+          <Stack.Screen name="assistants/[aiId]/edit/[field]" />
           <Stack.Screen name="assistants/[aiId]/moments" dangerouslySingular />
           <Stack.Screen name="assistants/[aiId]/model-settings" dangerouslySingular />
           <Stack.Screen name="assistants/[aiId]/chat-settings" dangerouslySingular />
+          <Stack.Screen name="assistants/[aiId]/call-settings" dangerouslySingular />
           <Stack.Screen name="assistants/[aiId]/context-settings" dangerouslySingular />
           <Stack.Screen name="favorites" />
           <Stack.Screen name="mail/index" />
@@ -61,8 +63,11 @@ export default function RootLayout() {
           <Stack.Screen name="moments/publish" />
           <Stack.Screen name="moments/edit" />
           <Stack.Screen name="moments/settings" />
+          <Stack.Screen name="moments/inbox" dangerouslySingular />
           <Stack.Screen name="moments/[momentId]" dangerouslySingular />
           <Stack.Screen name="raven-cat/index" />
+          <Stack.Screen name="raven-cat/schedules" />
+          <Stack.Screen name="raven-cat/proactive-life" />
           <Stack.Screen name="raven-cat/floating-interaction" />
           <Stack.Screen name="raven-cat/system-access" />
           <Stack.Screen name="appearance" />

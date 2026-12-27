@@ -19,7 +19,7 @@ export type AIScheduleCompletionDisposition =
 /**
  * 系统级 authority invalidation 的终态原因。
  * 与用户 / AI 主动 cancel 不同：cancel 要求 `now < remindAt`，
- * 而 owner 不再是当前主理 AI 时由系统终结，保留原 owner identity 并记录原因。
+ * 而 owner 离开有效身份池时由系统终结，保留原 owner identity 并记录原因。
  */
 export const AI_SCHEDULE_CANCELLED_REASON_OWNER_REVOKED = 'owner_revoked';
 /** 最迟领取时间；过期后只交接结果资料，不能重新取得自主执行机会。 */
@@ -40,9 +40,9 @@ export interface AISchedule {
   recurrence: AIScheduleRecurrence | null;
   seriesId: string | null;
   triggerKind: 'scheduled' | 'unanswered';
+  longingFollowUp: boolean;
   conversationId: string | null;
   replyRevision: number | null;
-  nextFollowUpMinutes: number | null;
   sourceConversationId: string | null;
   sourceMessageIds: string[] | null;
   sourceExcerpt: string | null;
@@ -67,9 +67,9 @@ export interface AIScheduleRow {
   recurrence_json: string | null;
   series_id: string | null;
   trigger_kind: 'scheduled' | 'unanswered';
+  longing_follow_up: number;
   conversation_id: string | null;
   reply_revision: number | null;
-  next_follow_up_minutes: number | null;
   source_conversation_id: string | null;
   source_message_ids_json: string | null;
   source_excerpt: string | null;
@@ -91,15 +91,15 @@ const STATUSES = new Set<AIScheduleStatus>([
   'cancelled',
 ]);
 
-type TimingFields = 'recurrence' | 'seriesId' | 'triggerKind' | 'conversationId' | 'replyRevision' | 'nextFollowUpMinutes';
+type TimingFields = 'recurrence' | 'seriesId' | 'triggerKind' | 'longingFollowUp' | 'conversationId' | 'replyRevision';
 export function createAISchedule(data: Omit<AISchedule, TimingFields> & Partial<Pick<AISchedule, TimingFields>>): AISchedule {
   const schedule = {
     recurrence: null,
     seriesId: null,
     triggerKind: 'scheduled' as const,
+    longingFollowUp: false,
     conversationId: null,
     replyRevision: null,
-    nextFollowUpMinutes: null,
     ...data,
     sourceMessageIds: data.sourceMessageIds ? [...data.sourceMessageIds] : null,
   };
@@ -119,9 +119,9 @@ export function createAIScheduleFromRow(row: AIScheduleRow | null): AISchedule |
     recurrence: row.recurrence_json ? JSON.parse(row.recurrence_json) : null,
     seriesId: row.series_id,
     triggerKind: row.trigger_kind,
+    longingFollowUp: row.longing_follow_up === 1,
     conversationId: row.conversation_id,
     replyRevision: row.reply_revision,
-    nextFollowUpMinutes: row.next_follow_up_minutes,
     sourceConversationId: row.source_conversation_id,
     sourceMessageIds: parseSourceMessageIds(row.source_message_ids_json),
     sourceExcerpt: row.source_excerpt,

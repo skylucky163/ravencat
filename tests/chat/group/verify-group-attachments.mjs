@@ -26,6 +26,7 @@ function transpileToModuleUrl(sourceText) {
 async function loadSendGroupUserMessage() {
   const mediaUrl = transpileToModuleUrl(`
     export const MEDIA_ASSET_STORAGE_BACKEND = { persistentMedia: 'persistent-media' };
+    export async function prepareMediaAssetSource() { throw new Error('此场景不打开图片选择器'); }
     export async function prepareMediaAssetBatch(inputs) {
       return {
         commitInTransaction: async () => ({ assets: inputs.map(input => ({ id: 'media-' + input.fileName })) }),
@@ -34,7 +35,9 @@ async function loadSendGroupUserMessage() {
     }
   `);
   const mimeUrl = transpileToModuleUrl(read('src/features/chat/messages/application/ChatAttachmentMime.ts'));
+  const draftUrl = transpileToModuleUrl(read('src/features/chat/messages/application/ChatAttachmentDraftFiles.ts'));
   const prepareUrl = transpileToModuleUrl(read('src/features/chat/messages/application/PrepareChatAttachments.ts')
+    .replace("from './ChatAttachmentDraftFiles'", `from '${draftUrl}'`)
     .replace(/from ['"]@features\/media['"]/g, `from '${mediaUrl}'`)
     .replace(/from ['"]\.\/ChatAttachmentMime['"]/g, `from '${mimeUrl}'`));
   const chatStickerUrl = transpileToModuleUrl(
@@ -71,6 +74,7 @@ async function loadSendGroupUserMessage() {
     }
   `);
   const commitSource = read('src/features/chat/group/application/GroupMessageCommit.ts')
+    .replace("from './GroupSpeechExecutionAbort'", `from '${transpileToModuleUrl(read('src/features/chat/group/application/GroupSpeechExecutionAbort.ts'))}'`)
     .replace(/from ['"]\.\.\/\.\.\/messages\/application\/PrepareChatAttachments['"]/g, `from '${prepareUrl}'`)
     .replace(/from ['"]\.\.\/\.\.\/messages\/application\/UserMessageSubmission['"]/g,
       `from '${transpileToModuleUrl(read('src/features/chat/messages/application/UserMessageSubmission.ts'))}'`)
@@ -166,12 +170,17 @@ async function loadBuildChatBatchAIInput() {
     .replace(
       /from ['"]\.\/ResolveChatImageModelInput['"]/g,
       `from '${imageInputUrl}'`,
+    )
+    .replace(
+      /from ['"]\.\.\/\.\.\/messages\/application\/ChatAttachmentTextReader['"]/g,
+      `from '${transpileToModuleUrl('export async function readChatAttachmentText(attachment) { return globalThis.__GROUP_ATTACHMENT_READ_FILE_TEXT__(attachment); }')}'`,
     );
   return import(transpileToModuleUrl(source));
 }
 
 async function loadAttachmentParser() {
   const mediaUrl = transpileToModuleUrl(`
+    export const MAX_CHAT_FILE_SIZE = 15 * 1024 * 1024;
     export const persistentMediaStore = {
       async readAsText(uri) {
         return globalThis.__GROUP_ATTACHMENT_READ_TEXT__(uri);
@@ -257,7 +266,9 @@ const parsedMarkdown = await attachmentParser.parseFile({
   mimeType: 'application/octet-stream',
 });
 assert.equal(parsedMarkdown.parseStatus, 'success');
-assert.equal(parsedMarkdown.parsedText, '# 群聊附件\n正文');
+assert.equal(parsedMarkdown.parsedText, null);
+assert.equal(parsedMarkdown.previewText, '# 群聊附件 正文');
+globalThis.__GROUP_ATTACHMENT_READ_FILE_TEXT__ = async (attachment) => attachment.parsedText ?? null;
 
 globalThis.__GROUP_ATTACHMENT_READ_TEXT__ = async () => {
   throw new Error('read failed');
@@ -379,6 +390,63 @@ for (const [assistantId, input] of [
     `${assistantId} 必须获得已解析的文件内容`,
   );
 }
+
+// 手动文件按码点上限内联或走引用；粘贴文件不内联；引用快照与转发均不携带大段 parsedText。
+const shortManual = { ...file, id: 'short', source: 'document', parsedText: null };
+globalThis.__GROUP_ATTACHMENT_READ_FILE_TEXT__ = async (a) => a.id === 'short' ? '短文件正文' : a.id === 'manual-long' ? '长'.repeat(6_001) : null;
+const inlineShort = await buildChatBatchAIInput({
+  messages: [{ ...imageMessage, metadataJson: JSON.stringify({ kind: 'file', attachments: [shortManual] }) }],
+  assistantId: 'ai-1',
+});
+assert.match(inlineShort.modelInput, /短文件正文/);
+assert.match(inlineShort.modelInput, /文件正文：/);
+
+const manualLong = { ...file, id: 'manual-long', source: 'document', parsedText: null, fileSize: null };
+const refLong = await buildChatBatchAIInput({
+  messages: [{ ...imageMessage, metadataJson: JSON.stringify({ kind: 'file', attachments: [manualLong] }) }],
+  assistantId: 'ai-1',
+});
+assert.match(refLong.modelInput, /read_chat_file/);
+assert.doesNotMatch(refLong.modelInput, /长长/);
+
+// 3,000 个汉字约 9,000 UTF-8 字节但仍 <= 6,000 码点，必须正常内联，不能被误判超限。
+const chineseInlineBody = '汉'.repeat(3_000);
+globalThis.__GROUP_ATTACHMENT_READ_FILE_TEXT__ = async (a) => a.id === 'cn-inline' ? chineseInlineBody : '短文件正文';
+const inlineChinese = await buildChatBatchAIInput({
+  messages: [{ ...imageMessage, metadataJson: JSON.stringify({ kind: 'file', attachments: [{ ...shortManual, id: 'cn-inline', fileSize: 9_000 }] }) }],
+  assistantId: 'ai-1',
+});
+assert.match(inlineChinese.modelInput, /文件正文：/);
+assert.ok(inlineChinese.modelInput.includes(chineseInlineBody), '3,000 汉字（9,000 字节）必须直接内联');
+
+// 超过 6,000 * 4 = 24,000 字节必然超过 6,000 Unicode 码点，走快速引用分支。
+const refSizeFast = await buildChatBatchAIInput({
+  messages: [{ ...imageMessage, metadataJson: JSON.stringify({ kind: 'file', attachments: [{ ...shortManual, fileSize: 24_001 }] }) }],
+  assistantId: 'ai-1',
+});
+assert.match(refSizeFast.modelInput, /read_chat_file/);
+
+// 解析失败或不可用的文件不能因 fileSize/clipboard 跳过兜底提示。
+for (const broken of [
+  { ...shortManual, id: 'failed-large', fileSize: 30_000, parseStatus: 'failed' },
+  { ...shortManual, id: 'unavail-clip', source: 'clipboard', unavailable: true, localUri: undefined },
+]) {
+  const brokenInput = await buildChatBatchAIInput({
+    messages: [{ ...imageMessage, metadataJson: JSON.stringify({ kind: 'file', attachments: [broken] }) }],
+    assistantId: 'ai-1',
+  });
+  assert.match(brokenInput.modelInput, /尚未成功解析出文件正文/);
+  assert.doesNotMatch(brokenInput.modelInput, /read_chat_file/);
+}
+
+const pastedManual = { ...shortManual, id: 'pasted', source: 'clipboard' };
+globalThis.__GROUP_ATTACHMENT_READ_FILE_TEXT__ = async () => '短文件正文';
+const refPaste = await buildChatBatchAIInput({
+  messages: [{ ...imageMessage, metadataJson: JSON.stringify({ kind: 'file', attachments: [pastedManual] }) }],
+  assistantId: 'ai-1',
+});
+assert.match(refPaste.modelInput, /read_chat_file/);
+assert.doesNotMatch(refPaste.modelInput, /文件正文：/);
 
 await assert.rejects(
   () => sendGroupUserMessage({ groupId: 'g1', text: '', attachments: [] }),

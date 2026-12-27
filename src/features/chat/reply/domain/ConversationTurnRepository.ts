@@ -10,10 +10,10 @@
  */
 
 import type { DatabaseTransactionExecutor } from '@platform/persistence';
+import type { ChatMessage } from '../../messages/domain/ChatMessage';
 import type { ChatReplyVersionHistory } from './ChatReplyVersion';
 import type {
   ConversationTurnCommitItem,
-  ConversationToolPackageCommit,
   ConversationTurnCommitResult,
   ConversationTurnKind,
   ConversationTurnRun,
@@ -26,22 +26,38 @@ import type {
 export interface ConversationTurnExecutionLimit {
   deadlineAt?: number;
   signal?: AbortSignal;
+  /** 本轮实际发出单聊回复时，同事务更新联系事实。 */
+  onPrivateReply?: (transaction: DatabaseTransactionExecutor, sessionId: string, at: string) => Promise<void>;
   /** 应用事件独有的提交资格，与实际输出共用事务快照。 */
   canCommit?: (transaction: DatabaseTransactionExecutor) => Promise<boolean>;
 }
 
+export interface ConversationTurnRevokeOptions {
+  /** 宿主总执行预算耗尽时，在当前 run 仍持有会话所有权的同一事务内落可见超时错误气泡。 */
+  timeoutError?: {
+    agentId?: string | null;
+    displayName?: string | null;
+    correlationId?: string | null;
+  };
+}
+
+export type PendingUserReplyInputObserver = (
+  transaction: DatabaseTransactionExecutor, sessionId: string, inputAt: string, requestedAt: string,
+) => Promise<void>;
+
 export interface IConversationTurnRepository {
-  suspendDirectReplyForBlockInTransaction(transaction: DatabaseTransactionExecutor, sessionId: string): Promise<void>;
+  /** 返回是否需要通知宿主清理失效句柄。 */
+  invalidateForBlockChangeInTransaction(transaction: DatabaseTransactionExecutor, sessionId: string, blocked: boolean): Promise<boolean>;
   setReplyRequestedInTransaction(transaction: DatabaseTransactionExecutor, sessionId: string, requested: boolean): Promise<void>;
   /** 显式召唤授权累积输入或空输入陪伴回合，不伪造用户消息；再次点击是新的用户意图。 */
-  requestUserReply(sessionId: string): Promise<boolean>;
+  requestUserReply(sessionId: string, onPendingInput?: PendingUserReplyInputObserver): Promise<boolean>;
   listRunStates(runIds: readonly string[]): Promise<{ runId: string; status: ConversationTurnRun['status'] }[]>;
   getActiveRun(sessionId: string): Promise<ConversationTurnRun | null>;
   /** 启动恢复只终结不属于本进程的自主 owner，不重放其模型或工具。 */
   interruptAbandonedAutonomousRuns(activeRunIds: readonly string[]): Promise<string[]>;
-  /** 与用户回复共用唯一 active 槽；有待回复输入或未完成交付时让用户优先。 */
-  claimAutonomousIfIdle(sessionId: string, runId: string): Promise<ConversationTurnRun | null>;
-  /** 自主执行只释放所有权，不消费或推进用户回复游标。 */
+  /** 与用户回复共用唯一 active 槽。日程与思念可携带尚未请求回复的输入。 */
+  claimAutonomousIfIdle(sessionId: string, runId: string, includePendingInput?: boolean): Promise<ConversationTurnRun | null>;
+  /** 未走正式回复提交的自主执行只释放所有权。 */
   finishAutonomous(run: ConversationTurnRun): Promise<void>;
   beginExecutionHostRequests(sessionIds: readonly string[]): Promise<ConversationHostStartAttempt[]>;
   finishExecutionHostRequests(attempts: readonly ConversationHostStartAttempt[], accepted: boolean): Promise<void>;
@@ -109,7 +125,6 @@ export interface IConversationTurnRepository {
   commitTurn(
     run: ConversationTurnRun,
     items: ConversationTurnCommitItem[],
-    toolPackages: ConversationToolPackageCommit,
     execution?: ConversationTurnExecutionLimit,
   ): Promise<ConversationTurnCommitResult>;
 
@@ -120,19 +135,17 @@ export interface IConversationTurnRepository {
     execution?: ConversationTurnExecutionLimit,
   ): Promise<ConversationTurnCommitResult>;
 
-  /** 当前会话与 AI 尚未过期的包；权限仍由 Host policy 冻结。 */
-  listOpenToolPackageIds(sessionId: string, assistantId: string): Promise<string[]>;
-
   /**
-   * T4：cancel / fail。turn_state CAS 成功时同事务写 run 行终态；
+   * T4：cancel / fail。turn_state CAS 成功时同事务写 run 行终态（并在需要时同事务落超时错误气泡）；
    * CAS 影响 0 行说明 run 已被 supersede/commit 失去所有权，
-   * 不再改 turn_state，只按 status='active' 尽力写 run 行终态。
+   * 不再改 turn_state 或写入错误气泡，只按 status='active' 尽力写 run 行终态。
    */
   revoke(
     run: ConversationTurnRun,
     status: ConversationTurnTerminalStatus,
     reason: string,
-  ): Promise<void>;
+    options?: ConversationTurnRevokeOptions,
+  ): Promise<ChatMessage | null>;
 
   /**
    * 防隐式 retry 判据：是否存在覆盖当前高水位、状态为 failed/cancelled 的 run。

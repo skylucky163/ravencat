@@ -119,8 +119,6 @@ export async function createStickerAnnotationExecutor(): Promise<StickerAnnotati
       },
     ], {
       responseFormat: 'json_object',
-      allowImageContentFallback: false,
-      allowReasoningLengthRetry: false,
       signal,
     });
 

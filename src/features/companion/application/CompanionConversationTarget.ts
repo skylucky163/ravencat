@@ -1,5 +1,6 @@
 /** 解析 Companion 对话目标，并映射 Chat 请求所需的 AI 配置。 */
 
+import { loadChatSegmentationSupport } from '@shared/theme/themeStorage';
 import type { AIProfile } from '@features/assistants';
 import type { AIReplyConfig, ChatSession } from '@features/chat';
 import { getCompanionRuntimeDependencies } from './CompanionRuntimeDependencies';
@@ -21,9 +22,9 @@ export type CompanionConversationTargetResult =
       reason: CompanionConversationTargetFailureReason;
     };
 
-export function buildCompanionAIRequestConfig(
+export async function buildCompanionAIRequestConfig(
   ai: AIProfile,
-): AIReplyConfig {
+): Promise<AIReplyConfig> {
   return {
     id: ai.id,
     agentId: ai.agentId,
@@ -34,6 +35,9 @@ export function buildCompanionAIRequestConfig(
     apiBaseUrl: ai.apiBaseUrl || '',
     temperature: ai.temperature,
     topP: ai.topP,
+    thinkingMode: ai.thinkingMode,
+    thinkingPolicy: ai.thinkingPolicy,
+    reasoningEffort: ai.reasoningEffort,
     maxTokens: ai.maxTokens,
     maxTokensField: ai.maxTokensField,
     privateContextPrimaryLimit: ai.privateContextPrimaryLimit,
@@ -41,8 +45,11 @@ export function buildCompanionAIRequestConfig(
     groupContextPrimaryLimit: ai.groupContextPrimaryLimit,
     groupContextSecondaryLimit: ai.groupContextSecondaryLimit,
     systemPrompt: ai.systemPrompt || undefined,
+    gender: ai.gender,
+    age: ai.age,
+    signature: ai.signature,
     enableTools: false,
-    allowMultipleBubbles: ai.allowMultipleBubbles,
+    allowMultipleBubbles: ai.allowMultipleBubbles && await loadChatSegmentationSupport(),
     isHostAI: ai.isHostAI,
     isBlocked: ai.isBlocked,
   };

@@ -98,7 +98,9 @@ export async function runPostUserDeclineFollowUp(
       model: aiConfig.model,
       temperature: aiConfig.temperature,
       topP: aiConfig.topP,
-      disableThinking: aiConfig.disableThinking,
+      thinkingMode: aiConfig.thinkingMode,
+      disableThinking: aiConfig.thinkingMode === undefined ? aiConfig.disableThinking : undefined,
+      thinkingPolicy: aiConfig.thinkingPolicy,
       reasoningEffort: aiConfig.reasoningEffort,
       maxTokens: aiConfig.maxTokens == null ? aiConfig.maxTokens : Math.max(aiConfig.maxTokens, 300),
       maxTokensField: aiConfig.maxTokensField,
@@ -107,7 +109,6 @@ export async function runPostUserDeclineFollowUp(
     const response = await client.chat(promptPack.modelMessages, {
       includeSystemPrompt: true,
       responseFormat: 'json_object',
-      allowReasoningLengthRetry: false,
     });
     if (!response.success) {
       throw new Error(response.error || '一起听邀请被拒后的跟进决策失败');

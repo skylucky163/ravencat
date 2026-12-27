@@ -178,6 +178,21 @@ exports.createRuntimeSlot = (name) => {
 write('node_modules/@platform/ai/index.js', `
 exports.createAIClient = (config) => globalThis.__listen5.createClient(config);
 `);
+write('node_modules/@shared/prompt/index.js', `exports.formatAssistantPersona = (fields) => {
+  const nl = String.fromCharCode(10);
+  const lines = [];
+  const name = String(fields.name || '').trim();
+  if (name) lines.push('- 名称：' + name);
+  const gender = String(fields.gender || '').trim();
+  if (gender) lines.push('- 性别：' + gender);
+  if (typeof fields.age === 'number' && Number.isFinite(fields.age)) lines.push('- 年龄：' + fields.age);
+  const signature = String(fields.signature || '').trim();
+  if (signature) lines.push('- 签名：' + signature);
+  const other = fields.systemPrompt || '';
+  if (other.trim()) lines.push('- 其他：' + nl + other);
+  return lines.length ? ['【AI 资料】', ...lines].join(nl) : '';
+};
+`);
 write('node_modules/@features/assistants/index.js', `
 exports.aiAssistantRepository = { getById: async (id) => globalThis.__listen5.aiConfigs[id] ?? null };
 exports.getAssistantDisplayName = (assistant) => assistant.nickname ?? assistant.name;
@@ -337,7 +352,7 @@ assert.deepEqual(declineInput.activity, {
 });
 assert.equal(stateA.decisionCalls.length, 1);
 assert.equal(stateA.decisionCalls[0].options.responseFormat, 'json_object');
-assert.equal(stateA.decisionCalls[0].options.allowReasoningLengthRetry, false);
+assert.equal(stateA.decisionCalls[0].options.includeSystemPrompt, true);
 assert.ok(stateA.clientConfigs[0].maxTokens >= 300);
 assert.equal(stateA.appended.length, 1, 'send_message 必须追加一条普通 assistant 消息');
 assert.equal(stateA.appended[0].text, '没关系，想听的时候叫我。');
@@ -451,6 +466,7 @@ globalThis.__listen5.modelError = 'model api down';
 const modelFailed = await gateway.decline({ ...hostContext, activityId: 'activity-1' });
 assert.equal(modelFailed.status, 'invitation_declined', 'follow-up 模型失败不得改变拒绝结果');
 assert.equal(modelFailed.activity?.phase, 'declined_by_user');
+assert.equal(globalThis.__listen5.decisionCalls.length, 1, '模型失败不得触发额外决策重发');
 assert.equal(globalThis.__listen5.appended.length, 0);
 
 // --- J：parse 失败时拒绝结果保持成功 -------------------------------------------
@@ -515,7 +531,6 @@ for (const forbidden of [
   'runHostAgent',
   'allowedToolNames',
   'requestProactiveChatReply',
-  'scheduleSelfWake',
   'invite_listening_together',
   'respond_to_listening_invitation',
   'leave_listening_together',

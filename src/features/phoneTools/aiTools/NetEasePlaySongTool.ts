@@ -17,13 +17,13 @@ export interface NetEasePlaySongArgs {
 
 export const netEasePlaySongDefinition = {
   name: 'netease_play_song',
-  description: '按精确网易云 song ID 向官方客户端派发播放请求。',
+  description: '播放一首歌，用搜索或分享链接解析得到的 song ID。',
   parameters: {
     type: 'object',
     properties: {
       song_id: {
         type: 'integer',
-        description: '网易云歌曲的正 JS safe integer ID',
+        description: '网易云歌曲的数字 ID（正整数）',
         minimum: 1,
         maximum: Number.MAX_SAFE_INTEGER,
       },

@@ -14,7 +14,7 @@ export interface SetAlarmArgs {
 
 export const definition = {
   name: 'set_alarm',
-  description: '向系统时钟提交设置闹钟请求，使用手机本地时间。不能指定日期：目标日期不是下一次该时分时不要用它冒充。系统没有保存回执，提交后不要自动重试，确认界面由用户处理。',
+  description: '帮对方定一个手机闹钟，用的是手机本地时间。它只能定到钟点，没法指定哪一天；要定的不是下一次到这个钟点时，就别用它硬凑。提交后由对方在系统时钟里确认，别自动重试。',
   parameters: {
     type: 'object',
     properties: {
@@ -108,11 +108,11 @@ function dispatchResult(result: Awaited<ReturnType<typeof showSystemAlarms>>, me
 }
 
 export const ShowAlarmsTool = createAlarmTool<Record<string, never>>('show_alarms',
-  '打开系统时钟的闹钟页面，供用户自己查看或管理。只打开页面，不读取也不返回列表。',
+  '打开手机时钟的闹钟页面，让对方自己看、自己管。只打开页面，不会读出里面的闹钟。',
   emptyParameters, async () => dispatchResult(await showSystemAlarms(), '已请求打开系统闹钟页面，没有读取列表。'));
 
 export const DismissAlarmTool = createAlarmTool<SystemAlarmTarget>('dismiss_alarm',
-  '请求取消闹钟的下一次响铃：一次性闹钟会停用，重复闹钟只跳过下一次，不会删除或永久关闭。用 mode 定位目标，多条命中时系统可能让用户选择。工具只返回派发状态。',
+  '让一个闹钟下一次别响：只响一次的会直接停用，重复的只跳过这一次，不会把它删掉。命中多条时系统可能让对方自己挑。',
   { type: 'object', properties: {
     mode: { type: 'string', enum: ['next', 'all', 'time', 'label'], description: '定位方式：next=当前响铃或下一条，all=全部，time=最接近的指定时分，label=名称包含。' },
     hour: { type: 'integer', minimum: 0, maximum: 23, description: 'time 模式必填，手机本地 24 小时制。' },
@@ -125,12 +125,12 @@ export const DismissAlarmTool = createAlarmTool<SystemAlarmTarget>('dismiss_alar
   ] }, async args => dispatchResult(await dismissSystemAlarm(args), '已请求取消下一次响铃：一次性停用，重复仅跳过下一次，不会删除闹钟。'));
 
 export const SnoozeAlarmTool = createAlarmTool<{ minutes?: number }>('snooze_alarm',
-  '请求稍后再响当前正在响铃的闹钟。仅影响本次响铃，工具只返回派发状态。',
+  '正在响的闹钟先延后一会儿再响，只影响这一次。',
   { type: 'object', properties: { minutes: { type: 'integer', minimum: 1, maximum: 2147483647, description: '本次延后分钟数；省略使用系统时钟默认值。' } }, additionalProperties: false },
   async args => dispatchResult(await snoozeSystemAlarm(args.minutes), '已请求稍后再响当前闹钟；没有正在响铃的闹钟时不会产生操作。'));
 
 export const GetNextAlarmTool = createAlarmTool<Record<string, never>>('get_next_alarm',
-  '查询下一个已登记的闹钟触发时间，可能由任意应用登记。只返回一个时间点，没有名称、重复规则、ID 或完整列表；查不到不代表时钟里没有停用或未登记的闹钟。可直接查询，不需要打开时钟。',
+  '看看下一个会响的闹钟是什么时候。只返回一个时间，没有名字、重复规则或完整列表；查不到也不代表时钟里没有停用的闹钟。',
   emptyParameters, async () => {
     const snapshot = await getNextSystemAlarm();
     return { success: true, data: snapshot, message: snapshot.status === 'available'

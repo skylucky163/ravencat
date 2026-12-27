@@ -78,6 +78,7 @@ const identity = {
 let currentExecutor = null;
 
 const mocks = {
+  '@platform/device': { postApplicationExecution: async () => true },
   '@platform/persistence': {
     ...databaseErrors,
     databaseCoordinator: { openTaskExecutor: () => currentExecutor },

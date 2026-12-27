@@ -46,7 +46,7 @@ import {
   createCallExecutionAdapter,
 } from '@features/calls/composition';
 import { handleUserEndedCallFollowUp, getActiveCallSnapshot, endCall } from '@features/calls';
-import { disableCompanionProductState, invalidateAISchedulesForRevokedOwner } from '@features/companion';
+import { invalidateAISchedulesForUnavailableOwner } from '@features/companion';
 import {
   assembleResolvedChatPromptPack,
   assembleResolvedStandalonePromptPack,
@@ -173,9 +173,14 @@ export function configureAIRuntime(): void {
         apiKey: assistant.apiKey || '',
         apiBaseUrl: assistant.apiBaseUrl || '',
         systemPrompt: assistant.systemPrompt || undefined,
+        gender: assistant.gender,
+        age: assistant.age,
+        signature: assistant.signature,
         temperature: assistant.temperature,
         topP: assistant.topP,
-        disableThinking: assistant.disableThinking,
+        thinkingMode: assistant.thinkingMode,
+        disableThinking: assistant.thinkingMode === undefined ? assistant.disableThinking : undefined,
+        thinkingPolicy: assistant.thinkingPolicy,
         reasoningEffort: assistant.reasoningEffort,
         maxTokens: assistant.maxTokens,
         maxTokensField: assistant.maxTokensField,
@@ -239,16 +244,8 @@ export function configureAIRuntime(): void {
         console.warn('[HostRelationship] 身份变更已生效，回复唤醒失败', error);
       }
     },
-    onHostRelationshipRemoved: async (aiId, reason) => {
-      // 跨 Feature fan-out：主理关系移除后，同步收口 Companion 与 AI Schedule 的 future 状态。
-      await Promise.all([
-        disableCompanionProductState({
-          failureCode: reason === 'deleted' ? 'host_ai_removed' : 'host_ai_missing',
-          clearHostAI: true,
-          expectedHostAIId: aiId,
-        }),
-        invalidateAISchedulesForRevokedOwner(aiId),
-      ]);
+    onAssistantUnavailable: async (aiId) => {
+      await invalidateAISchedulesForUnavailableOwner(aiId);
     },
   });
 }

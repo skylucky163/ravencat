@@ -150,9 +150,9 @@ for (const triggerSource of ['chat', 'group_chat', 'call']) {
 const registry = registration.createAgentToolRegistry({ createLegacyContext: () => ({}) });
 const exposure = load('src/host/composition/agent/ToolPackageExposure.ts').registerToolPackagesForHostRun({
   registry, allowedToolNames: registration.getRuntimeAllowedToolNamesForAI(policy),
-  bindings: registration.getToolPackageRuntimeBindings(registry), openPackageIds: [],
+  bindings: registration.getToolPackageRuntimeBindings(registry),
 });
-assert.ok(exposure.instructions().catalog.includes(conversionName));
+assert.ok(exposure.instructions().catalog.includes('退出群聊的历史转记忆'));
 assert.ok(!exposure.visibleToolNames().includes(conversionName));
 assert.ok(!exposure.visibleToolNames().includes('search_groups'));
 await registry.get('open_tool_package').execute({ package_id: 'groupChat' });

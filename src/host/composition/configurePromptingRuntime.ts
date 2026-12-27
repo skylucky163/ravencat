@@ -46,7 +46,6 @@ export function configurePromptingRuntime(): void {
           nickname: assistant.nickname,
           model: assistant.model,
           avatar: assistant.avatar || null,
-          persona: assistant.systemPrompt || '',
           enableTools: assistant.enableTools === true,
           allowMultipleBubbles: assistant.allowMultipleBubbles,
           isHostAI: assistant.isHostAI,

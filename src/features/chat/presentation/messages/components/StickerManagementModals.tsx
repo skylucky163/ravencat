@@ -64,9 +64,7 @@ function StickerEditorModal({
   const [groupId, setGroupId] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
-  const descriptionRequired = sticker?.annotationStatus === 'failed' || sticker?.annotationStatus === 'manual_required';
   const nameError = name.trim() ? undefined : '请填写表情名称';
-  const descriptionError = descriptionRequired && !description.trim() ? '请填写含义/描述，才能完成手动识别' : undefined;
 
   useEffect(() => {
     if (!sticker) {
@@ -85,7 +83,7 @@ function StickerEditorModal({
       return;
     }
     setShowErrors(true);
-    if (nameError || descriptionError) return;
+    if (nameError) return;
     setIsSaving(true);
     try {
       await onSave({
@@ -101,7 +99,7 @@ function StickerEditorModal({
     } finally {
       setIsSaving(false);
     }
-  }, [description, descriptionError, emotion, groupId, isSaving, name, nameError, onClose, onSave, sticker, tags]);
+  }, [description, emotion, groupId, isSaving, name, nameError, onClose, onSave, sticker, tags]);
 
   const handleDelete = useCallback(() => {
     if (!sticker || isSaving) {
@@ -150,11 +148,10 @@ function StickerEditorModal({
             <ScrollView style={{ flexShrink: 1 }} keyboardShouldPersistTaps="handled">
               <InputField label="名称（必填）" value={name} onChangeText={setName} maxLength={120}
                 error={showErrors ? nameError : undefined} style={{ marginBottom: 9 }} inputStyle={[styles.input, { marginBottom: 0 }]} />
-              <InputField label={descriptionRequired ? '含义/描述（必填）' : '含义/描述（选填）'}
-                hint={descriptionRequired ? '填写画面含义或使用场景，才能完成手动识别。'
-                  : sticker?.annotationStatus !== 'ready' ? '留空会保存为待手动填写；补充含义后可完成标注。' : '可说明画面含义和适合使用的场景。'}
+              <InputField label="含义/描述（选填）"
+                hint={sticker?.annotationStatus !== 'ready' ? '修改名称或填写含义即可完成标注。' : '可说明画面含义和适合使用的场景。'}
                 value={description} onChangeText={setDescription} multiline autoGrow maxLength={500}
-                error={showErrors ? descriptionError : undefined} style={{ marginBottom: 9 }} inputStyle={[styles.input, { marginBottom: 0 }]} />
+                style={{ marginBottom: 9 }} inputStyle={[styles.input, { marginBottom: 0 }]} />
               <InputField label="标签（选填，空格或逗号分隔）" value={tags} onChangeText={setTags} maxLength={300}
                 style={{ marginBottom: 9 }} inputStyle={[styles.input, { marginBottom: 0 }]} />
               <InputField label="情绪（选填）" value={emotion} onChangeText={setEmotion} maxLength={80}

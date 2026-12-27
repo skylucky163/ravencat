@@ -15,6 +15,8 @@ import { describeMomentLikeFailure, describeMomentUnlikeFailure } from './moment
 const keyExtractor = (item: MomentRecord) => item.id;
 
 interface MomentsTabBaseProps {
+  inbox?: import('./useMomentInbox').MomentInboxPreview;
+  onOpenInbox?: () => void;
   /**
    * 保活路由的焦点刷新版本（host 提供）：从发布 / 设置等独立页面返回、
    * 或从其他 Tab 切回时 +1。首次聚焦保持 0，首屏加载由挂载 effect 负责。
@@ -94,7 +96,7 @@ function createMomentsTabStyles(theme: PresentationTheme) {
 }
 
 export default function MomentsTab({
-  refreshRevision,
+  refreshRevision, inbox, onOpenInbox,
   onPublishPress,
   onSettingsPress,
   assistant,
@@ -149,8 +151,9 @@ export default function MomentsTab({
   const handleComment = useCallback((
     momentId: string,
     content: string,
-    parentCommentId?: string | null
-  ): Promise<void> => addComment(momentId, content, parentCommentId || null).then(() => undefined),
+    parentCommentId?: string | null,
+    mentions?: readonly string[]
+  ): Promise<void> => addComment(momentId, content, parentCommentId || null, mentions).then(() => undefined),
   [addComment]);
 
   // 删除同样把 reject 交给 MomentItem，由它提示并保留当前 UI。
@@ -195,6 +198,7 @@ export default function MomentsTab({
   // 传入元素，避免导航回调变化被列表识别为新组件类型并重置封面状态。
   const header = (
     <MomentsHeader
+      inbox={inbox} onOpenInbox={onOpenInbox}
       assistant={assistant}
       onBack={onBack}
       onCameraPress={onPublishPress}

@@ -1,6 +1,7 @@
 /** 将通用设备观察能力适配为 Device Control 应用层端口。 */
 
 import {
+  addAccessibilityStateChangeListener,
   addDeviceAssistantDownloadProgressListener,
   deviceObserver,
   discardDeviceAssistantDownload,
@@ -41,6 +42,7 @@ export const deviceObserverAdapter: DeviceObserverPort = {
   installDownloadedAssistantApk: () => installDownloadedDeviceAssistantApk(),
   openAssistantUninstall: () => openDeviceAssistantUninstall(),
   discardAssistantDownload: () => discardDeviceAssistantDownload(),
+  addAccessibilityStateChangeListener,
   addAssistantDownloadProgressListener: (listener) =>
     addDeviceAssistantDownloadProgressListener(listener),
 };

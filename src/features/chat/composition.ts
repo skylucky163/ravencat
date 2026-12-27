@@ -34,7 +34,11 @@ import type {
   GroupAvatarMediaAssetMigrationCandidate,
 } from './group/domain/GroupChatRepository';
 
-export { configureChatBubbleSkins } from './appearance/application/ChatBubbleSkinRuntime';
+export {
+  configureChatBubbleSkins,
+  loadChatBubbleSkins,
+  resetChatBubbleSkins,
+} from './appearance/application/ChatBubbleSkinRuntime';
 export {
   configureRoleApplicationCards, createRoleApplicationCardInTransaction, deliverRoleApplicationCard, readRoleApplicationNotice,
 } from './messages/application/RoleApplicationCards';
@@ -149,9 +153,11 @@ export interface ChatRuntimeDependencies {
   currentUserDirectory: ChatGroupRuntimeDependencies['currentUserDirectory'];
   captureGroupHistory: ChatGroupRuntimeDependencies['captureHistory'];
   callTranscriptSearch: ChatMessageRuntimeDependencies['callTranscriptSearch'];
+  onPrivateReplyInTransaction?: ChatMessageRuntimeDependencies['onPrivateReplyInTransaction'];
   canonicalUserMessage?: ChatMessageRuntimeDependencies['canonicalUserMessage'];
   regeneration?: ChatMessageRuntimeDependencies['regeneration'];
   turnPresentation: ChatMessageRuntimeDependencies['turnPresentation'];
+  requestBlockReaction: ChatMessageRuntimeDependencies['requestBlockReaction'];
   turnCancellation: ChatMessageRuntimeDependencies['turnCancellation'];
   userReplyRequest: ChatMessageRuntimeDependencies['userReplyRequest'];
   legacyChatAttachments?: ChatMessageRuntimeDependencies['legacyChatAttachments'];
@@ -181,9 +187,11 @@ export function configureChatRuntimeDependencies(
     assistantDirectory: dependencies.assistantDirectory,
     turns: dependencies.repositories.turns,
     turnPresentation: dependencies.turnPresentation,
+    requestBlockReaction: dependencies.requestBlockReaction,
     turnCancellation: dependencies.turnCancellation,
     userReplyRequest: dependencies.userReplyRequest,
     legacyChatAttachments: dependencies.legacyChatAttachments,
+    onPrivateReplyInTransaction: dependencies.onPrivateReplyInTransaction,
     canonicalUserMessage: dependencies.canonicalUserMessage,
     regeneration: dependencies.regeneration,
   });
@@ -235,7 +243,10 @@ export type {
   UserReplyTurnOutcome,
 } from './reply/application/ExecuteUserReplyTurn';
 export { isChatReplyRunCancellationError } from './reply/application/ChatReplyAbort';
+export { buildAssistantReplyModelConfig } from './reply/application/ChatReplyRuntime';
+export { generateReplyBody } from './reply/application/GenerateReplyBody';
 export { runMailChatTurn } from './reply/application/RunMailChatTurn';
+export { directBlockReactionRunId } from './reply/domain/ConversationTurn';
 export { executeOptionalApplicationChatTurn } from './reply/application/ExecuteOptionalApplicationChatTurn';
 
 // Host 生命周期与执行宿主使用的内部 Chat 信号，不属于普通 Feature facade。

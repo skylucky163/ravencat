@@ -51,7 +51,6 @@ export function restoreLegacyModelServicesFixture(db) {
 export async function prepareConsumedTurnFixture(db) {
   await db.execAsync(SCHEMAS.conversationTurnRuns);
   await db.execAsync(SCHEMAS.conversationTurnState);
-  await db.execAsync(SCHEMAS.chatToolPackageExposure);
   for (const key of ['idxMessagesTurnItem', 'idxTurnRunsRecovery', 'idxTurnRunsSessionHistory', 'idxTurnRunsSingleActive']) {
     await db.execAsync(INDEXES[key]);
   }

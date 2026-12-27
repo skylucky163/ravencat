@@ -8,77 +8,7 @@ function plainText(message) {
   return message;
 }
 
-const fallbackModule = loadTypeScriptModule(
-  'src/features/chat/reply/agent/ChatAgentReplyFlow.ts',
-  {
-    '@platform/agentRuntime': { AgentRunEventQueue: class {} },
-    '../application/ChatReplyRuntimeDependencies': {
-      getChatReplyRuntimeDependencies: () => ({ agent: {}, tools: {} }),
-    },
-    '../application/ChatReplyRuntime': {},
-    '../application/ChatReplyAbort': { assertChatReplyNotAborted: () => {} },
-    '../application/ChatReplyUtils': {},
-    '../../messages/application/AgentTransientTimeline': {
-      createAgentTransientTimelineSink: () => ({}),
-    },
-    './ChatAgentRunProjector': { ChatAgentRunProjector: class {} },
-    './ChatAgentTask': { createChatAgentTask: () => {} },
-    './ChatAgentModelGateway': { ChatAgentModelGateway: class {} },
-  },
-);
-assert.equal(
-  fallbackModule.canFallbackToComplete(
-    { terminalCode: 'MODEL_REQUEST_FAILED' },
-    false,
-    false,
-    false,
-  ),
-  true,
-  'ST-05 首包前流失败必须允许 complete fallback',
-);
-assert.equal(
-  fallbackModule.canFallbackToComplete(
-    { terminalCode: 'MODEL_REQUEST_FAILED' },
-    true,
-    false,
-    false,
-  ),
-  false,
-  'ST-06 已提交 delta 后不得隐藏重试',
-);
-assert.equal(
-  fallbackModule.canFallbackToComplete(
-    { terminalCode: 'MODEL_REQUEST_FAILED' },
-    false,
-    true,
-    false,
-  ),
-  false,
-  '已有工具 proposal 时不得从头重试',
-);
-assert.equal(
-  fallbackModule.canFallbackToComplete(
-    { terminalCode: 'MODEL_REQUEST_FAILED' },
-    false,
-    true,
-    true,
-  ),
-  false,
-  '已有工具执行的后续 turn 失败不得从头重试',
-);
-assert.equal(
-  fallbackModule.canFallbackToComplete(
-    { terminalCode: 'MODEL_PROTOCOL_ERROR' },
-    false,
-    false,
-    false,
-  ),
-  true,
-  '无输出、无工具的空流式响应必须允许 complete fallback',
-);
-
 let flowTerminalCode = 'MODEL_REQUEST_FAILED';
-let flowObservedModelOutput = true;
 let flowFailedRuns = 0;
 let flowCompletedRuns = 0;
 let providerFailure = new Error('provider failed after delta');
@@ -136,9 +66,6 @@ const chatAgentReplyFlowModule = loadTypeScriptModule(
     },
     './ChatAgentModelGateway': {
       ChatAgentModelGateway: class {
-        hasObservedModelOutput() {
-          return flowObservedModelOutput;
-        }
         requireModelRequestError() {
           return providerFailure;
         }
@@ -170,9 +97,8 @@ await assert.rejects(
 assert.equal(flowFailedRuns, 1, '流式模型失败必须先收口未完成投影');
 assert.equal(flowCompletedRuns, 0, '失败 terminal 不得伪装成完成');
 
-flowObservedModelOutput = false;
 flowFailedRuns = 0;
-providerFailure = Object.assign(new Error('HTTP 400: Unsupported parameter max_tokens'), { parameterRejected: true });
+providerFailure = new Error('HTTP 400: Unsupported parameter max_tokens');
 await assert.rejects(
   chatAgentReplyFlowModule.runChatAgentReplyFlow(streamingFlowParams),
   (error) => error === providerFailure,
@@ -180,17 +106,8 @@ await assert.rejects(
 );
 assert.equal(flowFailedRuns, 1);
 
-flowTerminalCode = 'MODEL_PROTOCOL_ERROR';
-flowObservedModelOutput = false;
-flowFailedRuns = 0;
-const emptyStreamResult = await chatAgentReplyFlowModule.runChatAgentReplyFlow(streamingFlowParams);
-assert.deepEqual(emptyStreamResult, { completed: false }, '空流式响应必须进入 complete fallback');
-assert.equal(flowFailedRuns, 0, 'fallback 前没有投影需要标记失败');
-
 flowTerminalCode = 'CANCELLED_BY_USER';
-flowCompletedRuns = 0;
-const cancelledStreamResult = await chatAgentReplyFlowModule.runChatAgentReplyFlow(streamingFlowParams);
-assert.deepEqual(cancelledStreamResult, { completed: true }, 'cancellation 必须由流式投影正常收口');
+await chatAgentReplyFlowModule.runChatAgentReplyFlow(streamingFlowParams);
 assert.equal(flowCompletedRuns, 1, 'cancellation terminal 必须交给 Chat projector');
 
 const projectorLogs = {
@@ -387,4 +304,4 @@ try {
 }
 assert.deepEqual(unhandledRejections, [], 'delta 投影失败不得产生悬空 Promise rejection');
 
-console.log('Agent Runtime Streaming 验证通过：Chat 流式投影、fallback 与事件队列收口符合契约。');
+console.log('Agent Runtime Streaming 验证通过：Chat 流式投影、失败反馈与事件队列收口符合契约。');

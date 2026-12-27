@@ -16,34 +16,6 @@ const createStyles = (theme: PresentationTheme) =>
     content: {
       flex: 1,
     },
-    // ViewSwitcher 样式
-    switcherContainer: {
-      flexDirection: 'row',
-      marginHorizontal: theme.spacing.lg,
-      marginVertical: 12,
-      padding: 6,
-      borderRadius: theme.radius.lg,
-      gap: 8,
-    },
-    switcherButton: {
-      flex: 1,
-      paddingVertical: 8,
-      paddingHorizontal: 12,
-      borderRadius: theme.radius.md,
-      backgroundColor: theme.colors.surface.muted,
-      alignItems: 'center',
-    },
-    switcherButtonActive: {
-      backgroundColor: theme.colors.text.primary,
-    },
-    switcherText: {
-      fontSize: 14,
-      color: theme.colors.text.secondary,
-      fontWeight: '500',
-    },
-    switcherTextActive: {
-      color: theme.colors.text.inverse,
-    },
     // CardList 样式
     listContainer: {
       paddingHorizontal: theme.spacing.lg,

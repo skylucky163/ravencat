@@ -19,15 +19,25 @@ function load(file, mocks = {}) {
   return module.exports;
 }
 const shared = { CHAT_PROMPT_READING_FLOW, ...load('src/shared/prompt/estimateTextTokens.ts'),
-  ...load('src/shared/prompt/messageTimestamp.ts') };
+  ...load('src/shared/prompt/messageTimestamp.ts'), ...load('src/shared/prompt/assistantPersona.ts') };
 const compiler = load('src/host/prompt/compiler/PromptPackCompiler.ts', { '@shared/prompt': shared });
 const presets = load('src/host/prompt/compiler/systemPromptPresets.ts');
+const momentQueries = [];
+const unreadMoments = {
+  totalUnreadCount: 1, remainingUnreadCount: 0, nextCursor: null,
+  entries: [{ eventType: 'comment_on_your_moment', momentId: 'moment-85', commentId: 'comment-1', actorNames: ['用户'], eventCount: 1, createdAt: '2026-12-16T00:00:00.000Z' }],
+};
 const { promptPackBlockFactory: factory } = load('src/host/prompt/PromptPackBlockFactory.ts', {
   '@shared': { DEFAULT_SELF_NAME: '枫渡' }, '@features/memory': { recallPassiveMemory: async () => [] },
-  '@features/moments': {}, '@features/assistants': {
+  '@features/moments': {
+    loadSocialInboxSummary: async (_repository, agentId) => { momentQueries.push(agentId); return unreadMoments; },
+    formatSocialInboxSummary: () => '【用户 评论了你的时刻（momentId: moment-85）】',
+  },
+  '@features/assistants': {
     getAssistantNicknamePromptContext: async () => ({ content: '当前昵称：daddy' }),
     getHostAICooldownStatus: async () => ({ appointment: { isInCooldown: true, revokedAIId: 'self', remainingDays: 2, endAt: '2026-10-18' } }),
   },
+  '@shared/prompt': { formatAssistantPersona: shared.formatAssistantPersona },
 });
 const omitted = key => ({ key, title: key, content: '', required: false, status: 'omitted', placement: 'system' });
 factory.resolveUserIdentity = async () => ({ displayName: '枫渡', source: 'profile', profile: null });
@@ -54,17 +64,29 @@ const { promptPackAssembler: assembler } = load('src/host/prompt/PromptPackAssem
   } },
   './providers': { renderHostPromptProviderBlock: async (id, { params, scenario }) => {
     if (id === 'context.mail_social_inbox') return renderMail(id, { params, scenario });
+    if (id === 'context.moments_social_inbox') return factory.createMomentSocialInboxBlock(params.aiConfig, params.toolContext);
     if (id === 'context.assistant_nickname') return factory.createAssistantNicknameBlock(params.aiConfig.id);
     if (id === 'context.host_cooldown') return factory.createHostCooldownBlock(params.aiConfig);
     if (id === 'context.group_chat') return factory.createGroupChatContextBlock(params.runtimeContext);
     return omitted({ 'context.protocol_space': 'protocol_space', 'context.agent_registry': 'agent_registry_summary',
-      'context.moments_social_inbox': 'moments_social_inbox', 'context.passive_memory': 'passive_memory' }[id]);
+      'context.passive_memory': 'passive_memory' }[id]);
   } },
 });
-const params = { sessionId: 'session', currentInput: '你好', aiConfig: { id: 'self', name: 'AI', systemPrompt: '角色人设' },
-  toolContext: {}, runtimeContext: {} };
+const params = { sessionId: 'session', currentInput: '你好', aiConfig: { id: 'self', agentId: 'actor-self', name: 'AI', systemPrompt: '角色人设' },
+  toolContext: { repositories: { moment: {} } }, runtimeContext: {} };
 const chat = await assembler.assembleChatPromptPack(params);
 assert.match(chat.stableSystemPrompt, /角色人设[\s\S]*当前昵称：daddy/);
+const profiled = await assembler.assembleChatPromptPack({ ...params, aiConfig: { ...params.aiConfig,
+  name: '公开 AI', gender: '女', age: 0, signature: '保持好奇', systemPrompt: '长人设正文\n第二行', avatar: 'file:///local/ai.jpg' } });
+for (const expected of ['名称：公开 AI', '性别：女', '年龄：0', '签名：保持好奇', '其他：\n长人设正文\n第二行']) {
+  assert.ok(profiled.stableSystemPrompt.includes(expected), `真实 Prompt Pack 携带资料：${expected}`);
+}
+assert.ok(!profiled.stableSystemPrompt.includes('file:///local/ai.jpg'), '真实 Prompt Pack 不发送本机头像 URI');
+const bare = await assembler.assembleChatPromptPack({ ...params, aiConfig: { ...params.aiConfig,
+  name: '公开 AI', gender: ' ', age: null, signature: '  ', systemPrompt: '  \n ' } });
+for (const label of ['性别：', '年龄：', '签名：', '其他：']) {
+  assert.ok(!bare.stableSystemPrompt.includes(label), `真实 Prompt Pack 空项整行省略：${label}`);
+}
 assert.doesNotMatch(chat.stableSystemPrompt, /本轮交互环境|冷静期状态/);
 assert.match(chat.dynamicSystemPrompt, /一对一单聊/);
 assert.match(chat.dynamicSystemPrompt, /冷静期剩余 2 天/);
@@ -113,7 +135,6 @@ assert.doesNotMatch(regenerated.dynamicSystemPrompt, /错过任务已跳过/, '�
 for (const pack of [chat, group, ledger, autonomous]) {
   const mailBlock = pack.blocks.find(block => block.key === 'mail_social_inbox');
   assert.deepEqual(JSON.parse(mailBlock.content.split('\n')[1]), unreadMail);
-  assert.equal(pack.omitHttpDiagnosticBodies, true);
   assert.doesNotMatch(pack.stableSystemPrompt, /AI 私信主题/u);
   assert.ok(pack.modelMessages.some(message => message.role === 'system' && message.content.includes(mailBlock.content)));
   assert.ok(pack.dynamicSystemPrompt.indexOf('【未读邮件】') < pack.dynamicSystemPrompt.indexOf('【本轮交互环境】'));
@@ -124,7 +145,6 @@ for (const pack of [chat, group, ledger, autonomous]) {
 const emptyMailbox = await assembler.assembleChatPromptPack({ ...params, aiConfig: { ...params.aiConfig, id: 'other' } });
 assert.deepEqual(queriedMailboxes.slice(-1), ['other']);
 assert.doesNotMatch(emptyMailbox.dynamicSystemPrompt, /未读邮件|AI 私信主题/u);
-assert.equal(emptyMailbox.omitHttpDiagnosticBodies, undefined);
 const priorQueries = queriedMailboxes.length;
 const mailReply = await assembler.assembleChatPromptPack({ ...params, runtimeContext: {
   triggerSource: 'mail', mail: { history: [], userBlockedAssistant: false, assistantBlockedUser: false },
@@ -154,6 +174,8 @@ assert.doesNotMatch(walletRequest.currentInput, /你正在接收|回复控制|�
 let paragraphBreaksEnabled = false;
 let actionDescriptionEnabled = false;
 let formatGuidelinesEnabled = false;
+let socialEnabled = true;
+let mailSocialEnabled = true;
 let formatOverride = '本轮自定义输出格式规范';
 let coreOverride;
 const paragraphOverride = '本轮自定义分段规则';
@@ -163,7 +185,7 @@ const resolvedAssembler = load('src/host/prompt/ResolvedPromptPackAssembler.ts',
     listPromptCustomBlocks: async () => [],
     resolveLegacyPromptPreset: async ({ scenarioId }) => ({ preset: presets.getSystemPromptPreset(scenarioId) }),
     resolveAssistantPromptConfiguration: async () => ({
-      paragraphBreaksEnabled, actionDescriptionEnabled, formatGuidelinesEnabled, timeEnabled: true, batteryEnabled: false, userStateEnabled: true, socialEnabled: true,
+      paragraphBreaksEnabled, actionDescriptionEnabled, formatGuidelinesEnabled, timeEnabled: true, batteryEnabled: false, userStateEnabled: true, socialEnabled, mailSocialEnabled,
       disabledDefinitionIds: [], overrides: {
         'output.paragraph_breaks': paragraphOverride, 'output.action_description': actionOverride,
         ...(formatOverride === undefined ? {} : { 'output.format_guidelines': formatOverride }),
@@ -177,6 +199,45 @@ const resolvedAssembler = load('src/host/prompt/ResolvedPromptPackAssembler.ts',
   './DeviceBatteryPromptBlock': { createDeviceBatteryPromptBlocks: async () => [] },
 });
 const closedPack = await resolvedAssembler.assembleResolvedChatPromptPack(params);
+// 关闭邮件信息后既不查询未读来信，也不生成对应块。
+mailSocialEnabled = false;
+const mailOffQueries = queriedMailboxes.length;
+const mailOffPack = await resolvedAssembler.assembleResolvedChatPromptPack(params);
+assert.equal(mailOffPack.blocks.some((block) => block.key === 'mail_social_inbox'), false, '关闭邮件信息后不注入未读来信');
+assert.equal(queriedMailboxes.length, mailOffQueries, '关闭邮件信息后不查询未读来信');
+assert.doesNotMatch(mailOffPack.dynamicSystemPrompt, /未读邮件/u);
+mailSocialEnabled = true;
+// 时刻与邮件两个注入开关独立生效：任意组合下，关闭项不查询也不生成块；mention 回合两者都不附带。
+const socialScenarios = [
+  ['private', true, true, () => resolvedAssembler.assembleResolvedChatPromptPack(params)],
+  ['group', true, true, () => resolvedAssembler.assembleResolvedChatPromptPack({ ...params, runtimeContext: { groupChat: groupContext } })],
+  ['ledger', false, true, () => resolvedAssembler.assembleResolvedLedgerPromptPack({ ...params, runtimeContext: { triggerSource: 'ledger', inputSource: 'application' } })],
+  ['schedule', true, true, () => resolvedAssembler.assembleResolvedChatPromptPack({ ...params, currentInput: '', additionalBlocks: scheduleBlocks,
+    runtimeContext: { triggerSource: 'raven_cat_ai_schedule', inputSource: 'application' } })],
+  ['mention', false, false, () => resolvedAssembler.assembleResolvedChatPromptPack({ ...params,
+    runtimeContext: { triggerSource: 'moment_mention', forceAppendUserText: true } })],
+];
+for (const [mode, momentsOn, mailOn] of [['both-on', true, true], ['both-off', false, false], ['moments-off', false, true], ['mail-off', true, false]]) {
+  socialEnabled = momentsOn;
+  mailSocialEnabled = mailOn;
+  for (const [name, wantsMoments, wantsMail, assemble] of socialScenarios) {
+    const expectedMoments = momentsOn && wantsMoments;
+    const expectedMail = mailOn && wantsMail;
+    const momentBefore = momentQueries.length;
+    const mailBefore = queriedMailboxes.length;
+    const pack = await assemble();
+    assert.equal(pack.blocks.some((block) => block.key === 'moments_social_inbox' && block.status === 'ready'), expectedMoments, `${mode}/${name} 时刻块`);
+    assert.equal(pack.blocks.some((block) => block.key === 'mail_social_inbox' && block.status === 'ready'), expectedMail, `${mode}/${name} 邮件块`);
+    assert.equal(pack.dynamicSystemPrompt.includes('【你的时刻 Social Inbox'), expectedMoments, `${mode}/${name} 时刻正文`);
+    assert.equal(pack.dynamicSystemPrompt.includes('【未读邮件】'), expectedMail, `${mode}/${name} 邮件正文`);
+    assert.equal(JSON.stringify(pack.modelMessages).includes('moment-85'), expectedMoments, `${mode}/${name} 时刻请求`);
+    assert.equal(JSON.stringify(pack.modelMessages).includes('AI 私信主题'), expectedMail, `${mode}/${name} 邮件请求`);
+    assert.equal(momentQueries.length - momentBefore, expectedMoments ? 1 : 0, `${mode}/${name} 时刻查询`);
+    assert.equal(queriedMailboxes.length - mailBefore, expectedMail ? 1 : 0, `${mode}/${name} 邮件查询`);
+  }
+}
+socialEnabled = true;
+mailSocialEnabled = true;
 const { AUTONOMOUS_SILENT_REPLY } = load('src/features/chat/reply/application/AutonomousReplyContract.ts');
 const { buildChatReplyDeclinePromptBlock } = load('src/features/chat/reply/application/ReplyTaskPromptBlocks.ts');
 const canDeclinePack = await resolvedAssembler.assembleResolvedChatPromptPack({ ...params,
@@ -210,7 +271,7 @@ for (const input of [params, { ...params, runtimeContext: { groupChat: groupCont
   assert.ok(result.stableSystemPrompt.indexOf(actionOverride) < result.stableSystemPrompt.indexOf('角色人设'), '两条规则都位于系统基础规则与人设之间');
   assert.equal(result.recentMessages.some((message) => message.content.includes(actionOverride)), false);
 }
-const callBlocks = load('src/features/calls/application/CallPromptBlocks.ts');
+const callBlocks = load('src/features/calls/application/CallPromptBlocks.ts', { '@shared/prompt': { formatAssistantPersona: shared.formatAssistantPersona } });
 // 三条规则的八种组合都走真实解析与编译；关闭时连空占位块也不生成。
 const { DEFAULT_FORMAT_GUIDELINES_PROMPT } = load('src/host/prompt/PromptBuiltInContent.ts');
 const promptsWithoutRules = new Map();

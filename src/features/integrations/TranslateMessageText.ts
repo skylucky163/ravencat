@@ -40,7 +40,7 @@ async function translateWithModel(config: TranslationModelConfig, params: Transl
       ].join('\n'),
     },
     { role: 'user', content: text },
-  ], { allowReasoningLengthRetry: false });
+  ]);
   if (!response.success) throw new Error(response.error!);
   if (response.finishReason === 'length') throw new Error('AI 翻译输出被截断，请调整模型的输出限制');
   const translatedText = response.text.trim();

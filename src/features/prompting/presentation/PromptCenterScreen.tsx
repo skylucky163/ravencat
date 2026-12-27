@@ -1,5 +1,5 @@
 /** 默认页只表达注入顺序；正文、权限和列表留在各自详情页。 */
-import { getAssistantDisplayName, updateAIAssistantSettings } from '@features/assistants';
+import { getAssistantDisplayName } from '@features/assistants';
 import { EmptyState, HeaderAddButton, InputField, KeyboardAvoidingContainer, ToggleDetailRow, ToggleField, showAppDialog, type ToggleFieldProps } from '@shared/ui';
 import { CHAT_PROMPT_READING_FLOW, type ChatPromptReadingStep } from '@shared/prompt';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -20,7 +20,7 @@ import { CustomPromptList } from './CustomPromptList';
 import { createPromptCenterStyles } from './promptCenterStyles';
 
 type RuleDefinitionId = 'foundation.default_core' | 'output.paragraph_breaks' | 'output.action_description' | 'output.format_guidelines' | 'input.image_grounding' | 'internal.chat_summary' | 'internal.chat_secondary_summary' | 'internal.group_chat_summary' | 'internal.group_chat_secondary_summary' | 'internal.vision_ocr' | 'scenario.group_admin_schedule';
-export type PromptCenterPage = { kind: 'overview' } | { kind: 'conditional' } | { kind: 'other' } | { kind: 'otherRules' } | { kind: 'registry' } | { kind: 'custom' } | { kind: 'tools' } | { kind: 'package'; id: string } | { kind: 'editor'; definitionId: RuleDefinitionId } | { kind: 'userEditor'; promptId?: string } | { kind: 'persona' };
+export type PromptCenterPage = { kind: 'overview' } | { kind: 'conditional' } | { kind: 'other' } | { kind: 'otherRules' } | { kind: 'registry' } | { kind: 'custom' } | { kind: 'tools' } | { kind: 'package'; id: string } | { kind: 'editor'; definitionId: RuleDefinitionId } | { kind: 'userEditor'; promptId?: string } | { kind: 'social' };
 type Snapshot = Awaited<ReturnType<typeof getDefaultPromptEditor>>;
 type ToggleSetting = Pick<ToggleFieldProps, 'value' | 'onValueChange' | 'disabled' | 'accessibilityLabel'>;
 const RULE_NAMES: Record<RuleDefinitionId, string> = {
@@ -36,14 +36,14 @@ const RULE_NAMES: Record<RuleDefinitionId, string> = {
   'internal.vision_ocr': '图片识别提示词',
   'scenario.group_admin_schedule': '群聊管理员调度提示词',
 };
-const PACKAGE_NAMES: Record<string, string> = { kimiOfficial: 'Kimi 官方工具', deepseekOfficial: 'DeepSeek 官方工具', webTools: '联网工具包', media: '图片', assistants: '人机关系工具', applicationSettings: '应用设置工具', groupChat: '群聊', protocol: '协议空间', moments: '时刻', wallet: '羽库记账', calls: '通话', memory: '记忆', chat: '聊天', mail: '邮箱', stickers: '表情包', togetherListening: '一起听', host: '主理 AI 专属' };
-
-/** 展示按产品用途分包；摘要工具仍由 Chat 拥有，主理工具统一在专属包管理。 */
-function getToolPackageId(tool: Snapshot['tools'][number]): string {
-  if (tool.packageId) return tool.packageId;
-  if (tool.hostOnly) return 'host';
-  return tool.owner;
-}
+const PACKAGE_NAMES: Record<string, string> = {
+  codeWorks: '网页作品库', groupChat: '群聊', kimiOfficial: 'Kimi 官方工具', deepseekOfficial: 'DeepSeek 官方工具',
+  webTools: '联网工具包', media: '图片', applicationSettings: '应用设置工具', stickers: '表情包',
+  protocol: '协议空间', moments: '时刻', wallet: '羽库记账', calls: '通话', memory: '记忆',
+  chat: '聊天', mail: '邮箱', assistants: '人机关系工具', deviceControl: '手机操作', phoneTools: '手机环境',
+  xiaohongshu: '小红书文字笔记', neteaseMusic: '网易云音乐', screenCapture: '屏幕读取',
+  companion: '自主唤醒与日程', togetherListening: '一起听',
+};
 
 interface Props {
   assistants: PromptAssistantOption[];
@@ -58,10 +58,11 @@ interface Props {
   onOpenMcp: () => void;
   onOpenWebSearch: () => void;
   onOpenUserProfile: () => void;
+  onOpenAssistantProfile: () => void;
   onOpenProtocols: (assistantId: string) => void;
 }
 
-export default function PromptCenterScreen({ assistants, assistantListError, onSelectAssistant, onOpenGlobalPrompts, page, refreshRevision, onOpenPage, assistantId, onBack, onOpenMcp, onOpenWebSearch, onOpenUserProfile, onOpenProtocols }: Props) {
+export default function PromptCenterScreen({ assistants, assistantListError, onSelectAssistant, onOpenGlobalPrompts, page, refreshRevision, onOpenPage, assistantId, onBack, onOpenMcp, onOpenWebSearch, onOpenUserProfile, onOpenAssistantProfile, onOpenProtocols }: Props) {
   const theme = useTheme();
   const styles = useThemedStyles(createPromptCenterStyles);
   const catalog = useMemo(() => getPromptCenterSnapshot(), []);
@@ -120,7 +121,6 @@ export default function PromptCenterScreen({ assistants, assistantListError, onS
               const override = editorDetails?.overrides.find((item) => item.definitionId === definitionId && item.locale === 'zh-CN');
               setContent(override?.content ?? next.overrides[definitionId] ?? catalog.definitions.find((item) => item.id === definitionId)!.defaultContent!);
             }
-            else if (page.kind === 'persona') setContent(selected!.persona);
             else if (page.kind === 'userEditor' && page.promptId) {
               const prompt = (scopedAssistantId ? editorDetails!.userPrompts : next.userPrompts).find((item) => item.id === page.promptId);
               if (!prompt) throw new Error('该提示词不存在');
@@ -156,9 +156,6 @@ export default function PromptCenterScreen({ assistants, assistantListError, onS
       if (page.kind === 'editor') {
         if (scopedAssistantId) await saveAssistantDefinitionOverride({ assistantId: scopedAssistantId, definitionId: ruleId, locale: 'zh-CN', content });
         else await saveDefaultDefinition(ruleId, content);
-      } else if (page.kind === 'persona') {
-        const updated = await updateAIAssistantSettings(assistantId!, { systemPrompt: content });
-        if (!updated) throw new Error('AI 助手不存在');
       } else if (page.kind === 'userEditor') {
         const sortOrder = Math.max(0, ...prompts.map((item) => item.sortOrder)) + 10;
         if (assistantId) {
@@ -243,11 +240,10 @@ export default function PromptCenterScreen({ assistants, assistantListError, onS
   const toolIsUnavailable = (tool: typeof tools[number]) => Boolean(tool.unavailableReason);
   const toolIsReadOnly = (tool: typeof tools[number]) => busy || toolIsUnavailable(tool)
     || (tool.hostOnly && !(tool.cooldownOnly ? assistant?.isInHostCooldown : assistant?.isHostAI));
-  const packages = [...new Set(tools.map(getToolPackageId))]
-    .sort((a, b) => a === 'host' ? -1 : b === 'host' ? 1 : 0);
+  const packages = [...new Set(tools.map((tool) => tool.packageId))];
   const prompts = assistantId ? details?.userPrompts ?? [] : snapshot?.userPrompts ?? [];
   const editingPrompt = page.kind === 'userEditor' ? prompts.find((item) => item.id === page.promptId) : undefined;
-  const title = page.kind === 'overview' ? '提示词中心' : page.kind === 'conditional' ? '条件提示词' : page.kind === 'other' ? '其他提示词' : page.kind === 'otherRules' ? '其他规则' : page.kind === 'registry' ? 'AI 身份池' : page.kind === 'custom' ? (assistantId ? '自定义提示词' : '全局常驻提示词') : page.kind === 'tools' ? '工具调用' : page.kind === 'package' ? PACKAGE_NAMES[page.id] ?? page.id : page.kind === 'editor' ? RULE_NAMES[ruleId] : page.kind === 'persona' ? 'AI 人设' : page.promptId ? '编辑提示词' : '添加提示词';
+  const title = page.kind === 'overview' ? '提示词中心' : page.kind === 'conditional' ? '条件提示词' : page.kind === 'other' ? '其他提示词' : page.kind === 'otherRules' ? '其他规则' : page.kind === 'registry' ? 'AI 身份池' : page.kind === 'custom' ? (assistantId ? '自定义提示词' : '全局常驻提示词') : page.kind === 'tools' ? '工具调用' : page.kind === 'package' ? PACKAGE_NAMES[page.id] ?? page.id : page.kind === 'editor' ? RULE_NAMES[ruleId] : page.kind === 'social' ? '社交信息' : page.promptId ? '编辑提示词' : '添加提示词';
   /** 概览与条件条目复用玻璃材质；普通主题使用自己的卡片底色。 */
   function row(label: string, description: string, action?: () => void, number?: number | null, disabled = false, toggle?: ToggleSetting, glass = false) {
     const leading = number !== undefined && <Text style={[styles.number, number === null && styles.numberPlaceholder]}>{number === null ? '' : String(number).padStart(2, '0')}</Text>;
@@ -290,7 +286,7 @@ export default function PromptCenterScreen({ assistants, assistantListError, onS
       case 'other_rules': return overviewRow('其他规则', '换行、动作描写与输出格式 · 逐条开关，按需注入', () => onOpenPage({ kind: 'otherRules' }), position);
       case 'persona': return <ThemedSurface variant="card" style={styles.card}>
         <View style={styles.cardHeader}><Text style={styles.number}>{String(position).padStart(2, '0')}</Text><Text style={styles.title}>人设</Text></View>
-        {row('AI 人设', assistant ? '编辑当前人设 · 与 AI 个人主页同步' : '当前未绑定 AI，无法编辑', assistant ? () => onOpenPage({ kind: 'persona' }) : undefined, undefined, !assistant)}
+        {row('AI 人设', assistant ? '编辑当前人设 · 与 AI 个人资料同步' : '当前未绑定 AI，无法编辑', assistant ? onOpenAssistantProfile : undefined, undefined, !assistant)}
         {row('用户人设', '在个人资料中修改 · 自动保存 · 所有 AI 共用', onOpenUserProfile)}
       </ThemedSurface>;
       case 'group_identity': return overviewRow('群聊身份背景', '群聊时提供群名称、成员及当前 AI 的群内身份', undefined, position);
@@ -303,8 +299,7 @@ export default function PromptCenterScreen({ assistants, assistantListError, onS
       case 'tool_runtime': return overviewRow('工具运行上下文', '有可用工具时提供本轮调用的运行上下文', undefined, position);
       case 'user_state': return overviewRow('用户状态与一起听', assistant ? '仅一起听期间提供播放状态、输出设备与当前歌词 · 关闭后不注入 · 仅对这位 AI 生效' : '选择 AI 后可调整一起听状态注入', undefined, position, false,
         { accessibilityLabel: '注入用户状态与一起听', disabled: busy || !assistant, value: details?.userStateEnabled ?? true, onValueChange: (enabled) => { void mutate(() => saveAssistantDefinitionState({ assistantId: assistantId!, definitionId: 'context.user_state', enabled })); } });
-      case 'social': return overviewRow('时刻社交信息', assistant ? '单聊与群聊均提供当前 AI 的未读事件 · 关闭后不注入 · 仅对这位 AI 生效' : '选择 AI 后可调整时刻社交信息注入', undefined, position, false,
-        { accessibilityLabel: '注入时刻社交信息', disabled: busy || !assistant, value: details?.socialEnabled ?? true, onValueChange: (enabled) => { void mutate(() => saveAssistantDefinitionState({ assistantId: assistantId!, definitionId: 'context.social', enabled })); } });
+      case 'social': return overviewRow('社交信息', assistant ? '时刻未读事件与未读来信 · 分别控制是否注入 · 仅对这位 AI 生效' : '选择 AI 后可调整时刻与邮件信息注入', assistant ? () => onOpenPage({ kind: 'social' }) : undefined, position, !assistant);
       case 'environment': return overviewRow('环境信息', '当前单聊、群聊或通话 · 本轮由用户、账本或日程等来源触发', undefined, position);
       case 'assistant_state': return overviewRow('AI 当前身份状态', '按需提供原主理 AI 冷静期及剩余时间', undefined, position);
       case 'memory': return overviewRow('被动记忆', '按当前输入触发的历史资料', undefined, position);
@@ -339,6 +334,12 @@ export default function PromptCenterScreen({ assistants, assistantListError, onS
       { title: '按需注入', body: '内置规则默认关闭，按每位 AI 单独保存。开启后只进入普通聊天、群聊、记账回应与日程消息的稳定提示词；通话、摘要和内部任务不使用。' },
       { title: '注入顺序', body: '两条规则都位于系统基础规则之后、AI 人设之前；同时开启时换行规则在前，动作描写规则紧随其后。' },
       { title: '编辑正文', body: assistant ? '点击灰色说明进入正文编辑页，保存只改写这位 AI 的覆盖；恢复默认后使用全局默认正文。' : '未选择 AI 时编辑全局默认正文，开关需要选择 AI 后调整。' },
+    ],
+  } : page.kind === 'social' ? {
+    sections: [
+      { title: '分别控制', body: '时刻信息与邮件信息各自独立保存，互不影响。关闭某一项只停止把它注入提示词，不改变时刻的可见范围，也不改变邮件本身的未读状态。' },
+      { title: '生效范围', body: assistant ? `开关仅对 ${getAssistantDisplayName(assistant)} 生效。` : '未选择 AI 时不能调整开关。' },
+      { title: '注入位置', body: '两项都位于本轮状态部分，时刻信息在单聊与群聊注入，邮件信息在单聊、群聊与记账回应注入。' },
     ],
   } : page.kind === 'other' ? {
     sections: [
@@ -394,7 +395,7 @@ export default function PromptCenterScreen({ assistants, assistantListError, onS
     </View>
     {!!assistants.length && <Text style={styles.action}>切换</Text>}
   </TouchableOpacity>;
-  return <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}><KeyboardAvoidingContainer enabled={page.kind === 'editor' || page.kind === 'userEditor' || page.kind === 'persona'} style={styles.screen}>
+  return <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}><KeyboardAvoidingContainer enabled={page.kind === 'editor' || page.kind === 'userEditor'} style={styles.screen}>
     <NavigationHeader title={title} onGoBack={onBack} rightButton={rightButton} help={headerHelp} />
     {assistantListError ? <Text style={styles.description}>未能读取 AI 列表，请返回后重新打开。</Text> : !snapshot ? loadError ? <Text style={styles.description}>未能读取提示词配置，请返回后重新打开。</Text> : <ActivityIndicator style={styles.loading} /> : page.kind === 'custom' ? <View style={styles.customPage}>
       {assistant && <View style={styles.customHeader}>{row('全局常驻提示词', `${snapshot.userPrompts.length} 条`, onOpenGlobalPrompts)}</View>}
@@ -447,6 +448,20 @@ export default function PromptCenterScreen({ assistants, assistantListError, onS
         </ThemedSurface>
         {!assistant && <Text style={styles.description}>选择 AI 后可调整开关；这里编辑的是全局默认正文。</Text>}
       </>}
+      {page.kind === 'social' && <>
+        <ThemedSurface nativeGlass variant="card" style={styles.ruleCard}>
+          <ToggleDetailRow title="时刻信息" description="单聊与群聊提供当前 AI 的未读时刻事件摘要 · 关闭后既不查询也不注入"
+            value={details?.socialEnabled ?? true} disabled={busy || !assistant}
+            toggleAccessibilityLabel="注入时刻信息"
+            onValueChange={(enabled) => { void mutate(() => saveAssistantDefinitionState({ assistantId: assistantId!, definitionId: 'context.social', enabled })); }}
+            divider />
+          <ToggleDetailRow title="邮件信息" description="单聊、群聊与记账回应提供未读来信的 ID、主题与总数 · 关闭后既不查询也不注入"
+            value={details?.mailSocialEnabled ?? true} disabled={busy || !assistant}
+            toggleAccessibilityLabel="注入邮件信息"
+            onValueChange={(enabled) => { void mutate(() => saveAssistantDefinitionState({ assistantId: assistantId!, definitionId: 'context.mail_social', enabled })); }} />
+        </ThemedSurface>
+        {!assistant && <Text style={styles.description}>选择 AI 后可调整开关；两项都只影响提示词注入，不改变时刻可见性与邮件本身的未读状态。</Text>}
+      </>}
       {page.kind === 'other' && <>
         <Text style={styles.section}>聊天摘要</Text>
         {overviewRow('一级摘要提示词', summaryStatus('primary'), () => onOpenPage({ kind: 'editor', definitionId: 'internal.chat_summary' }))}
@@ -467,10 +482,7 @@ export default function PromptCenterScreen({ assistants, assistantListError, onS
           {item.included ? <SquareCheck size={22} color={theme.colors.brand.primary} /> : <Square size={22} color={theme.colors.text.tertiary} />}
         </TouchableOpacity>)}
       </>}
-      {page.kind === 'persona' && <>
-        <Text style={styles.description}>修改仅对这位 AI 生效，保存后同步到 AI 个人主页。</Text>
-      </>}
-      {(page.kind === 'editor' || page.kind === 'userEditor' || page.kind === 'persona') && <>
+      {(page.kind === 'editor' || page.kind === 'userEditor') && <>
         {page.kind === 'userEditor' && !assistantId && <Text style={styles.description}>全局常驻提示词 · 保存后对所有 AI 生效。</Text>}
         {page.kind === 'editor' && (ruleId === 'output.paragraph_breaks' || ruleId === 'output.action_description' || ruleId === 'output.format_guidelines' || ruleId === 'input.image_grounding') && row('注入提示词', assistant ? '仅对当前 AI 生效' : '选择 AI 后可调整', undefined, undefined, false, injectionSetting(ruleId))}
         {page.kind === 'userEditor' && <InputField label="提示词名称" placeholder="提示词名称" value={name} onChangeText={setName} editable={!busy} />}
@@ -503,13 +515,13 @@ export default function PromptCenterScreen({ assistants, assistantListError, onS
               }}><Text style={[styles.action, busy && styles.muted]}>全局应用</Text></TouchableOpacity>}
           </View>
           {directToolsExpanded && (directTools.length > 0 ? directTools.map((tool) => {
-            const packageId = getToolPackageId(tool);
+            const { packageId } = tool;
             return row(tool.name, `${PACKAGE_NAMES[packageId] ?? packageId} · ${tool.unavailableReason ?? (tool.enabled ? '允许调用' : '单项权限已关闭')}`,
               () => onOpenPage({ kind: 'package', id: packageId }));
           }) : <Text style={styles.body}>{assistant ? '暂无特批工具，进入下方工具包点亮工具旁的星标即可添加。' : '选择 AI 后可在工具包中配置特批工具。'}</Text>)}
         </ThemedSurface>
         {packages.map((id) => {
-          const members = tools.filter((tool) => getToolPackageId(tool) === id);
+          const members = tools.filter((tool) => tool.packageId === id);
           const unavailable = members.every(toolIsUnavailable);
           return <View key={id} style={unavailable && styles.muted}>{row(PACKAGE_NAMES[id] ?? id,
             `${members.length} 个工具${unavailable ? ' · 当前接口不支持，需使用对应服务商的官方 API' : ''}`,
@@ -518,7 +530,7 @@ export default function PromptCenterScreen({ assistants, assistantListError, onS
       </>}
       {page.kind === 'package' && <>
         {page.id === 'webTools' && row('搜索来源配置', '设置默认来源、Tavily 与 Brave 密钥；也可从「AI 工具 → 联网搜索」进入', onOpenWebSearch)}
-        {tools.filter((tool) => getToolPackageId(tool) === page.id).map((tool) => <ThemedSurface variant="card" nativeGlass={false} key={tool.name} style={[styles.card, toolIsUnavailable(tool) && styles.muted]}>
+        {tools.filter((tool) => tool.packageId === page.id).map((tool) => <ThemedSurface variant="card" nativeGlass={false} key={tool.name} style={[styles.card, toolIsUnavailable(tool) && styles.muted]}>
           <ToggleField layout="inline" rowStyle={styles.cardHeader} label={tool.name} accessibilityLabel={`启用 ${tool.name}`}
             disabled={toolIsReadOnly(tool)} value={!toolIsUnavailable(tool) && tool.enabled} onValueChange={(enabled) => toggleTool(tool.name, enabled)}>
             <Text style={[styles.title, styles.copy]}>{tool.name}</Text>
@@ -528,6 +540,7 @@ export default function PromptCenterScreen({ assistants, assistantListError, onS
               <Star size={22} color={!toolIsUnavailable(tool) && directToolNames.has(tool.name) ? theme.colors.brand.primary : theme.colors.text.tertiary} fill={!toolIsUnavailable(tool) && directToolNames.has(tool.name) ? theme.colors.brand.primary : 'none'} />
             </TouchableOpacity>}
           </ToggleField>
+          {tool.hostOnly && <Text style={styles.subtitle}>{tool.cooldownOnly ? '主理冷静期专用' : '主理 AI 专属'}</Text>}
           {tool.unavailableReason && <Text style={styles.subtitle}>{tool.unavailableReason}{`\n已保存偏好：${tool.enabled ? '允许调用' : '禁止调用'}${directToolNames.has(tool.name) ? '，已设特批' : ''}`}</Text>}
           <Text selectable style={styles.body}>{tool.description}</Text>
         </ThemedSurface>)}

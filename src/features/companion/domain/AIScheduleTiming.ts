@@ -32,14 +32,14 @@ export function isAIScheduleRecurrence(value: AIScheduleRecurrence): boolean {
     : value.frequency !== 'monthly' || (Number.isInteger(value.monthDay) && value.monthDay! >= 1 && value.monthDay! <= 31);
 }
 
-function partsAt(time: number, timeZone: string) {
+export function partsAt(time: number, timeZone: string) {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit',
     day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(time);
   const number = (type: string) => Number(parts.find(part => part.type === type)!.value);
   return { year: number('year'), month: number('month'), day: number('day'), hour: number('hour'), minute: number('minute') };
 }
 
-function wallTime(year: number, month: number, day: number, rule: AIScheduleRecurrence): number {
+export function wallTime(year: number, month: number, day: number, rule: Pick<AIScheduleRecurrence, 'hour' | 'minute' | 'timeZone'>): number {
   const desired = Date.UTC(year, month - 1, day, rule.hour, rule.minute);
   let result = desired;
   // 时区转换只在日期计算边界执行；夏令时缺失时刻向后落在有效时间，重复时刻只取一次。

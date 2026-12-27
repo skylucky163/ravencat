@@ -18,6 +18,7 @@ const { SQLiteStickerRepository } = load('src/features/stickers/infrastructure/S
   '@platform/persistence': persistence,
   '@shared/runtime/abortSignal': load('src/shared/runtime/abortSignal.ts'),
   '../domain/Sticker': domain,
+  '../domain/StickerRepository': load('src/features/stickers/domain/StickerRepository.ts'),
 });
 const repository = new SQLiteStickerRepository(persistence.executor);
 const changed = load('src/features/stickers/application/StickerAnnotationChangedSignal.ts');
@@ -32,6 +33,7 @@ const commands = load('src/features/stickers/application/StickerCommands.ts', {
   './StickerAnnotationPendingSignal': {},
   './StickerAnnotationChangedSignal': changed,
   './StickerEmbeddingPendingSignal': pending,
+  '../domain/StickerSystemConfig': load('src/features/stickers/domain/StickerSystemConfig.ts'),
 });
 const queries = load('src/features/stickers/application/StickerQueries.ts', {
   '../domain/Sticker': domain,

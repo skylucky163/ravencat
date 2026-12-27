@@ -497,6 +497,13 @@ Feature 当前结构和入口放 Feature README。
 * 删除失效描述；
 * 不让“待迁移”“legacy 路径”永久保留在当前架构说明里。
 
+### 11.2 本地 Agent Skills
+
+* 第三方 skill 只作参考，与本文件冲突时以本文件为准；平台范围、SQLite、导航与分层边界等约束不因 skill 示例改变。
+* 外部下载的 skill 与本地运行产物放 `.agents/`、`.docs/` 等已忽略目录，不随源码提交、不同步公开仓；自研 skill 如需随源码共享，应先调整忽略与同步规则，不使用 `git add -f`。
+* `.agents/skills/` 下只放 `<skill-name>/SKILL.md` 目录结构，不在该目录顶层直接放 `README.md` 等 `.md` 文件（会被扫描器误加载为 skill）；本地清单索引放 `.docs/`。
+* 可用 skill 以运行时注入的目录为准，本文件不维护静态 skill 清单。
+
 ---
 
 ## 12. 测试与验证

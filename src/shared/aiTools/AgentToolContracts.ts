@@ -11,9 +11,10 @@ export type JsonSchema = {
 
 export type AgentTaskSource =
   | 'chat'
+  | 'mail'
   | 'manual_test'
-  | 'raven_cat_wake'
   | 'raven_cat_ai_schedule'
+  | 'raven_cat_longing'
   | 'headless'
   | 'app_recovery'
   | 'internal_feature';
@@ -61,12 +62,6 @@ export interface AgentToolExecutionContext {
   abortSignal: AbortSignal;
 }
 
-/** Host 工具包的暴露变更；按工具实际执行顺序交给回复提交 owner。 */
-export interface ToolPackageExposureChange {
-  packageId: string;
-  action: 'open' | 'close';
-}
-
 export interface AgentToolExecutionMetadata {
   /**
    * 工具结果已经产生将由业务 owner 在 run 完成时提交的用户可见输出。
@@ -78,10 +73,10 @@ export interface AgentToolExecutionMetadata {
    * Runtime 在整批成功且最后一个工具选择 finish 时进入正常完成流程。
    */
   completionIntent?: 'finish' | 'continue';
-  /** Chat 随正式回复原子保存；不代表工具授权变化。 */
-  toolPackageChange?: ToolPackageExposureChange;
   /** 当前运行可以读取结果正文，Chat 过程记录只保存调用状态。 */
   modelContentForCurrentRunOnly?: true;
+  /** 仅用于当前运行的内部能力发现或加载纠正；界面保留行动记录，不进入后续独立 Run 的模型历史与摘要。 */
+  currentRunOnly?: true;
   [key: string]: unknown;
 }
 
@@ -99,6 +94,7 @@ export type AgentToolExecutionResult<T> =
       code: string;
       retryable: boolean;
       modelContent: string;
+      metadata?: AgentToolExecutionMetadata;
     };
 
 export interface AgentTool<TInput = unknown, TOutput = unknown> {

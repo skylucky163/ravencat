@@ -2,14 +2,18 @@
 export { BaseAIClient } from './BaseAIClient';
 export { configureVisionRequestImageResizer } from './VisionRequestImages';
 export type { ResizedVisionRequestImage, VisionImageResizeCommand, VisionRequestImageLimits, VisionRequestImageResizer } from './VisionRequestImages';
-export { REASONING_EFFORTS, REASONING_EFFORT_LABELS, getReasoningEffortOptions, isThinkingAlwaysOn, resolveReasoningEffort } from './reasoning';
-export type { ReasoningEffort } from './reasoning';
+export { REASONING_EFFORTS, REASONING_EFFORT_LABELS, resolveThinkingDisabled, resolveThinkingPlan } from './reasoning';
+export type { ReasoningEffort, ThinkingMode, ThinkingFormat, ThinkingPolicy } from './reasoning';
 export { aiHttpDiagnostics } from './HttpExchangeDiagnostics';
 export type { AIHttpExchange, AIHttpDiagnosticsSnapshot } from './HttpExchangeDiagnostics';
+export type {
+  AIHttpDiagnosticSummary, AIHttpDiagnosticCorrelation, AIProtocolRejectionReason,
+  DiagnosticField, HttpDiagnosticScope, HttpDiagnosticErrorCategory,
+} from './HttpDiagnosticSummary';
 export { createAIClient } from './OpenAIClient';
 export { fetchModelList } from './modelDiscovery';
 export { testAPIConnection } from './connectionTest';
-export { getErrorDisplayInfo } from './errorMapping';
+export { getErrorDisplayInfo, redactAIErrorMessage } from './errorMapping';
 export { normalizeAIBaseURL } from './baseUrl';
 export { resolveOfficialToolsAPIBaseURL } from './officialToolsEndpoint';
 export type { OfficialToolProvider } from './officialToolsEndpoint';

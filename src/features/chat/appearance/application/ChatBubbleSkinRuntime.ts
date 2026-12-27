@@ -13,6 +13,7 @@ export interface ResolvedBubbleSkin extends Omit<ChatBubbleSkin, 'decorations'> 
   uri: string | null; error: string | null; decorations: ResolvedBubbleDecoration[];
 }
 export interface BubbleSkinSnapshot {
+  ready: boolean;
   user: ResolvedBubbleSkin | null;
   ai: ResolvedBubbleSkin | null;
   presets: BubbleSkinPreset[];
@@ -20,7 +21,8 @@ export interface BubbleSkinSnapshot {
 }
 const repository = createRuntimeSlot<ChatBubbleSkinRepository>('ChatBubbleSkin');
 export const configureChatBubbleSkins = (port: ChatBubbleSkinRepository) => repository.configure(port);
-let snapshot: BubbleSkinSnapshot = { user: null, ai: null, presets: [], error: null };
+const INITIAL_SNAPSHOT: BubbleSkinSnapshot = { ready: false, user: null, ai: null, presets: [], error: null };
+let snapshot: BubbleSkinSnapshot = INITIAL_SNAPSHOT;
 let loading: Promise<void> | null = null;
 let revision = 0;
 const listeners = new Set<() => void>();
@@ -52,12 +54,27 @@ async function reload() {
     const id = selected[role];
     return id === null ? null : resolvePreset(presets.find(preset => preset.id === id)!);
   }));
-  if (request === revision) publish({ user: active[0], ai: active[1], presets, error: null });
+  if (request === revision) {
+    loading ??= Promise.resolve();
+    publish({ ready: true, user: active[0], ai: active[1], presets, error: null });
+  }
 }
 
 export function loadChatBubbleSkins(): Promise<void> {
-  if (!loading) loading = reload().catch(error => { publish({ ...snapshot, error: errorMessage(error) }); });
+  if (!loading) {
+    const expected = revision + 1;
+    loading = reload().catch(error => {
+      loading = null;
+      if (expected === revision) publish({ ...snapshot, ready: true, error: errorMessage(error) });
+    });
+  }
   return loading;
+}
+
+export function resetChatBubbleSkins(): void {
+  revision++;
+  loading = null;
+  publish(INITIAL_SNAPSHOT);
 }
 
 export async function openBubbleSkinDraft(role: BubbleSkinRole, presetId: string | null): Promise<BubbleSkinDraft> {

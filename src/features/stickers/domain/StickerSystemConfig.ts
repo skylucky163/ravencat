@@ -23,10 +23,25 @@ export interface StickerModelConfigRef {
 export type StickerModelRequirementKind = 'ocr' | 'embedding';
 
 export interface StickerSystemConfig {
-  automaticRecognitionEnabled: boolean;
+  /** 视觉识别总开关：关闭时自动队列与手动单张识别都不发起。 */
+  recognitionEnabled: boolean;
+  /** 向量化总开关：关闭时自动批次、补齐与重建都不发起。 */
+  vectorizationEnabled: boolean;
   recognitionModelConfigId: string | null;
   embeddingModelConfigId: string | null;
   updatedAt: string;
+}
+
+export type StickerCapability = 'recognition' | 'vectorization';
+
+/** 需要识图 / 向量化模型的功能在对应开关关闭时拒绝执行，并提示用户先开启。 */
+export class StickerCapabilityDisabledError extends Error {
+  constructor(readonly capability: StickerCapability) {
+    super(capability === 'recognition'
+      ? '视觉识别表情已关闭，请先到表情包系统开启「视觉识别表情」后再试。'
+      : '向量化表情已关闭，请先到表情包系统开启「向量化表情」后再试。');
+    this.name = 'StickerCapabilityDisabledError';
+  }
 }
 
 /** 已绑定模型相对当前辅助模型中心状态的展示判定结果。 */

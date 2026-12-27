@@ -20,6 +20,13 @@ export async function getMemoryManagementSnapshot(assistantId?: string) {
   return { spaces, selectedSpace, entries, triggers, settings, embeddingEnabled: embeddingSettings.enabled };
 }
 export type MemoryManagementSnapshot = Awaited<ReturnType<typeof getMemoryManagementSnapshot>>;
+/** 关联事项只按当前 AI 的记忆空间读取指定正文，删除或切换空间后不沿用历史快照。 */
+export async function readLinkedMemory(assistantId: string, memoryId: string) {
+  const runtime = getMemoryRuntimeDependencies();
+  const space = await runtime.resolveMemorySpace(assistantId);
+  return runtime.repository.readEntryContent(space.poolId, memoryId);
+}
+
 export async function listMemoryTriggerEntries(assistantId: string, triggerId: string) {
   const runtime = getMemoryRuntimeDependencies();
   const space = await runtime.resolveMemorySpace(assistantId);

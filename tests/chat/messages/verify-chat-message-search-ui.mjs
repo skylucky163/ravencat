@@ -227,7 +227,8 @@ let groupSearchOpened = false;
 const GroupOptions = load('src/features/chat/presentation/group/GroupOptions.tsx', {
   ...shared,
   'react-native': { ...shared['react-native'], ScrollView: 'ScrollView', TextInput: 'TextInput' },
-  '@shared/ui': { GroupAvatar: 'GroupAvatar', KeyboardAvoidingContainer: 'KeyboardAvoidingContainer', showAppDialog() {} },
+  '@shared/theme': { ...shared['@shared/theme'], ...load('src/shared/theme/themeVariants.ts', {}) },
+  '@shared/ui': { ToggleField: 'ToggleField', GroupAvatar: 'GroupAvatar', KeyboardAvoidingContainer: 'KeyboardAvoidingContainer', showAppDialog() {} },
   '@shared/ui/NavigationHeader': { __esModule: true, default: 'NavigationHeader' },
   'lucide-react-native': { Camera: 'Camera', ChevronRight: 'ChevronRight', Pencil: 'Pencil' },
   '@platform/device/DeviceMediaService': { PERSISTENT_IMAGE_CATEGORY: { groupAvatar: 'group' }, usePersistentAvatarDraft: () => ({ avatarUri: null }) },
@@ -235,10 +236,26 @@ const GroupOptions = load('src/features/chat/presentation/group/GroupOptions.tsx
   '../messages/components/LongPasteToggle': { LongPasteToggle: 'LongPasteToggle' },
   './GroupMembersSection': { __esModule: true, default: 'GroupMembersSection' },
 }).default;
-await act(async () => { view = create(React.createElement(GroupOptions, {
-  groupId: 'group', groupDetails: { group: { name: '测试群' }, members: [] }, chatBackgroundKey: 'group:group',
+const groupWrites = [];
+const groupMenu = () => React.createElement(GroupOptions, {
+  groupId: 'group', groupDetails: { group: { name: '测试群', streamingReply: false, allowMultipleBubbles: true }, members: [] },
+  chatBackgroundKey: 'group:group', onUpdateProfile: async change => { groupWrites.push(change); },
   onSummary() {}, onSearchMessages() { groupSearchOpened = true; },
-})); });
+});
+await act(async () => { view = create(groupMenu()); });
+for (const id of ['paper-note', 'moon-kimi', 'liquid-glass', 'default-light']) {
+  theme.id = id;
+  await act(async () => { view.update(groupMenu()); });
+  const streaming = view.root.findByProps({ label: '流式输出' }).props;
+  const bubbles = view.root.findByProps({ label: '允许多气泡回复' }).props;
+  assert.equal(streaming.disabled, false);
+  const canSplit = id === 'default-light' || id === 'liquid-glass';
+  assert.equal(bubbles.value, canSplit);
+  assert.equal(bubbles.disabled, !canSplit);
+  if (id === 'paper-note') await act(async () => { streaming.onValueChange(true); });
+  if (id === 'default-light') await act(async () => { bubbles.onValueChange(false); });
+}
+assert.deepEqual(groupWrites, [{ streamingReply: true }, { allowMultipleBubbles: false }], '主题变化不改写群偏好');
 await act(async () => { button('搜索聊天记录').props.onPress(); });
 assert.equal(groupSearchOpened, true, '群信息中的入口应发出搜索意图');
 await act(async () => { view.unmount(); });

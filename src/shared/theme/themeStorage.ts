@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { ChatColorOverrides, PresentationThemeId } from './types';
-import { DEFAULT_THEME_ID, getThemeSelectionDisabledReason, isValidThemeId, THEME_REGISTRY } from './themeRegistry';
+import type { ChatColorOverrides, ChatColorToken, PresentationThemeId } from './types';
+import { DEFAULT_THEME_ID, getThemeById, getThemeSelectionDisabledReason, isValidThemeId, THEME_REGISTRY } from './themeRegistry';
+import { getChatInteractionProfile, supportsChatBubbleSkins } from './themeVariants';
 import { parseGlassBlurRadius } from './glassBlur';
 import type { ChatFooterSettings } from './chatFooterSettings';
 import {
@@ -73,6 +74,11 @@ export async function loadStoredThemeId(): Promise<PresentationThemeId> {
   return DEFAULT_THEME_ID;
 }
 
+/** 没有聊天页面的回复入口也按当前可用主题确定正文分段能力。 */
+export async function loadChatSegmentationSupport(): Promise<boolean> {
+  return getChatInteractionProfile(THEME_REGISTRY[await loadStoredThemeId()]).enableAssistantMessageSegmentation;
+}
+
 export async function saveThemeId(themeId: PresentationThemeId): Promise<void> {
   try {
     await AsyncStorage.setItem(STORAGE_KEY, themeId);
@@ -81,28 +87,40 @@ export async function saveThemeId(themeId: PresentationThemeId): Promise<void> {
   }
 }
 
-/** 加载指定主题的聊天文字颜色覆盖层。 */
+function parseChatColorOverrides(themeId: PresentationThemeId, value: unknown): ChatColorOverrides {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('备份主题颜色设置无效');
+  }
+  const { userText, aiText, bubbleUser, bubbleAI } = value as Record<string, unknown>;
+  const overrides: ChatColorOverrides = {};
+  const textColors = { userText, aiText };
+  const bubbleColors = { bubbleUser, bubbleAI };
+  const colors = { ...textColors, ...(supportsChatBubbleSkins(getThemeById(themeId)) ? bubbleColors : {}) };
+  for (const [token, color] of Object.entries(colors)) {
+    if (color === undefined) continue;
+    if (typeof color !== 'string') throw new Error('备份主题颜色值无效');
+    if ((token === 'bubbleUser' || token === 'bubbleAI') && !/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(color)) {
+      throw new Error('备份默认气泡底色无效');
+    }
+    overrides[token as ChatColorToken] = color;
+  }
+  return overrides;
+}
+
+/** 加载指定主题的聊天颜色覆盖层。 */
 export async function loadChatColorOverrides(
   themeId: PresentationThemeId
 ): Promise<ChatColorOverrides> {
   try {
     const stored = await AsyncStorage.getItem(CHAT_COLOR_OVERRIDES_KEY_PREFIX + themeId);
-    if (stored) {
-      const parsed = JSON.parse(stored) as ChatColorOverrides;
-      if (parsed && typeof parsed === 'object') {
-        return {
-          userText: typeof parsed.userText === 'string' ? parsed.userText : undefined,
-          aiText: typeof parsed.aiText === 'string' ? parsed.aiText : undefined,
-        };
-      }
-    }
+    if (stored) return parseChatColorOverrides(themeId, JSON.parse(stored));
   } catch {
     // 覆盖层读取失败时回退到主题默认值。
   }
   return {};
 }
 
-/** 保存指定主题的聊天文字颜色覆盖层。 */
+/** 保存指定主题的聊天颜色覆盖层。 */
 export async function saveChatColorOverrides(
   themeId: PresentationThemeId,
   overrides: ChatColorOverrides
@@ -160,15 +178,8 @@ export function parseStoredThemeBackupState(value: unknown): StoredThemeBackupSt
   const validatedOverrides: [PresentationThemeId, ChatColorOverrides][] = [];
   for (const [themeId, colors] of Object.entries(overrides ?? {})) {
     const normalizedThemeId = themeId === REMOVED_BUBBLE_THEME_ID ? DEFAULT_THEME_ID : themeId;
-    if (!isValidThemeId(normalizedThemeId) || !colors ||
-      typeof colors !== 'object' || Array.isArray(colors)) {
-      throw new Error('备份主题颜色设置无效');
-    }
-    const candidate = colors as ChatColorOverrides;
-    if ((candidate.userText !== undefined && typeof candidate.userText !== 'string') ||
-      (candidate.aiText !== undefined && typeof candidate.aiText !== 'string')) {
-      throw new Error('备份主题颜色值无效');
-    }
+    if (!isValidThemeId(normalizedThemeId)) throw new Error('备份主题颜色设置无效');
+    const candidate = parseChatColorOverrides(normalizedThemeId, colors);
     // daylight 自己已有配色时保留它；只有独立主题的旧配色才迁入 daylight。
     if (themeId === REMOVED_BUBBLE_THEME_ID && overrides[DEFAULT_THEME_ID] !== undefined) continue;
     validatedOverrides.push([normalizedThemeId, candidate]);

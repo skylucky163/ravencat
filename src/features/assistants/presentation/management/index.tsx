@@ -6,7 +6,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import NavigationHeader from '@shared/ui/NavigationHeader';
-import { KeyboardAvoidingContainer, ModelPickerModal, Button } from '@shared/ui';
+import { KeyboardAvoidingContainer, ModelPickerField, ModelPickerModal, Button } from '@shared/ui';
 import useAddAIForm from './useAddAIForm';
 import StepIndicator from './StepIndicator';
 import {
@@ -14,9 +14,6 @@ import {
   ApiUrlInput,
   ApiKeyInput,
   SystemPromptInput,
-  FetchModelsButton,
-  SelectedModel,
-  ModelSelectHint,
   TestConnectionButton,
   TipSection,
 } from './FormFields';
@@ -25,7 +22,7 @@ import { createCommonStyles } from '@shared/ui/commonStyles';
 import { ThemedSurface, useTheme, useThemedStyles } from '@shared/theme';
 import ServiceConnectionPicker from '../auxiliaryModels/ServiceConnectionPicker';
 
-const STEPS = ['基本信息', '选择模型', '测试连接'];
+const STEPS = ['基本信息', '填写模型', '测试连接'];
 
 
 
@@ -64,6 +61,7 @@ export default function AddAIScreen({ onBack, onAdded }: AddAIScreenProps) {
 
     handleApiBaseUrlChange,
     handleApiKeyChange,
+    handleModelChange,
     handleFetchModels,
     handleSelectModel,
     handleTestConnection,
@@ -150,33 +148,20 @@ export default function AddAIScreen({ onBack, onAdded }: AddAIScreenProps) {
           {/* API Key */}
           <ApiKeyInput value={apiKey} onChangeText={handleApiKeyChange} />
 
-          {/* 获取模型列表 */}
-          <FetchModelsButton
-            onPress={handleFetchModelsPress}
-            isLoading={isLoadingModels}
-            hasModels={availableModels.length > 0}
-          />
-
-          {/* 已选择的模型 / 选择提示 */}
-          {selectedModel ? (
-            <SelectedModel
-              modelId={selectedModel}
-              onChangePress={handleOpenModelPicker}
-            />
-          ) : availableModels.length > 0 ? (
-            <ModelSelectHint />
-          ) : null}
+          <View style={styles.section}><ModelPickerField label="模型名称" value={selectedModel} placeholder="模型 ID"
+            onChangeText={handleModelChange} loading={isLoadingModels}
+            onPress={availableModels.length ? handleOpenModelPicker : handleFetchModelsPress} /></View>
 
           {/* 测试连接 */}
-          {selectedModel && (
+          {selectedModel.trim() ? (
             <TestConnectionButton
               onPress={handleTestConnectionPress}
               isTesting={isTesting}
               testResult={testResult}
             />
-          )}
+          ) : null}
 
-          {/* 系统提示词 */}
+          {/* 其他资料 */}
           <SystemPromptInput
             value={systemPrompt}
             onChangeText={setSystemPrompt}
@@ -195,6 +180,7 @@ export default function AddAIScreen({ onBack, onAdded }: AddAIScreenProps) {
         selectedModel={selectedModel}
         onSelect={handleSelectModelPress}
         onClose={handleCloseModelPicker}
+        onRefresh={handleFetchModelsPress}
       />
 
     </SafeAreaView>

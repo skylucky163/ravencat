@@ -41,3 +41,7 @@ Android 原生连接的关闭属于 Expo SQLite 模块生命周期。当前 16.0
 164 将记忆向量的模型指纹与正文版本独立于任务状态保存，支持切回旧模型复用与逐条请求。升级只为原就绪向量补充可确认的来源；其他旧向量原数据保留，不猜测来源或隐式重建。
 
 177 为 AI 回收站增加可空的 deleted_at，旧助手默认仍为正常状态；回收、恢复与清理由 Assistants 和 Host 装配，各 Feature 继续持有自己的数据。数据库快照保留原删除时间，升级不清理正文或重放业务。
+
+203 为 ai_assistants 增加三态思考偏好列 thinking_mode（`'default' | 'on' | 'off'`，默认 `'on'`），旧库按 disable_thinking 回填（0→`'on'`、1→`'off'`，含回收站行），不修改备份契约版本。
+
+206 为 `model_service_configs` 和 `ai_assistants` 增加可空的 `thinking_policies_json`。已绑定连接的配置归具体服务 Key，其余连接归直填角色。每份配置按精确模型 ID 保存格式与服务支持的思考字段，旧库默认留空，不复制凭据。两列随数据库快照保存，备份契约版本不变。

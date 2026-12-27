@@ -34,7 +34,7 @@ export async function runAIScheduleAutonomousAgent(
     relatedEntityType: 'raven_cat_ai_schedule',
     relatedEntityId: input.claimedSchedule.scheduleId,
     taskGoal:
-      '当前主理 AI 因一条已到期的 AI Schedule 获得一次自主行动机会，应根据最新上下文自行判断是否需要使用任何已授权能力。',
+      '当前 AI 因一条已到期的 AI Schedule 获得一次自主行动机会，应根据最新上下文自行判断是否需要使用任何已授权能力。',
     taskSource: 'raven_cat_ai_schedule',
     additionalPromptBlocks: buildAIScheduleTriggerBlocks({
       scheduleId: input.claimedSchedule.scheduleId,
@@ -44,6 +44,7 @@ export async function runAIScheduleAutonomousAgent(
       sourceExcerpt: input.claimedSchedule.sourceExcerpt,
       triggeredAt: input.triggeredAt,
       triggerKind: input.claimedSchedule.triggerKind,
+      longingFollowUp: input.claimedSchedule.longingFollowUp,
       recurrence: input.claimedSchedule.recurrence,
       unanswered,
       followUpEnabled: settings.followUpEnabled,

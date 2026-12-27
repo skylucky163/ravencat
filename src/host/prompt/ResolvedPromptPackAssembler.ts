@@ -137,6 +137,7 @@ async function resolveParams(
         // 对应内容是受保护定义，通用禁用过滤不覆盖 locked 条目，这里显式传给 Host 组装层。
         ...(assistantConfiguration.userStateEnabled ? [] : ['context.together_listening_runtime'] as const),
         ...(assistantConfiguration.socialEnabled ? [] : ['context.moments_social_inbox'] as const),
+        ...(assistantConfiguration.mailSocialEnabled ? [] : ['context.mail_social_inbox'] as const),
       ],
       messageTimestampsEnabled: assistantConfiguration.messageTimestampsEnabled,
       agentRegistryExcludedAssistantIds: assistantConfiguration.agentRegistryExcludedAssistantIds,

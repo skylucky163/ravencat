@@ -30,6 +30,7 @@ import {
 } from '@features/chat/composition';
 import { clearDB } from '@platform/persistence';
 import {
+  postApplicationExecution,
   PERSISTENT_MEDIA_CATEGORY,
   awaitTurnDisplayArrival,
   setTurnDisplayOpen,
@@ -66,7 +67,10 @@ import {
 } from '@host/prompt';
 import { prepareHostModelRun } from '@host/runtime/HostModelRunPreparation';
 import { getConversationTurnCoordinator } from '../runtime/ConversationTurnCoordinator';
-import { aiScheduleRepository, acknowledgeScheduleReplyInTransaction } from '@features/companion/composition';
+import {
+  aiScheduleRepository, acknowledgeScheduleReplyInTransaction, cancelFollowUpProjections,
+  notifyLongingContact, recordLongingContact,
+} from '@features/companion/composition';
 import { reconcileAIScheduleProjections } from '@features/companion';
 import {
   MEDIA_ASSET_STORAGE_BACKEND,
@@ -75,6 +79,11 @@ import {
 import { adoptExistingMediaAssetsWithReference } from './configureMediaRuntime';
 
 let configured = false;
+
+async function acknowledgeReply(...args: Parameters<typeof acknowledgeScheduleReplyInTransaction>) {
+  const cancelled = await acknowledgeScheduleReplyInTransaction(...args);
+  return cancelled.length ? () => cancelFollowUpProjections(cancelled) : undefined;
+}
 
 export function configureChatRuntime(): void {
   if (configured) {
@@ -102,11 +111,19 @@ export function configureChatRuntime(): void {
     captureGroupHistory: (tx, groupId, groupName) => chatSummaryRepository.captureGroupHistoryInTransaction(tx, groupId, groupName),
     mutations: { isRunCurrent: (transaction, runId) => conversationTurnRepository.isRunCurrentInTransaction(transaction, runId) },
     turnPresentation: { freeze: freezeTurnDisplays, interrupt: interruptSessionTurnDisplays },
+    requestBlockReaction: (assistantId, messageId) =>
+      postApplicationExecution('direct_block', { assistantId, messageId }, 540_000),
     turnCancellation: {
       onCommitted: (sessionId) => getConversationTurnCoordinator().abortInvalidatedTurn(sessionId),
     },
     userReplyRequest: {
-      onRequested: (sessionId) => getConversationTurnCoordinator().requestReplyFromHost(sessionId),
+      onPendingInputInTransaction: (tx, sessionId, inputAt, requestedAt) =>
+        acknowledgeReply(tx, sessionId, requestedAt, { kind: 'summon', inputAt }),
+      onRequested: async (sessionId) => {
+        const session = await sessionRepository.getSession(sessionId);
+        if (session) notifyLongingContact(session.aiAssistantId);
+        return getConversationTurnCoordinator().requestReplyFromHost(sessionId);
+      },
     },
     repositories: {
       messages: messageRepository,
@@ -127,17 +144,25 @@ export function configureChatRuntime(): void {
       getCurrent: () => userProfileRepository.ensureDefault(),
     },
     // canonical 用户消息 commit 后：abort 被 supersede 的旧句柄并启动新一轮 claimIfIdle。
+    onPrivateReplyInTransaction: recordLongingContact,
     canonicalUserMessage: {
-      onSubstantiveInputInTransaction: acknowledgeScheduleReplyInTransaction,
+      onPendingInputConsumedInTransaction: (tx, sessionId, inputAt, repliedAt) =>
+        acknowledgeReply(tx, sessionId, repliedAt, { kind: 'autonomous_reply', inputAt }),
+      onSubstantiveInputInTransaction: async (tx, sessionId, at, requestReply) => {
+        const afterCommit = await acknowledgeReply(tx, sessionId, at, requestReply ? undefined : { kind: 'manual_message' });
+        await recordLongingContact(tx, sessionId, at);
+        return afterCommit;
+      },
       onCommitted: async (payload) => {
         // T1 已撤销旧 fence；先持久交接日程背景，再允许新聊天组装上下文。
         // 即使旧执行已抢先 consume，也不能丢掉此次交接。
         if (payload.supersededRunId) await aiScheduleRepository.mergeClaimedRun(
           payload.supersededRunId, null, new Date().toISOString());
         const session = await sessionRepository.getSession(payload.sessionId);
-        if (session && await aiScheduleRepository.mergeDueIntoChat(session.aiAssistantId, new Date().toISOString())) {
+        if (session && await aiScheduleRepository.mergeDueIntoChat(session.aiAssistantId, new Date().toISOString(), payload.requestReply)) {
           await reconcileAIScheduleProjections();
         }
+        if (session) notifyLongingContact(session.aiAssistantId);
         await getConversationTurnCoordinator().onCanonicalUserMessageCommitted(payload);
       },
     },

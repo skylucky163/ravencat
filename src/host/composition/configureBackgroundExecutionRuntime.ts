@@ -30,7 +30,7 @@ export function configureBackgroundExecutionRuntime(): void {
   configured = true;
 
   configureWebToolsRuntime({ settings: sqliteSearchSettingsRepository, credentials: secureSearchCredentialStore });
-  configureMailRepository(sqliteMailRepository);
+  configureMailRepository(sqliteMailRepository, assertImageToolRunCurrent);
   configurePhoneToolsRuntime();
   configureTogetherListeningRuntime();
   configureDeviceControlRuntime();

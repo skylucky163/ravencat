@@ -7,6 +7,16 @@
 export type StickerEmbeddingPendingListener = () => void;
 
 const listeners = new Set<StickerEmbeddingPendingListener>();
+const policyListeners = new Set<(enabled: boolean) => void>();
+
+export function subscribeStickerVectorizationChanged(listener: (enabled: boolean) => void): () => void {
+  policyListeners.add(listener);
+  return () => { policyListeners.delete(listener); };
+}
+
+export function emitStickerVectorizationChanged(enabled: boolean): void {
+  for (const listener of policyListeners) listener(enabled);
+}
 
 export function subscribeStickerEmbeddingPending(
   listener: StickerEmbeddingPendingListener,

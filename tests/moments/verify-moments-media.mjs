@@ -18,7 +18,7 @@ class MediaAssetMissingError extends Error {}
 let resolveHook = null;
 
 const mocks = {
-  '@platform/persistence': { databaseCoordinator: { openTaskExecutor: () => currentExecutor } },
+  '@platform/persistence': { CoordinatedDatabaseError: class extends Error {}, databaseCoordinator: { openTaskExecutor: () => currentExecutor } },
   '@features/profile': { getCurrentUserProfile: async () => profile, SELF_USER_PROFILE_ID: 'self' },
   '@features/assistants': { listAIAssistants: async () => assistants },
   '@features/media': {
@@ -420,7 +420,7 @@ assert.equal(agentMoment.authorId, 'agent-author', '作者只取可信上下文'
 assert.equal(agentMoment.content, '复用图片发布');
 assert.equal(await repository.captureMomentDetailForAgent('agent-hidden', agentMomentId), null);
 assert.deepEqual(
-  db.prepare('SELECT recipient_agent_id FROM moment_social_inbox_deliveries WHERE source_moment_id = ?').all(agentMomentId).map((row) => row.recipient_agent_id),
+  db.prepare('SELECT recipient_agent_id FROM moment_social_inbox_deliveries WHERE source_moment_id = ? AND recipient_agent_id IS NOT NULL').all(agentMomentId).map((row) => row.recipient_agent_id),
   ['agent-reader'],
 );
 assert.deepEqual((await repository.listMedia(agentMomentId)).map((item) => item.mediaAssetId), [assetIds[1], assetIds[0]]);

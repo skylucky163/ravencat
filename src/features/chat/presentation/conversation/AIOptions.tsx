@@ -2,7 +2,7 @@
 import { getAssistantDisplayName } from '@features/assistants';
 
 import React from 'react';
-import { Download, Library, Search } from 'lucide-react-native';
+import { Download, Layers, Library, Phone, Search } from 'lucide-react-native';
 import { Pressable, StyleSheet, ScrollView, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ThemedSurface, useTheme, useThemedStyles } from '@shared/theme';
@@ -31,6 +31,8 @@ interface AIOptionsProps {
   onModelSettings?: () => void;
   onOpenProfile: () => void;
   onChatSettings?: () => void;
+  onContextSettings?: () => void;
+  onCallSettings?: () => void;
   onChatSummary?: () => void;
   onSearchMessages?: () => void;
   onCallHistory?: () => void;
@@ -106,6 +108,8 @@ export default function AIOptions({
   onModelSettings,
   onOpenProfile,
   onChatSettings,
+  onContextSettings,
+  onCallSettings,
   onChatSummary,
   onSearchMessages,
   onCallHistory,
@@ -205,16 +209,33 @@ export default function AIOptions({
       title: '对话设置',
       onPress: onChatSettings,
     },
+    {
+      key: 'context-settings',
+      icon: <View style={styles.iconBox}><Layers size={22} color={theme.colors.brand.primary} /></View>,
+      title: '上下文设置',
+      onPress: onContextSettings,
+    },
+  ];
+
+  const callMenuItems = [
+    {
+      key: 'call-settings',
+      icon: <View style={styles.iconBox}><Phone size={22} color={theme.colors.brand.primary} /></View>,
+      title: '通话设置',
+      onPress: onCallSettings,
+    },
+    {
+      key: 'call-history',
+      icon: <CallHistoryIcon color={theme.colors.brand.primary} />,
+      title: '通话记录',
+      onPress: onCallHistory,
+    },
   ];
 
   const primaryMenuItems = [
     {
       key: 'code-library', icon: <View style={styles.iconBox}><Library size={22} color={theme.colors.brand.primary} /></View>,
       title: '作品库', onPress: onOpenCodeLibrary,
-    },
-    {
-      key: 'conversation-import', icon: <View style={styles.iconBox}><Download size={22} color={theme.colors.brand.primary} /></View>,
-      title: '对话导入', onPress: onOpenConversationImport,
     },
     {
       key: 'protocol-space',
@@ -227,8 +248,8 @@ export default function AIOptions({
       title: '聊天摘要', onPress: onChatSummary,
     }] : []),
     {
-      key: 'call-history', icon: <CallHistoryIcon color={theme.colors.brand.primary} />,
-      title: '通话记录', onPress: onCallHistory,
+      key: 'conversation-import', icon: <View style={styles.iconBox}><Download size={22} color={theme.colors.brand.primary} /></View>,
+      title: '对话导入', onPress: onOpenConversationImport,
     },
     ...(conversationId ? [{
       key: 'chat-statistics', icon: <StatisticsIcon color={theme.colors.brand.primary} />,
@@ -279,6 +300,7 @@ export default function AIOptions({
           </Pressable>
         </ThemedSurface>
         <MenuSection items={settingsMenuItems} styles={styles} />
+        <MenuSection items={callMenuItems} styles={styles} />
         <MenuSection items={primaryMenuItems} styles={styles} />
         <MenuSection items={dangerMenuItems} styles={styles} />
       </ScrollView>
