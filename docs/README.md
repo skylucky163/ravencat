@@ -1,6 +1,6 @@
 # 文档导航
 
-使用条件与源码入门见[项目介绍](../README.md)，本地环境、开发安装和调试见[开发指南](development.md)。修改代码前阅读 [AGENTS.md](../AGENTS.md)，只运行与修改范围相关的验证。
+使用条件与源码入门见[项目介绍](../README.md)，本地环境、开发安装和调试见[开发指南](development.md)。修改代码前阅读 [AGENTS.md](../AGENTS.md)，只运行与改动相关的验证。
 
 ## 定位代码
 
@@ -35,6 +35,6 @@
 
 ## 来源与许可
 
-- [MIT 中文说明](license-options.md)与[正式许可证](../LICENSE)。
+- [许可证中文说明](license-options.md)与[正式许可证](../LICENSE)。
 - [素材来源](asset-sources.md)。
 - [第三方软件声明](third-party-notices.md)，包括依赖清单、参考实现、许可原文和当前收集缺口。
