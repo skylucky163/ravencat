@@ -1,15 +1,33 @@
-# MIT 许可说明
+# 许可证说明
 
-RavenCat 的原创代码、文档与维护者确认的原创图片采用 MIT 许可证，版权署名为 `Copyright (c) 2026 枫渡`。正式许可原文位于根目录 [LICENSE](../LICENSE)；本文件提供中文说明，不替代原文。
+RavenCat 的原创代码、文档与维护者确认的原创图片采用 **MIT + NO CLAUDE License（`MITNC-1.0`）**，版权署名为 `Copyright (c) 2026 枫渡`。正式许可原文位于根目录 [LICENSE](../LICENSE)；本文件提供中文说明，不替代英文原文。
 
-## 使用与分发
+## 许可证性质
 
-MIT 允许使用、复制、修改、合并、发布、分发、再许可和销售代码，也允许将其用于闭源软件。分发软件或其重要部分时，需要保留版权声明和许可声明。项目按原样提供，不附带担保。
+`MITNC-1.0` 是 Source-Available（源码可用）许可证，**不属于 OSI 定义下的开源许可证**（Open Source Definition 第 5 条不允许针对特定个人或群体进行歧视，因此 GitHub 等平台会将本仓库许可证显示为 `Other`）。
 
-本项目没有附加“禁止商用”或“禁止倒卖”条款。MIT 的标准条件可参见 [MIT 说明](https://choosealicense.com/licenses/mit/)。
+这里的 `NC` 指 **NO CLAUDE**，不是 Creative Commons 的 NonCommercial（非商用）。对普通用户、开发者、公司与第三方 AI 服务的使用者而言，本许可证允许自由使用、复制、修改、分发、再许可和商用，也允许 fork 与二次开发。
 
-## 第三方组件与图片
+## 排除方与主要约束
 
-项目的 MIT 授权不改变第三方组件自己的许可，也不授予第三方服务、模型、音乐内容或品牌的使用权。组件及上游声明见 [third-party-notices.md](third-party-notices.md)。
+按 `LICENSE` 原文定义，被排除方（Excluded Party）主要是：
 
-图片按实际来源和授权处理，不能把他人的素材纳入项目自己的版权声明。六张原创图片与两张 Expo 模板图片的来源、用途和许可见 [asset-sources.md](asset-sources.md)。
+- Anthropic, PBC 及其关联公司、继任方；
+- 代表 Anthropic 行事的员工、承包商或代理方；
+- Anthropic 拥有、运营或控制的相关模型、爬虫、训练/评估管线与自动化系统（如 Claude、Claude Code、ClaudeBot 等，仅在为 Anthropic 利益运行时受限）。
+
+核心规则：
+
+1. **被排除方无授权**：上述排除方访问、复制、抓取、训练、微调、评估本作品的权利均被明确保留与排除。
+2. **禁止向被排除方转授权**：分发或再许可时不能向被排除方提供本作品；仅在 GitHub 等公开平台托管仓库本身不视为违约。
+3. **普通用户不受连带限制**：非排除方的使用者可以正常使用自己的工具与服务处理代码，例如交给自选的模型服务辅助编程，只是这些权利不会因此授予 Anthropic 本身。
+4. **保留声明与传导**：分发作品或其重要部分时，须保留版权行与完整许可证文本，衍生作品继续受第 2 节约束。
+
+## 历史版本过渡与第三方组件
+
+- `v2.4.0` 及更早 tag 发布的历史版本（含对应 tag 源码快照与 APK）在发布时采用 MIT 许可证，继续按 MIT 授权；自切换提交起的 `main` 分支与后续版本适用 `MITNC-1.0`。MIT 原文及适用范围记录见 [LICENSES/MIT.txt](../LICENSES/MIT.txt)。
+- 第三方组件、npm 依赖与 Expo 模板图片遵循各自的许可证；其中液态玻璃改写着色器来自 [AndroidLiquidGlassView](https://github.com/QmDeve/AndroidLiquidGlassView)（上游 `Copyright (c) 2025-2026 Donny Yang`，MIT），该部分代码继续保留 MIT 授权与原始版权声明。上游声明汇总见 [third-party-notices.md](third-party-notices.md)，图片来源见 [asset-sources.md](asset-sources.md)。
+
+## npm 字段
+
+`package.json` 中自定义许可证的标准写法为 `"license": "SEE LICENSE IN LICENSE"`。

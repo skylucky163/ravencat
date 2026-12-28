@@ -1,5 +1,7 @@
 # RavenCat
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 [English](README.md) | **简体中文**
 
 **开源 Android 多模型 AI 聊天客户端。**
@@ -46,7 +48,7 @@ RavenCat 是个人维护的开源项目，仅供学习与技术交流，**面向
 
 RavenCat 不内置任何模型服务、AI 内容或 API Key。应用内的对话内容全部由你自行配置的第三方服务生成，接入与使用这些服务须遵守对应服务商的条款，相关费用由服务提供方收取。你与任何 AI 之间的互动方式与内容由你自行决定并自行负责。
 
-你使用本软件的一切行为及后果由你本人承担，请遵守所在地区的法律法规。本软件按「现状」提供，维护者不就使用本软件引发的任何损失或纠纷承担责任（详见 MIT 许可证）。
+你使用本软件的一切行为及后果由你本人承担，请遵守所在地区的法律法规。本软件按「现状」提供，维护者不就使用本软件引发的任何损失或纠纷承担责任（详见根目录 [LICENSE](LICENSE)）。
 
 ## 从源码开始
 
@@ -82,4 +84,4 @@ npm start
 
 RavenCat 基于 React Native 和 Expo 构建，使用 Lucide 图标、FlashList、Reanimated 等第三方组件。液态玻璃效果由本地原生模块渲染，着色器改写自 [AndroidLiquidGlassView](https://github.com/QmDeve/AndroidLiquidGlassView)。完整依赖清单、上游版权及许可原文见[第三方软件声明](docs/third-party-notices.md)。
 
-项目原创代码、文档与已确认的原创图片采用 [MIT 许可证](LICENSE)，允许使用、修改和商用，分发时请保留版权与许可声明。中文说明见[MIT 许可说明](docs/license-options.md)。第三方组件及 Expo 模板图片遵循各自的许可证，图片来源与授权见[素材说明](docs/asset-sources.md)。
+项目原创代码、文档与已确认的原创图片采用 MIT + NO CLAUDE License（`MITNC-1.0`）——这是一种 Source-Available（源码可用）许可证，不属于 OSI 定义下的开源许可证。除 `LICENSE` 中定义的排除方（Anthropic, PBC 及其关联方与代理方）外，允许使用、修改、分发和商用；分发时请保留版权声明与完整许可条款。`v2.4.0` 及更早 tag 发布的历史版本仍按 MIT 许可证授权，MIT 原文保留在 [LICENSES/MIT.txt](LICENSES/MIT.txt)。第三方组件（含液态玻璃改写着色器，继续遵循 MIT）及 Expo 模板图片遵循各自的许可证；图片来源与授权见[素材说明](docs/asset-sources.md)。中文说明见[许可证说明](docs/license-options.md)。
